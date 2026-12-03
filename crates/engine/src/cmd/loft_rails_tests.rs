@@ -118,6 +118,40 @@ fn a_railed_loft_refuses_an_end_angle() {
     assert!(s.model.state().bodies.is_empty());
 }
 
+/// Three ellipses along a spline rail through their far ends and a line rail through their near
+/// ends (x = 0), the last on a plane tilted 25° about Y (#25934): between the second and the
+/// third section the line rail is 4 mm long. Each ellipse is one run of one drawn curve
+/// (#24886), so its start alone would set its section's parameter along the loft, by how far
+/// the far end moves (200 mm, then 46 mm); the plain loft between the sections then rose past
+/// the third section at the line rail, and the loft was refused there as a rail that turns
+/// back. Measured at the matched pieces, as the loft of the pieces is, both lofts build.
+#[test]
+fn a_two_rail_loft_to_a_tilted_section_follows_a_short_rail() {
+    let mut s = Session::default();
+    let planes = [
+        ("E1", json!({"origin": [0, 0, 0], "x_dir": [1, 0, 0], "y_dir": [0, 1, 0]}), [35.0, 70.0, 25.0]),
+        ("E2", json!({"origin": [0, 0, 200], "x_dir": [1, 0, 0], "y_dir": [0, 1, 0]}), [45.0, 90.0, 55.0]),
+        ("E3", json!({"origin": [0, 0, 204], "x_dir": [0.906307787, 0, 0.422618262], "y_dir": [0, 1, 0]}), [50.0, 100.0, 54.0]),
+    ];
+    for (name, plane, [centre, major, minor]) in planes {
+        run(&mut s, "sketch.create", json!({"name": name, "plane": plane}));
+        run(&mut s, "sketch.ellipse", json!({"center": [centre, 0], "major": [major, 0], "minor_radius": minor}));
+        run(&mut s, "sketch.finish", json!({}));
+    }
+    run(&mut s, "sketch.create", json!({"name": "Rails", "plane": {"origin": [0, 0, 0], "x_dir": [1, 0, 0], "y_dir": [0, 0, 1]}}));
+    run(&mut s, "sketch.spline.fit_point", json!({"points": [[70, 0], [74.9, 55.7], [90, 200], [90.6307787, 246.2618262]]}));
+    run(&mut s, "sketch.line", json!({"points": [[0, 0], [0, 204]]}));
+    run(&mut s, "sketch.finish", json!({}));
+    let sections = json!([{"sketch": "E1"}, {"sketch": "E2"}, {"sketch": "E3"}]);
+    let rails = json!([{"sketch": "Rails", "curves": ["s1"]}, {"sketch": "Rails", "curves": ["l1"]}]);
+    run(&mut s, "surface.loft", json!({"sections": sections, "rails": rails, "body_name": "Sheet"}));
+    run(&mut s, "solid.loft", json!({"sections": sections, "rails": rails, "operation": "new", "body_name": "Hull"}));
+    let hull = measure(&s, "Hull");
+    assert!(hull.volume > 0.0, "{hull:?}");
+    // The near rail is followed: the solid reaches x = 0 there and no further.
+    assert!(hull.bbox.min.x.abs() < 1e-2, "{:?}", hull.bbox);
+}
+
 /// A sheet lofted between the two lines with the arc rail from one end: the lines between grow
 /// about their middles, 2r long; area 2∫r dz.
 #[test]
