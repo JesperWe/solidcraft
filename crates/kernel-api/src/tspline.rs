@@ -4,10 +4,24 @@
 //! grid vertex), so the application saves and edits a T-spline without naming a kernel's T-spline
 //! type. The cage maths and the sheet are the kernel's. A kernel without T-splines refuses every
 //! call with [`TSplineError::Unsupported`].
+//!
+//! A cage may be several charts, rectangles of grid lines glued side to side ([`TSplineDef::charts`],
+//! [`TSplineDef::joins`]; T-spline Surface step 2 design §2): chart 0 is the definition's own grid,
+//! and its control points are listed once for the whole sheet.
 
 use cad_values::Vec3;
 
 use crate::Backend;
+use crate::continuity::Continuity;
+
+/// The most charts a T-spline's cage may have: the kernel's own limit (solidcore's, from its open
+/// maths crate), which every kernel refuses past.
+pub const MAX_CHARTS: usize = solidcore_nurbs::tspline::MAX_CHARTS;
+/// The most charts round one star point (its valence): the kernel's own limit, as [`MAX_CHARTS`].
+pub const MAX_VALENCE: usize = solidcore_nurbs::tspline::MAX_VALENCE;
+/// The most control points a cage may have: the kernel's own limit, which a polygon start
+/// ([`TSplines::tspline_polygon_cage`]) and the ring splits of an edit are held to.
+pub const MAX_POINTS: usize = solidcore_nurbs::tspline::MAX_POINTS;
 
 /// A run of grid edges on one grid line, by line indices ([`TSplineDef::runs`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -33,35 +47,262 @@ pub enum TRun {
 }
 
 /// A T-spline in plain values: what a kernel builds one from, and what it gives back after an edit.
+/// `s`, `t` and `runs` are chart 0's; a cage of one chart has no `charts` and no `joins`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TSplineDef {
     /// The degrees along s and t (odd).
     pub degree: [usize; 2],
-    /// The knot values of the columns, ascending.
+    /// The knot values of chart 0's columns, ascending.
     pub s: Vec<f64>,
-    /// The knot values of the rows, ascending.
+    /// The knot values of chart 0's rows, ascending.
     pub t: Vec<f64>,
-    /// The grid edges present, as runs along lines (the outer rectangle among them). A kernel gives
-    /// back the maximal runs, columns first (each column from s's first line, its runs in order),
-    /// then rows.
+    /// Chart 0's grid edges present, as runs along lines (the outer rectangle among them). A kernel
+    /// gives back the maximal runs, columns first (each column from s's first line, its runs in
+    /// order), then rows.
     pub runs: Vec<TRun>,
-    /// One control point per grid vertex, in the T-mesh's vertex order (row by row).
+    /// One control point per point of the cage, in the order the points first appear: chart 0's
+    /// grid vertices in its T-mesh's vertex order (row by row), then each further chart's not
+    /// listed yet (a point on a join is one point, listed once). For one chart, one per grid vertex.
     pub points: Vec<Vec3>,
     /// One positive weight per control point.
     pub weights: Vec<f64>,
+    /// The charts after the first: chart `k + 1` is `charts[k]`. Empty for a cage of one chart.
+    pub charts: Vec<TChart>,
+    /// The joins gluing the charts' sides. Empty for a cage of one chart.
+    pub joins: Vec<TJoin>,
+}
+
+/// A chart of a T-spline's cage after the first ([`TSplineDef::charts`]): a rectangle of grid lines
+/// of its own. A knot value is `None` where it is carried from a lower chart through a join (the
+/// kernel derives it, and gives it back as `None`); each chart keeps its first line's value each
+/// way.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TChart {
+    /// The knot values of its columns, ascending where given.
+    pub s: Vec<Option<f64>>,
+    /// The knot values of its rows, ascending where given.
+    pub t: Vec<Option<f64>>,
+    /// Its grid edges present, as [`TSplineDef::runs`] are.
+    pub runs: Vec<TRun>,
+}
+
+/// A join ([`TSplineDef::joins`]): chart `a.0`'s whole side `a.1` glued to chart `b.0`'s whole side
+/// `b.1`, chart 0 being the definition's own grid. The lines crossing one side are the lines
+/// crossing the other, in order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct TJoin {
+    /// One chart and its side.
+    pub a: (usize, TSide),
+    /// The other chart and its side.
+    pub b: (usize, TSide),
 }
 
 /// A square of a T-spline's cage ([`TSplines::tspline_cage_squares`]).
 #[derive(Clone, Debug, PartialEq)]
 pub struct CageSquare {
-    /// The parameter point at its middle: what [`TSplines::tspline_split`] and
-    /// [`TSplines::tspline_merge`] take.
+    /// The parameter point at its middle, in its chart's parameters: what [`TSplines::tspline_split`]
+    /// and [`TSplines::tspline_merge`] take with [`CageSquare::chart`].
     pub at: [f64; 2],
     /// The surface's point there.
     pub point: Vec3,
-    /// Its outline as vertex indices, in order round it (its corners and any T-junction points on
-    /// its sides).
+    /// Its outline as control point indices, in order round it (its corners and any T-junction
+    /// points on its sides).
     pub outline: Vec<usize>,
+    /// The chart it is in: 0 for a cage of one chart.
+    pub chart: usize,
+    /// The star point in whose rings it lies (the lowest, when several), as a control point index:
+    /// a square of a cluster, which splits and merges as its cluster's rings. `None` elsewhere.
+    pub star: Option<usize>,
+}
+
+/// A star point of a cage ([`TSplines::tspline_stars`]): an inner corner where 3, or 5 and more,
+/// charts meet.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TStar {
+    /// Its control point index.
+    pub point: usize,
+    /// The number of charts round it: the cage lines that leave it.
+    pub valence: usize,
+    /// What a result should say about it, in the kernel's words: set where the ring round it is
+    /// degenerate, so its tangent plane is not certified.
+    pub note: Option<String>,
+}
+
+/// A side of the sheet ([`TSplines::tspline_sides`]): a chart side that is not joined to another,
+/// with the control points on its edge row in order along it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TSheetSide {
+    /// The chart.
+    pub chart: usize,
+    /// Its side.
+    pub side: TSide,
+    /// The side of the sheet it lies on, as an attachment names it ([`TSplines::tspline_sheet_run`]):
+    /// the run of chart sides between two corners of the sheet, named by its lowest chart's side.
+    /// Chart sides with the same `run` are one side of the sheet; on a cage of one chart each side
+    /// is its own, `(0, side)`. `None` for a side that cannot be attached (a loop round a ring of
+    /// charts, which has no corner).
+    pub run: Option<(usize, TSide)>,
+    /// The control point indices along the side, its parameter rising.
+    pub points: Vec<usize>,
+}
+
+/// A side of a T-spline's parameter rectangle: `S0` is s's first line, `S1` its last, `T0` and `T1`
+/// the same for t.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum TSide {
+    /// s = s's first line.
+    S0,
+    /// s = s's last line.
+    S1,
+    /// t = t's first line.
+    T0,
+    /// t = t's last line.
+    T1,
+}
+
+/// A side of a T-spline tied to a chain of edges of another body ([`TSplines::tspline_attached_sheet`]).
+#[derive(Clone, Debug)]
+pub struct TTie<'a, F> {
+    /// The side tied.
+    pub side: TSide,
+    /// The chart whose side it is: 0 for a cage of one chart. On a cage of several charts, any
+    /// chart side of the sheet's side names the whole of it ([`TSplines::tspline_sheet_run`]).
+    pub chart: usize,
+    /// How it meets the faces beside the chain: G0, G1 or G2.
+    pub order: Continuity,
+    /// The body whose edges the side meets.
+    pub target: &'a F,
+    /// Points on the chain's edges, one or more per edge, found as the nearest edges as Patch's are.
+    pub edges: Vec<Vec3>,
+    /// Edges with two faces whose continued face is pinned: a point on the edge and a point on the
+    /// face to continue. Edges not listed continue the face the cage points away from.
+    pub pins: Vec<(Vec3, Vec3)>,
+}
+
+/// How an attached side meets its chain, as measured at stations ([`TAttached::seams`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct TSeam {
+    /// The chart of the side's name: the lowest chart of the sheet's side it ties
+    /// ([`TSplines::tspline_sheet_run`]), 0 on a cage of one chart.
+    pub chart: usize,
+    /// The side, of that chart.
+    pub side: TSide,
+    /// Whether every edge of the chain is met exactly at the order asked (the neighbour's own
+    /// field); otherwise the order holds at the stations and the worst values below are measured.
+    pub exact: bool,
+    /// The largest gap measured between the sheet and the chain.
+    pub gap: f64,
+    /// The largest angle measured between the normals across the chain, radians.
+    pub angle: f64,
+    /// The largest jump measured of the normal curvature across the chain.
+    pub curvature: f64,
+    /// Where the side runs across a join of two charts (a cage of several charts): the largest
+    /// difference of the two charts' strips where they meet, before the kernel made them one, when
+    /// it is past the sheet's tolerance (`exact` is then false); 0 within it, and on a side with no
+    /// join.
+    pub join_mismatch: f64,
+}
+
+/// The face an attached edge with two faces continues, for the cage editor's flip widget.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TFlip {
+    /// The chart of the name of the side whose chain holds the edge ([`TSeam::chart`]).
+    pub chart: usize,
+    /// The side whose chain holds the edge, of that chart.
+    pub side: TSide,
+    /// The middle of the edge: where the widget sits, and the edge point a pin names.
+    pub at: Vec3,
+    /// The unit direction from `at` into the face continued (in its tangent plane, across the edge).
+    pub into: Vec3,
+    /// A point on the face continued, and one on the other face: what a pin names.
+    pub faces: [Vec3; 2],
+    /// Whether the choice is pinned rather than automatic.
+    pub pinned: bool,
+}
+
+/// A T-spline sheet with its attached sides ([`TSplines::tspline_attached_sheet`]).
+#[derive(Clone, Debug)]
+pub struct TAttached<F> {
+    /// The sheet.
+    pub form: F,
+    /// The cage as fitted: `ts` after the attachment rule, with its locked points moved onto the
+    /// chains.
+    pub cage: TSplineDef,
+    /// Whether each of `cage`'s points is locked by an attachment.
+    pub locked: Vec<bool>,
+    /// One per attached side, in the order of the ties.
+    pub seams: Vec<TSeam>,
+    /// One per attached edge with two faces, at G1 and up.
+    pub flips: Vec<TFlip>,
+}
+
+/// A parameter direction: along s or along t.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum TDir {
+    /// Along s: a line of constant t (a row).
+    S,
+    /// Along t: a line of constant s (a column).
+    T,
+}
+
+/// A grid line the kernel added to close a cage to analysis-suitability before the attachment rule
+/// ([`TRuled::closed`]): in chart `chart`, running `along` at the value `at` of the other parameter,
+/// over `range` along it. Its points are placed by the split rule, so the sheet moves slightly there.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TAddedLine {
+    /// The chart it is in.
+    pub chart: usize,
+    /// The parameter it runs along.
+    pub along: TDir,
+    /// The value of the other parameter on it.
+    pub at: f64,
+    /// Where it runs, along it.
+    pub range: [f64; 2],
+}
+
+/// A cage's net as its editor reads it ([`TSplines::tspline_net`]): everything about it from one
+/// build of the T-spline.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TNet {
+    /// The cage's lines, as [`TSplines::tspline_cage_lines`] gives them.
+    pub lines: Vec<[usize; 2]>,
+    /// The cage's squares, as [`TSplines::tspline_cage_squares`] gives them.
+    pub squares: Vec<CageSquare>,
+    /// Whether each control point is a frame point, as [`TSplines::tspline_frame_vertices`] says.
+    pub frame: Vec<bool>,
+    /// The star points, as [`TSplines::tspline_stars`] gives them.
+    pub stars: Vec<TStar>,
+    /// The sheet's sides, as [`TSplines::tspline_sides`] gives them.
+    pub sides: Vec<TSheetSide>,
+}
+
+/// A cage refined for the attachment rule ([`TSplines::tspline_attach_rule`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct TRuled {
+    /// The cage refined.
+    pub cage: TSplineDef,
+    /// The lines added first to close the cage to analysis-suitability, in the order they were
+    /// added: none when it was suitable already.
+    pub closed: Vec<TAddedLine>,
+    /// The star points whose rings the closure split first, where a line it carried would have
+    /// crossed them: once per ring split, as control point indices of `cage`. None on a cage
+    /// without star points.
+    pub round_star: Vec<usize>,
+}
+
+/// A cage split in four where asked ([`TSplines::tspline_split`]), with what the split did besides
+/// its crosses.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TSplit {
+    /// The cage split.
+    pub cage: TSplineDef,
+    /// The star points whose rings were split, because a square asked for lay in them: once per
+    /// ring split, as control point indices of `cage`. None when no square lay in a star point's
+    /// rings.
+    pub round_star: Vec<usize>,
+    /// The lines added to close the cage to analysis-suitability after a ring split, in the order
+    /// they were added: their points sit by the split rule. None without a ring split.
+    pub closed: Vec<TAddedLine>,
 }
 
 /// Why a kernel does not answer a T-spline call.
@@ -86,6 +327,47 @@ pub trait TSplines: Backend {
     ///
     /// [`TSplineError`]: a size, span count or degree the kernel refuses.
     fn tspline_flat_cage(&self, size: [f64; 2], spans: [usize; 2], degree: usize) -> Result<TSplineDef, TSplineError>;
+    /// A flat polygon of `n` sides inscribed in the `size[0] × size[1]` ellipse round the origin (a
+    /// corner on +y), of `n` charts round one star point of valence `n` at the origin: each chart a
+    /// kite of `spans × spans` squares, degree `degree` both ways, the sheet exactly the polygon.
+    ///
+    /// # Errors
+    ///
+    /// [`TSplineError`]: a side count, size, span count or degree the kernel refuses (a cubic needs
+    /// 2 spans or more, a linear cage 1), or more than [`MAX_POINTS`] points.
+    fn tspline_polygon_cage(&self, n: usize, size: [f64; 2], spans: usize, degree: usize) -> Result<TSplineDef, TSplineError>;
+    /// The star points of `ts`: none on a cage of one chart.
+    ///
+    /// # Errors
+    ///
+    /// As [`TSplines::tspline_check`].
+    fn tspline_stars(&self, ts: &TSplineDef) -> Result<Vec<TStar>, TSplineError>;
+    /// The sides of the sheet `ts` makes: every chart side not joined to another, chart by chart in
+    /// the order S0, S1, T0, T1, each with the side of the sheet it lies on ([`TSheetSide::run`]).
+    /// A cage of one chart has its four.
+    ///
+    /// # Errors
+    ///
+    /// As [`TSplines::tspline_check`].
+    fn tspline_sides(&self, ts: &TSplineDef) -> Result<Vec<TSheetSide>, TSplineError>;
+    /// The name of the side of the sheet that chart `chart`'s side `side` lies on: the run of chart
+    /// sides between two corners of the sheet, through the points where two charts meet on it,
+    /// named by its lowest chart (the lowest side on a tie). Every chart side of a run gives the
+    /// same name, which is how an attachment is saved. On a cage of one chart, `(0, side)`.
+    ///
+    /// # Errors
+    ///
+    /// As [`TSplines::tspline_check`]; a chart the cage does not have, a side joined to another
+    /// chart (no side of the sheet), and a side of the sheet with no corner, a loop round a ring of
+    /// charts (not yet built).
+    fn tspline_sheet_run(&self, ts: &TSplineDef, chart: usize, side: TSide) -> Result<(usize, TSide), TSplineError>;
+    /// The net of `ts` from one build: its lines, squares, frame points, star points and sheet
+    /// sides, each as its own call gives it.
+    ///
+    /// # Errors
+    ///
+    /// As [`TSplines::tspline_check`].
+    fn tspline_net(&self, ts: &TSplineDef) -> Result<TNet, TSplineError>;
     /// `ts` checked, as the kernel holds it: its points and weights as the kernel reads them back
     /// (a rational kernel keeps weighted points, so a point can come back a rounding apart), its runs
     /// the maximal ones.
@@ -120,19 +402,55 @@ pub trait TSplines: Backend {
     /// As [`TSplines::tspline_check`].
     fn tspline_edge_shares(&self, ts: &TSplineDef, delta: &mut [Vec3]) -> Result<(), TSplineError>;
     /// `ts` with the squares that hold the parameter points `squares` split in four: a cross in
-    /// each, the new points on the cage.
+    /// each, the new points on the cage. Each square is `(chart, [s, t])`, the point in that
+    /// chart's parameters. A square in a star point's rings splits its cluster's rings instead, and
+    /// the cage is closed to analysis-suitability after it ([`TSplit`]).
     ///
     /// # Errors
     ///
-    /// As [`TSplines::tspline_check`]; a point in no square.
-    fn tspline_split(&self, ts: &TSplineDef, squares: &[[f64; 2]]) -> Result<TSplineDef, TSplineError>;
-    /// `ts` with the squares that hold the parameter points `squares` made one: two or more that
-    /// make a rectangle.
+    /// As [`TSplines::tspline_check`]; a point in no square, a chart the cage does not have.
+    fn tspline_split(&self, ts: &TSplineDef, squares: &[(usize, [f64; 2])]) -> Result<TSplit, TSplineError>;
+    /// `ts` with the squares that hold the parameter points `squares` made one: two or more in one
+    /// chart that make a rectangle. Each square is `(chart, [s, t])`, as [`TSplines::tspline_split`]
+    /// takes them. A square in a star point's rings merges its cluster's last ring split back
+    /// instead, when that is the inverse of one.
     ///
     /// # Errors
     ///
-    /// As [`TSplines::tspline_check`]; squares that do not make a rectangle.
-    fn tspline_merge(&self, ts: &TSplineDef, squares: &[[f64; 2]]) -> Result<TSplineDef, TSplineError>;
+    /// As [`TSplines::tspline_check`]; squares that do not make a rectangle, or lie in two charts.
+    fn tspline_merge(&self, ts: &TSplineDef, squares: &[(usize, [f64; 2])]) -> Result<TSplineDef, TSplineError>;
+    /// `ts` refined, without changing its surface, so each side in `sides` can be attached at its
+    /// order: the rows next to it a tensor, the locked rows of different sides apart. Each side is
+    /// `(chart, side, order)`; on a cage of several charts it is the whole side of the sheet that
+    /// chart side lies on ([`TSplines::tspline_sheet_run`]). A cage that is not analysis-suitable
+    /// is closed to suitability first, which moves the sheet slightly where it adds lines, and may
+    /// split the rings round a star point first ([`TRuled`]).
+    ///
+    /// # Errors
+    ///
+    /// As [`TSplines::tspline_check`]; an order the cage cannot take (G1 and up on a linear cage), a
+    /// side [`TSplines::tspline_sheet_run`] refuses, and a cage of several charts that would need
+    /// refining next to the side across its joins (not yet built).
+    fn tspline_attach_rule(&self, ts: &TSplineDef, sides: &[(usize, TSide, Continuity)]) -> Result<TRuled, TSplineError>;
+    /// Whether each control point of `ts` is locked by attaching `sides`, each `(chart, side,
+    /// order)` as [`TSplines::tspline_attach_rule`] takes them.
+    ///
+    /// # Errors
+    ///
+    /// As [`TSplines::tspline_check`]; an order past G2.
+    fn tspline_locked(&self, ts: &TSplineDef, sides: &[(usize, TSide, Continuity)]) -> Result<Vec<bool>, TSplineError>;
+    /// `ts` as a surface body with its sides tied to edge chains: each tied side meets its chain
+    /// exactly in position, and in tangent plane (G1) or normal curvature (G2) with the faces beside
+    /// it, exactly where the neighbour allows and as measured otherwise ([`TSeam`]). `ts` is in the
+    /// targets' coordinates.
+    ///
+    /// # Errors
+    ///
+    /// The kernel's refusal, naming its cause: a closed chain, chains that do not meet at a corner
+    /// of the sheet, a sheet that would wrap around the outside of a corner, an edge pick off the
+    /// target, a side of the sheet tied twice (through two of its chart sides), and what
+    /// [`TSplines::tspline_attach_rule`] refuses.
+    fn tspline_attached_sheet(&self, ts: &TSplineDef, ties: &[TTie<'_, Self::Form>]) -> Result<TAttached<Self::Form>, Self::Error>;
     /// `ts` as a surface body: an open shell of faces whose normals follow `∂S/∂s × ∂S/∂t`. With
     /// `one_face`, the grid lines are first carried across so the sheet is one tensor face.
     ///
@@ -140,4 +458,11 @@ pub trait TSplines: Backend {
     ///
     /// The kernel's refusal of the T-spline or of the sheet it makes.
     fn tspline_sheet(&self, ts: &TSplineDef, one_face: bool) -> Result<Self::Form, Self::Error>;
+    /// [`TSplines::tspline_sheet`], with the notes its result carries from the same build: one per
+    /// star point whose ring is degenerate, so its tangent plane is not certified ([`TStar::note`]).
+    ///
+    /// # Errors
+    ///
+    /// As [`TSplines::tspline_sheet`].
+    fn tspline_sheet_noted(&self, ts: &TSplineDef, one_face: bool) -> Result<(Self::Form, Vec<String>), Self::Error>;
 }

@@ -8,13 +8,28 @@
 //! through the kernel interface (`kernel::tspline`, kernel-api's `TSplines`), so another kernel can
 //! answer it or refuse it; this module holds the saved form, its limits, its frame, and which edit a
 //! command asks for.
+//!
+//! A side of the cage may be attached to a chain of another body's edges ([`Attachment`], saved
+//! beside the definition): the kernel makes the side meet the chain, at G0, G1 or G2, and fits the
+//! locked rows of the cage again on every rebuild, so the sheet follows the chain. The saved cage
+//! keeps the last fit, so a detached side keeps its shape.
+//!
+//! A cage may be several charts, rectangles of grid lines glued side to side
+//! ([`Definition::charts`], [`Definition::joins`]; T-spline Surface step 2 design §2.5). A cage of
+//! one chart saves neither, so it saves exactly as before. Where 3, or 5 and more, charts meet
+//! round an inner corner the cage has a star point ([`Definition::stars`]); a polygon start
+//! ([`Definition::polygon`]) is one star point with a chart per side round it. A side of such a
+//! sheet is a run of chart sides between two corners of the sheet (a polygon's side is two kites'
+//! sides): an attachment ties the whole run, and is saved named by the run's lowest chart
+//! ([`Definition::sheet_run`], design §7), so each side of the sheet has one name.
 
 use serde::{Deserialize, Serialize};
 use solidcraft_kernel::api::Vec3;
-use solidcraft_kernel::tspline::{self as kt, TRun, TSplineDef, TSplineError};
+use solidcraft_kernel::tspline::{self as kt, TChart, TJoin, TRun, TSide, TSplineDef, TSplineError};
+use solidcraft_kernel::{Body, Construction, Continuity};
 
 use crate::forms::Placement;
-use crate::{DocError, Result};
+use crate::{BodyName, DocError, Position, Result};
 
 /// A square of the cage ([`Definition::squares`]): its middle in parameters, the surface's point
 /// there and its outline as control point indices.
@@ -24,8 +39,8 @@ pub use solidcraft_kernel::tspline::CageSquare as Square;
 pub const MAX_SPANS: usize = 64;
 /// The most grid lines a saved T-spline may have each way (refining adds them).
 pub const MAX_LINES: usize = 1024;
-/// The most control points a saved T-spline may have.
-pub const MAX_POINTS: usize = 1 << 14;
+/// The most control points a saved T-spline may have: the kernel's own limit ([`kt::MAX_POINTS`]).
+pub const MAX_POINTS: usize = kt::MAX_POINTS;
 /// The most squares one split or merge takes.
 pub const MAX_PICKS: usize = 1024;
 /// The largest size and coordinate a T-spline takes, in millimetres (a placement's own bound).
@@ -33,6 +48,382 @@ pub const MAX_SIZE: f64 = 100_000.0;
 /// The degrees a T-spline Surface may have: linear, or cubic with one hidden frame line at each
 /// side, whose points follow the cage's edge ([`kt::edge_shares`]).
 pub const DEGREES: [usize; 2] = [1, 3];
+/// The most points one attached side's chain, or its pins, may list (Patch's own bound).
+pub const MAX_CHAIN_PICKS: usize = 10_000;
+/// The most charts a cage may have, chart 0 included: the kernel's own limit ([`kt::MAX_CHARTS`]).
+pub const MAX_CHARTS: usize = kt::MAX_CHARTS;
+/// The most charts round one corner of the cage, a star point's valence: the kernel's own limit
+/// ([`kt::MAX_VALENCE`]).
+pub const MAX_VALENCE: usize = kt::MAX_VALENCE;
+/// The side counts a polygon start takes ([`Definition::polygon`]): a triangle to an octagon, 4
+/// being the plain rectangle ([`Definition::flat`]).
+pub const SIDES: std::ops::RangeInclusive<usize> = 3..=8;
+
+/// A side of the cage's parameter rectangle: `s0` is s's first grid line, `s1` its last, `t0` and
+/// `t1` the same for t.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum Side {
+    #[serde(rename = "s0")]
+    S0,
+    #[serde(rename = "s1")]
+    S1,
+    #[serde(rename = "t0")]
+    T0,
+    #[serde(rename = "t1")]
+    T1,
+}
+
+impl Side {
+    /// Every side, in the order the words list them.
+    pub const ALL: [Side; 4] = [Side::S0, Side::S1, Side::T0, Side::T1];
+
+    /// The side's word, as saved: `s0`, `s1`, `t0` or `t1`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Side::S0 => "s0",
+            Side::S1 => "s1",
+            Side::T0 => "t0",
+            Side::T1 => "t1",
+        }
+    }
+
+    /// The side a word names (any case), or none.
+    pub fn parse(word: &str) -> Option<Side> {
+        Side::ALL.into_iter().find(|s| s.as_str().eq_ignore_ascii_case(word.trim()))
+    }
+
+    /// The kernel's name for the side.
+    pub fn kernel(self) -> TSide {
+        match self {
+            Side::S0 => TSide::S0,
+            Side::S1 => TSide::S1,
+            Side::T0 => TSide::T0,
+            Side::T1 => TSide::T1,
+        }
+    }
+
+    /// The degree across the side, of a T-spline of degrees `degree` (along s and t): s0 and s1
+    /// are lines of constant s, so the cage leaves them along s; t0 and t1 along t.
+    pub fn degree_across(self, degree: [usize; 2]) -> usize {
+        match self {
+            Side::S0 | Side::S1 => degree[0],
+            Side::T0 | Side::T1 => degree[1],
+        }
+    }
+
+    /// The side the kernel names.
+    pub fn from_kernel(side: TSide) -> Side {
+        match side {
+            TSide::S0 => Side::S0,
+            TSide::S1 => Side::S1,
+            TSide::T0 => Side::T0,
+            TSide::T1 => Side::T1,
+        }
+    }
+}
+
+impl crate::walk::Walk for Side {}
+
+/// An edge of an attached chain with two faces beside it, whose continued face is pinned. The edge
+/// is found by its persistent name, as a fillet finds its edges; the face by its name too, or,
+/// where the face had none, by the point. The points, in the feature's frame, are where the
+/// names are looked for first (they tell apart edges numbered between the same two faces).
+/// Edges without a pin continue the face the cage points away from.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, solidcraft_derive::Walk)]
+pub struct FacePin {
+    pub edge: Position,
+    /// The persistent name of the pinned edge.
+    #[serde(default)]
+    pub edge_name: String,
+    pub face: Position,
+    /// The persistent name of the face continued; empty where the face had none, and the point
+    /// picks it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub face_name: String,
+}
+
+/// A side of the cage tied to a chain of `body`'s edges, meeting the chain at `order`: G0 the
+/// chain itself, G1 also the tangent planes of the faces beside it, G2 also their curvature. The
+/// edges are found on every rebuild by their persistent names (`edge_names`, one per pick), as a
+/// fillet finds its edges, so the side follows any change that keeps them; a name that finds no
+/// edge any more fails the sheet and asks for the side's edges to be picked again. `edges` are
+/// the picks themselves, in the feature's frame: where each name is looked for first (a name
+/// numbered among several edges between the same two faces is told apart by it), never used in
+/// place of a lost name.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, solidcraft_derive::Walk)]
+pub struct Attachment {
+    pub side: Side,
+    /// The chart whose side it is ([`Definition::charts`]): 0, the definition's own grid, unless
+    /// the cage has several charts. Saved only when it is not 0. With several charts, the side of
+    /// the sheet the chart side lies on is tied, and is saved named by its lowest chart
+    /// ([`Definition::sheet_run`]).
+    #[serde(default, skip_serializing_if = "is_first")]
+    pub chart: usize,
+    pub body: BodyName,
+    pub edges: Vec<Position>,
+    /// The persistent name of the edge at each pick in `edges`.
+    #[serde(default)]
+    pub edge_names: Vec<String>,
+    pub order: Continuity,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pins: Vec<FacePin>,
+}
+
+/// Whether a chart is chart 0, which an attachment does not save.
+fn is_first(chart: &usize) -> bool {
+    *chart == 0
+}
+
+impl Attachment {
+    /// Its names with features renumbered by `features` and bodies renamed by `bodies`, as a copy
+    /// renames the names it holds.
+    pub fn remap_names(&mut self, features: &std::collections::BTreeMap<u64, u64>, bodies: &std::collections::BTreeMap<String, String>) {
+        for n in self.edge_names.iter_mut().chain(self.pins.iter_mut().flat_map(|p| [&mut p.edge_name, &mut p.face_name])) {
+            if !n.is_empty() {
+                *n = crate::remap_topology(n, features, bodies);
+            }
+        }
+    }
+}
+
+/// What a side whose edge names are missing or lost is told.
+const PICK_AGAIN: &str = "pick the side's edges again (surface.tspline.attach with `edges`)";
+
+/// What `side`, attached to `body`, is told when the model before the T-spline has no such body:
+/// the body may be made after the T-spline now (its feature moved below it, or the T-spline moved
+/// above it), which is all the document can tell; it never moves a feature itself. An unknown
+/// name, as before, so the certified run is not tried for it.
+fn not_before(side: &str, body: &BodyName) -> DocError {
+    DocError::Unknown(format!(
+        "body `{body}` for {side}: it isn't in the model before this T-spline (it may now be made later in the timeline). Tip: move the T-spline after the feature that makes `{body}` in the timeline, or detach {side}"
+    ))
+}
+
+/// `attached` with every name it lacks given: each pick's edge name, and each pin's edge and face
+/// names, from the target bodies as component `component` sees them in `st` (the model just
+/// before the feature). Names it has are kept: an order-only change keeps the chain it named.
+pub fn named(doc: &crate::Document, st: &crate::ModelState, component: u64, attached: &[Attachment]) -> Result<Vec<Attachment>> {
+    let shown = crate::state_in_frame(doc, st, component)?;
+    let mut out = attached.to_vec();
+    for a in &mut out {
+        let side = side_name(a.chart, a.side);
+        let b = shown.body(&a.body).ok_or_else(|| not_before(&side, &a.body))?;
+        // Named as a fillet names its edges: the edge the kernel finds at each pick.
+        let body = Some(a.body.clone());
+        if a.edge_names.len() != a.edges.len() || a.edge_names.iter().any(String::is_empty) {
+            a.edge_names = crate::edge_names_for(&shown, &body, &crate::plain(&a.edges));
+        }
+        if a.edge_names.len() != a.edges.len() || a.edge_names.iter().any(String::is_empty) {
+            return Err(invalid(format!("{side}: a point of `edges` is on no edge of body `{}`", a.body)));
+        }
+        for pin in &mut a.pins {
+            if pin.edge_name.is_empty() {
+                pin.edge_name = crate::edge_names_for(&shown, &body, &[pin.edge.0]).into_iter().next().unwrap_or_default();
+            }
+            if pin.edge_name.is_empty() {
+                return Err(invalid(format!("{side}: a pinned edge is on no edge of body `{}`", a.body)));
+            }
+            if pin.face_name.is_empty() {
+                pin.face_name = crate::naming::face_name_at_body(b, pin.face.0).unwrap_or_default();
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// `attached` as found in `shown` (the model as the feature's component sees it): each pick moved
+/// onto the edge its name finds now, and each pin onto its named edge and face. A name that finds
+/// nothing fails, asking for the side's edges to be picked again: the saved points never stand in
+/// for it.
+fn found_on(shown: &crate::ModelState, attached: &[Attachment]) -> Result<Vec<Attachment>> {
+    let mut out = Vec::with_capacity(attached.len());
+    for a in attached {
+        let side = side_name(a.chart, a.side);
+        let b = shown.body(&a.body).ok_or_else(|| not_before(&side, &a.body))?;
+        let on_edge = |name: &str, near: Position| -> Result<Position> {
+            if name.is_empty() {
+                return Err(invalid(format!("{side}'s edges have no names: {PICK_AGAIN}")));
+            }
+            crate::naming::locate_edge(b, name, near.0)
+                .map(|hit| Position(hit.point))
+                .map_err(|_| DocError::reselect(format!("{side}'s edge {name}")))
+        };
+        if a.edge_names.len() != a.edges.len() {
+            return Err(invalid(format!("{side} has {} edge names for {} picks: {PICK_AGAIN}", a.edge_names.len(), a.edges.len())));
+        }
+        let edges = a.edges.iter().zip(&a.edge_names).map(|(p, n)| on_edge(n, *p)).collect::<Result<Vec<Position>>>()?;
+        let mut pins = Vec::with_capacity(a.pins.len());
+        for pin in &a.pins {
+            let edge = on_edge(&pin.edge_name, pin.edge)?;
+            let face = if pin.face_name.is_empty() {
+                pin.face
+            } else {
+                crate::naming::face_pick_on_body(shown, &a.body, &pin.face_name, pin.face.0)
+                    .map(|(_, at)| Position(at))
+                    .ok_or_else(|| DocError::reselect(format!("{side}'s pinned face {}", pin.face_name)))?
+            };
+            pins.push(FacePin { edge, face, ..pin.clone() });
+        }
+        out.push(Attachment { edges, pins, ..a.clone() });
+    }
+    Ok(out)
+}
+
+/// [`found_on`] in `st` (the model just before the feature), as component `component` sees it:
+/// the attachments with their picks where their names find their edges now.
+pub fn found(doc: &crate::Document, st: &crate::ModelState, component: u64, attached: &[Attachment]) -> Result<Vec<Attachment>> {
+    let shown = crate::state_in_frame(doc, st, component)?;
+    found_on(&shown, attached)
+}
+
+/// The sides `attached` ties and their orders, as the kernel takes them: `(chart, side, order)`.
+pub fn sides(attached: &[Attachment]) -> Vec<(usize, TSide, Continuity)> {
+    attached.iter().map(|a| (a.chart, a.side.kernel(), a.order)).collect()
+}
+
+/// How a side is named in a message: `side t0` on chart 0, as before charts, and `side t1 of chart
+/// 2` on another.
+pub fn side_name(chart: usize, side: Side) -> String {
+    match chart {
+        0 => format!("side {}", side.as_str()),
+        _ => format!("side {} of chart {chart}", side.as_str()),
+    }
+}
+
+/// Refuse attachments `definition` cannot take before any of them is built: more attachments than
+/// its charts have sides (a bound on the work before the kernel is asked), a chart the cage does
+/// not have, an empty or oversized chain, a point that is not finite, an order the kernel does not
+/// build, G1 or G2 on a side the cage is linear across ([`Side::degree_across`]), and a side of the
+/// sheet attached twice: under one name, or, on a cage of several charts, under two names of one
+/// run ([`Definition::sheet_run`]), which also refuses a name that is no side of the sheet. So each
+/// side of the sheet is attached at most once, the exact limit.
+fn check_attached(attached: &[Attachment], definition: &Definition) -> Result<()> {
+    let charts = definition.chart_count();
+    if attached.len() > Side::ALL.len().saturating_mul(charts) {
+        return Err(invalid(format!(
+            "{} attachments, more than the T-spline's {charts} chart(s) have sides (four each): each side of the sheet attaches once",
+            attached.len()
+        )));
+    }
+    for (k, a) in attached.iter().enumerate() {
+        let side = side_name(a.chart, a.side);
+        if a.chart >= charts {
+            return Err(invalid(format!("{side}: the T-spline has no chart {}", a.chart)));
+        }
+        if attached.iter().take(k).any(|b| b.side == a.side && b.chart == a.chart) {
+            return Err(invalid(format!("{side} is attached twice")));
+        }
+        if a.edges.is_empty() || a.edges.len() > MAX_CHAIN_PICKS {
+            return Err(invalid(format!("{side}'s chain must be picked by 1 to {MAX_CHAIN_PICKS} points on its edges")));
+        }
+        if a.pins.len() > MAX_CHAIN_PICKS {
+            return Err(invalid(format!("{side} has more than {MAX_CHAIN_PICKS} pinned faces")));
+        }
+        if a.edges.iter().chain(a.pins.iter().flat_map(|p| [&p.edge, &p.face])).any(|p| !p.is_finite()) {
+            return Err(invalid(format!("{side}'s picks must be finite points")));
+        }
+        if a.edge_names.len() > a.edges.len() {
+            return Err(invalid(format!("{side} has more edge names than picks")));
+        }
+        if a.order > Continuity::G0 && a.side.degree_across(definition.degree) == 1 {
+            return Err(invalid(format!(
+                "{side}: a side the T-spline is linear across attaches at G0 only; one it is cubic across also attaches at G1 and G2"
+            )));
+        }
+        solidcraft_kernel::built_by(a.order, Construction::TsplineAttach)
+            .map_err(|solidcraft_kernel::api::NotBuilt(why)| invalid(format!("{side}: {why}")))?;
+    }
+    // Two names of one side of the sheet: the kernel would refuse them too, but only as a bad
+    // argument once the sheet is being built.
+    if definition.is_atlas() && attached.len() > 1 {
+        let runs = definition.runs_of(attached)?.into_iter().collect::<Result<Vec<(usize, Side)>>>()?;
+        for (k, (a, run)) in attached.iter().zip(&runs).enumerate() {
+            if let Some((b, _)) = attached.iter().zip(&runs).take(k).find(|(_, r)| *r == run) {
+                return Err(invalid(format!(
+                    "{} and {} are one side of the sheet ({}), attached twice",
+                    side_name(b.chart, b.side),
+                    side_name(a.chart, a.side),
+                    side_name(run.0, run.1)
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The sheet of a T-spline Surface with attached sides, built in `st` (the model just before the
+/// feature) as component `component` sees it: each target body found where it is shown from
+/// there, as a blend finds its rims, each chain's edges and pins found by their names
+/// ([`found`]), and the T-spline placed in the same frame.
+pub fn build_attached(
+    doc: &crate::Document,
+    st: &crate::ModelState,
+    component: u64,
+    definition: &Definition,
+    attached: &[Attachment],
+) -> Result<kt::TAttached<Body>> {
+    check_attached(attached, definition)?;
+    let shown = crate::state_in_frame(doc, st, component)?;
+    let attached = found_on(&shown, attached)?;
+    let mut targets: Vec<&Body> = Vec::with_capacity(attached.len());
+    for a in &attached {
+        let b = shown.body(&a.body).ok_or_else(|| not_before(&side_name(a.chart, a.side), &a.body))?;
+        targets.push(&b.body);
+    }
+    definition.attached_sheet(&attached, &targets)
+}
+
+/// The note for the attached sides that the kernel met only as measured (`seams` not exact): each
+/// side's worst angle between the normals across its chain, in degrees, and its worst gap; and,
+/// where the side runs across a join of two charts whose strips differed there past the sheet's
+/// tolerance before they were made one, by how much (`join_mismatch`). None when every side is met
+/// exactly.
+pub fn seam_note(seams: &[kt::TSeam]) -> Option<String> {
+    let parts: Vec<String> = seams
+        .iter()
+        .filter(|s| !s.exact)
+        .map(|s| {
+            let mut note = format!(
+                "{} meets the faces beside its edges to within {:.3}° and {:.4} mm, as measured at stations along the chain",
+                side_name(s.chart, Side::from_kernel(s.side)),
+                s.angle.to_degrees(),
+                s.gap
+            );
+            if s.join_mismatch > 0.0 {
+                note.push_str(&format!(", and its sheet was moved by {:.4} mm where its charts' strips meet", s.join_mismatch));
+            }
+            note
+        })
+        .collect();
+    (!parts.is_empty()).then(|| parts.join("; "))
+}
+
+/// `attached` with chart `chart`'s side `side`'s pin (the side as saved, named by its run,
+/// [`Definition::sheet_run`]) for the chain edge whose flip widget (`flips`, from the last build)
+/// sits nearest `edge` set to continue the face of that edge nearest `face`, or cleared with
+/// `None`. The new pin holds the widget's point, the middle of the edge, and no names yet
+/// ([`named`] gives them). Points are in the feature's frame, as the flips are; `attached` should
+/// be as [`found`] gives it, so the saved pins are matched to the widgets where they are now.
+pub fn with_pin(attached: &[Attachment], flips: &[kt::TFlip], chart: usize, side: Side, edge: Vec3, face: Option<Vec3>) -> Result<Vec<Attachment>> {
+    let word = side_name(chart, side);
+    if !edge.is_finite() || face.is_some_and(|f| !f.is_finite()) {
+        return Err(invalid("`edge` and `face` must be finite points"));
+    }
+    let mut out = attached.to_vec();
+    let a = out.iter_mut().find(|a| a.side == side && a.chart == chart).ok_or_else(|| invalid(format!("{word} is not attached")))?;
+    let own: Vec<&kt::TFlip> = flips.iter().filter(|f| f.side == side.kernel() && f.chart == chart).collect();
+    let nearest = |at: Vec3| cad_geom::vec_geom::nearest_point(own.iter().enumerate().map(|(k, f)| (k, f.at)), at);
+    let k = nearest(edge)
+        .ok_or_else(|| invalid(format!("{word} has no edge with two faces beside it to choose between (a side continues a face at G1 and G2)")))?;
+    let flip = own.get(k).ok_or_else(|| invalid("the edge's widget is missing"))?;
+    a.pins.retain(|p| nearest(p.edge.0) != Some(k));
+    if let Some(face) = face {
+        let chosen = cad_geom::vec_geom::nearest_point(flip.faces.iter().map(|q| (*q, *q)), face)
+            .ok_or_else(|| invalid("the edge has no face to continue"))?;
+        a.pins.push(FacePin { edge: Position(flip.at), edge_name: String::new(), face: Position(chosen), face_name: String::new() });
+    }
+    Ok(out)
+}
 
 /// A run of grid edges on one grid line, by line indices: along the column `line` (constant s)
 /// from row `from` to row `to`, or along the row `line` (constant t) from column `from` to `to`.
@@ -45,8 +436,34 @@ pub enum Run {
     Row([usize; 3]),
 }
 
-/// A saved T-spline: its frame, degrees, grid and control points. Every field is always written,
-/// so an edit that sets the definition replaces it whole.
+/// A chart of the cage after the first ([`Definition::charts`]): a rectangle of grid lines of its
+/// own, as the definition's own grid is saved. A knot value is `null` where it is carried from a
+/// lower chart through a join; each chart saves its first line's value each way.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Chart {
+    /// The knot values of its columns, `null` where carried.
+    pub s: Vec<Option<f64>>,
+    /// The knot values of its rows, `null` where carried.
+    pub t: Vec<Option<f64>>,
+    /// Its grid edges present, as runs along lines.
+    pub runs: Vec<Run>,
+}
+
+/// A join ([`Definition::joins`]): chart `a[0]`'s whole side `a[1]` glued to chart `b[0]`'s whole
+/// side `b[1]`, saved as `{"a": [chart, side], "b": [chart, side]}`, chart 0 being the definition's
+/// own grid.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Join {
+    /// One chart and its side.
+    pub a: (usize, Side),
+    /// The other chart and its side.
+    pub b: (usize, Side),
+}
+
+/// A saved T-spline: its frame, degrees, grid and control points. Every field is written (`charts`
+/// and `joins` when there are any), so an edit that sets the definition replaces it whole.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Definition {
@@ -54,16 +471,46 @@ pub struct Definition {
     pub placement: Placement,
     /// The degrees along s and t: odd.
     pub degree: [usize; 2],
-    /// The knot values of the columns.
+    /// The knot values of the columns (of chart 0, in a cage of several charts).
     pub s: Vec<f64>,
-    /// The knot values of the rows.
+    /// The knot values of the rows (of chart 0).
     pub t: Vec<f64>,
-    /// The grid edges present, as runs along lines.
+    /// The grid edges present, as runs along lines (of chart 0).
     pub runs: Vec<Run>,
+    /// The charts after the first: chart `k + 1` is `charts[k]`. Not written for a cage of one
+    /// chart.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub charts: Vec<Chart>,
+    /// The joins gluing the charts' sides. Not written for a cage of one chart.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub joins: Vec<Join>,
     /// One control point per grid vertex, in the T-mesh's vertex order (row by row), in the frame.
+    /// In a cage of several charts, one per point of the cage, in the order the points first
+    /// appear: chart 0's vertices, then each further chart's not listed yet (a point on a join is
+    /// listed once).
     pub points: Vec<Vec3>,
     /// One positive weight per control point.
     pub weights: Vec<f64>,
+}
+
+/// `runs` as the kernel takes them.
+fn kernel_runs(runs: &[Run]) -> Vec<TRun> {
+    runs.iter()
+        .map(|r| match *r {
+            Run::Column([i, j0, j1]) => TRun::Column { i, j0, j1 },
+            Run::Row([j, i0, i1]) => TRun::Row { j, i0, i1 },
+        })
+        .collect()
+}
+
+/// The kernel's runs as saved.
+fn saved_runs(runs: &[TRun]) -> Vec<Run> {
+    runs.iter()
+        .map(|r| match *r {
+            TRun::Column { i, j0, j1 } => Run::Column([i, j0, j1]),
+            TRun::Row { j, i0, i1 } => Run::Row([j, i0, i1]),
+        })
+        .collect()
 }
 
 fn invalid(m: impl Into<String>) -> DocError {
@@ -72,6 +519,51 @@ fn invalid(m: impl Into<String>) -> DocError {
 
 fn spline_err(e: TSplineError) -> DocError {
     invalid(format!("T-spline: {e}"))
+}
+
+/// An edit of the cage with what it did besides what it was asked ([`Definition::split_report`],
+/// [`Definition::attach_rule_closed`]): what a command's reply says.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Edited {
+    /// The cage after the edit.
+    pub definition: Definition,
+    /// The star points whose rings were split (a square asked for lay in them, or a line the
+    /// closure carried would have crossed them), once per ring split, as indices into the result's
+    /// points.
+    pub round_star: Vec<usize>,
+    /// The grid lines added to close the cage to analysis-suitability, in the order they were
+    /// added: their points sit by the split rule, so the sheet moves slightly there.
+    pub closed: Vec<kt::TAddedLine>,
+}
+
+/// The note a sheet's result carries for its star points, from the kernel's `notes`
+/// ([`kt::sheet_noted`]): one per star point whose ring is degenerate, so its tangent plane is not
+/// certified, joined. None when there is none.
+pub fn star_note(notes: &[String]) -> Option<String> {
+    (!notes.is_empty()).then(|| notes.join("; "))
+}
+
+/// The chart corner `x` stands for in `parent` (a union of corners, [`Definition::check_size`]):
+/// followed at most once per corner, so a parent list that loops still ends.
+fn corner_root(parent: &[usize], mut x: usize) -> usize {
+    for _ in 0..parent.len() {
+        match parent.get(x) {
+            Some(&p) if p != x => x = p,
+            _ => break,
+        }
+    }
+    x
+}
+
+/// The corners a side runs between, anticlockwise round its chart: corner 0 is `(s0, t0)`, 1
+/// `(s1, t0)`, 2 `(s1, t1)` and 3 `(s0, t1)`.
+fn side_ends(side: Side) -> [usize; 2] {
+    match side {
+        Side::T0 => [0, 1],
+        Side::S1 => [1, 2],
+        Side::T1 => [2, 3],
+        Side::S0 => [3, 0],
+    }
 }
 
 impl Definition {
@@ -93,54 +585,143 @@ impl Definition {
         Definition::from_local(placement, ts)
     }
 
+    /// A flat polygon start of `sides` sides ([`kt::polygon_cage`]; step 2 design §8.1): a regular
+    /// polygon inscribed in the `size` ellipse (width along the frame's x axis, height along its
+    /// y), a corner on +y, of one chart per side round one star point at its middle, each chart a
+    /// kite of `spans × spans` squares, degree `degree` both ways. `placement` is the frame of the
+    /// `size` box's corner, as [`Definition::flat`] takes it: the kernel makes the polygon round
+    /// its own origin, so the frame's origin moves to the box's middle, and a start centred or put
+    /// by its corner lands where a flat sheet of that size would. Four sides is the plain
+    /// rectangle, [`Definition::flat`] with `spans` each way. A cubic start needs 2 spans or more
+    /// (its star point stands 2 squares from the sheet's side), which the kernel says.
+    pub fn polygon(placement: Placement, sides: usize, size: [f64; 2], spans: usize, degree: usize) -> Result<Definition> {
+        placement.validate()?;
+        if !SIDES.contains(&sides) {
+            return Err(invalid(format!("a polygon start has {} to {} sides, not {sides}", SIDES.start(), SIDES.end())));
+        }
+        if sides == 4 {
+            return Definition::flat(placement, size, [spans, spans], degree);
+        }
+        if !DEGREES.contains(&degree) {
+            return Err(invalid(format!("the degree must be 1 or 3, not {degree}")));
+        }
+        if size.iter().any(|w| !(w.is_finite() && *w > 0.0 && *w <= MAX_SIZE)) {
+            return Err(invalid(format!("the size must be more than 0 and at most {MAX_SIZE} mm each way")));
+        }
+        if !(1..=MAX_SPANS).contains(&spans) {
+            return Err(invalid(format!("the spans must be 1 to {MAX_SPANS}")));
+        }
+        let ts = kt::polygon_cage(sides, size, spans, degree).map_err(spline_err)?;
+        // The centred translation: the box's middle in the frame, as the frame places it.
+        let middle = placement.point(Vec3::new(size[0] / 2.0, size[1] / 2.0, 0.0));
+        let centred = Placement { origin: middle, axes: placement.axes };
+        centred.validate()?;
+        Definition::from_local(centred, ts)
+    }
+
     /// The saved form of `ts` (as the kernel gives it back: the maximal runs of present edges along
     /// each line), whose points are in `placement`'s frame.
     pub fn from_local(placement: Placement, ts: TSplineDef) -> Result<Definition> {
-        let runs = ts
-            .runs
-            .iter()
-            .map(|r| match *r {
-                TRun::Column { i, j0, j1 } => Run::Column([i, j0, j1]),
-                TRun::Row { j, i0, i1 } => Run::Row([j, i0, i1]),
-            })
-            .collect();
-        let d = Definition { placement, degree: ts.degree, s: ts.s, t: ts.t, runs, points: ts.points, weights: ts.weights };
+        let charts = ts.charts.into_iter().map(|c| Chart { runs: saved_runs(&c.runs), s: c.s, t: c.t }).collect();
+        let joins = ts.joins.iter().map(|j| Join { a: (j.a.0, Side::from_kernel(j.a.1)), b: (j.b.0, Side::from_kernel(j.b.1)) }).collect();
+        let d = Definition {
+            placement,
+            degree: ts.degree,
+            s: ts.s,
+            t: ts.t,
+            runs: saved_runs(&ts.runs),
+            charts,
+            joins,
+            points: ts.points,
+            weights: ts.weights,
+        };
         d.check_size()?;
         Ok(d)
     }
 
     /// Refuse a saved T-spline past this module's limits before any of it is built: the degrees a
-    /// T-spline Surface takes, the grid's size, and finite points within reach.
+    /// T-spline Surface takes, the grid's size, the charts round one corner ([`MAX_VALENCE`]), and
+    /// finite points within reach.
     fn check_size(&self) -> Result<()> {
         if self.degree.iter().any(|p| !DEGREES.contains(p)) {
             return Err(invalid(format!("a T-spline Surface's degrees are 1 or 3, not {:?}", self.degree)));
         }
-        if self.s.len() > MAX_LINES || self.t.len() > MAX_LINES {
-            return Err(invalid(format!("a T-spline has at most {MAX_LINES} grid lines each way")));
+        if self.charts.len() >= MAX_CHARTS {
+            return Err(invalid(format!("a T-spline has at most {MAX_CHARTS} charts")));
+        }
+        // Each join glues two of the charts' four sides, each side at most once.
+        if self.joins.len() > 2 * (self.charts.len() + 1) {
+            return Err(invalid("a T-spline has more joins than its charts have sides"));
+        }
+        let charts = self.charts.iter().map(|c| (c.s.len(), c.t.len(), c.runs.len()));
+        let mut runs = 0usize;
+        for (s, t, r) in std::iter::once((self.s.len(), self.t.len(), self.runs.len())).chain(charts) {
+            if s > MAX_LINES || t > MAX_LINES {
+                return Err(invalid(format!("a T-spline has at most {MAX_LINES} grid lines each way")));
+            }
+            runs = runs.saturating_add(r);
         }
         if self.points.len() > MAX_POINTS {
             return Err(invalid(format!("a T-spline has at most {MAX_POINTS} control points")));
         }
-        if self.runs.len() > 2 * MAX_POINTS {
+        if runs > 2 * MAX_POINTS {
             return Err(invalid("a T-spline's grid has too many runs of edges"));
         }
         if self.points.iter().any(|p| !p.is_finite() || p.x.abs().max(p.y.abs()).max(p.z.abs()) > MAX_SIZE) {
             return Err(invalid(format!("a control point is not a finite position within {MAX_SIZE} mm")));
+        }
+        self.check_valence()
+    }
+
+    /// Refuse more than [`MAX_VALENCE`] charts round one corner of the cage, counted from the joins
+    /// alone: each join meets its two sides end to end, a side's start at the other's end (joins
+    /// keep the charts' anticlockwise turning), so the chart corners at one point of the cage are
+    /// one class of the corners the joins meet. Only a count: whether the joins make a cage, and
+    /// where a star point may stand, are the kernel's to say. A join naming a chart the cage lacks
+    /// is skipped here, and refused by the kernel.
+    fn check_valence(&self) -> Result<()> {
+        if self.joins.is_empty() {
+            return Ok(());
+        }
+        let corners = 4 * (self.charts.len() + 1);
+        let mut parent: Vec<usize> = (0..corners).collect();
+        let corner = |chart: usize, k: usize| chart.checked_mul(4).and_then(|c| c.checked_add(k)).filter(|c| *c < corners);
+        for j in &self.joins {
+            let ([a0, a1], [b0, b1]) = (side_ends(j.a.1), side_ends(j.b.1));
+            for (x, y) in [(corner(j.a.0, a0), corner(j.b.0, b1)), (corner(j.a.0, a1), corner(j.b.0, b0))] {
+                let (Some(x), Some(y)) = (x, y) else { continue };
+                let (rx, ry) = (corner_root(&parent, x), corner_root(&parent, y));
+                if rx != ry
+                    && let Some(p) = parent.get_mut(rx)
+                {
+                    *p = ry;
+                }
+            }
+        }
+        let mut round = vec![0usize; corners];
+        for c in 0..corners {
+            if let Some(n) = round.get_mut(corner_root(&parent, c)) {
+                *n += 1;
+            }
+        }
+        if round.iter().any(|&n| n > MAX_VALENCE) {
+            return Err(invalid(format!("a T-spline has at most {MAX_VALENCE} charts round one point (a star point's valence)")));
         }
         Ok(())
     }
 
     /// The T-spline with its points as saved, unchecked.
     fn local_def(&self) -> TSplineDef {
-        let runs = self
-            .runs
-            .iter()
-            .map(|r| match *r {
-                Run::Column([i, j0, j1]) => TRun::Column { i, j0, j1 },
-                Run::Row([j, i0, i1]) => TRun::Row { j, i0, i1 },
-            })
-            .collect();
-        TSplineDef { degree: self.degree, s: self.s.clone(), t: self.t.clone(), runs, points: self.points.clone(), weights: self.weights.clone() }
+        TSplineDef {
+            degree: self.degree,
+            s: self.s.clone(),
+            t: self.t.clone(),
+            runs: kernel_runs(&self.runs),
+            points: self.points.clone(),
+            weights: self.weights.clone(),
+            charts: self.charts.iter().map(|c| TChart { s: c.s.clone(), t: c.t.clone(), runs: kernel_runs(&c.runs) }).collect(),
+            joins: self.joins.iter().map(|j| TJoin { a: (j.a.0, j.a.1.kernel()), b: (j.b.0, j.b.1.kernel()) }).collect(),
+        }
     }
 
     /// The T-spline in its own frame, checked by the kernel: the saved file is untrusted.
@@ -157,6 +738,14 @@ impl Definition {
     /// move of a rational spline's control points moves the surface the same way; the weights
     /// stay).
     pub fn placed_spline(&self) -> Result<TSplineDef> {
+        let ts = self.placed_def()?;
+        kt::check(&ts).map_err(spline_err)?;
+        Ok(ts)
+    }
+
+    /// [`Definition::placed_spline`] before its placed form is checked: for a call that checks
+    /// what it is given itself ([`Definition::net`]).
+    fn placed_def(&self) -> Result<TSplineDef> {
         self.placement.validate()?;
         self.check_size()?;
         // The points as the kernel holds them, placed: the same T-spline, moved.
@@ -164,7 +753,6 @@ impl Definition {
         let read = kt::check(&ts).map_err(spline_err)?;
         ts.points = read.points.into_iter().map(|p| self.placement.point(p)).collect();
         ts.weights = read.weights;
-        kt::check(&ts).map_err(spline_err)?;
         Ok(ts)
     }
 
@@ -227,29 +815,196 @@ impl Definition {
     }
 
     /// This T-spline with the squares that hold the parameter points `squares` split in four
-    /// ([`kt::split`]: a cross in each, the new points on the cage).
-    pub fn split(&self, squares: &[[f64; 2]]) -> Result<Definition> {
+    /// ([`kt::split`]: a cross in each, the new points on the cage). Each square is
+    /// `(chart, [s, t])`, the point in that chart's parameters.
+    pub fn split(&self, squares: &[(usize, [f64; 2])]) -> Result<Definition> {
+        self.split_report(squares).map(|e| e.definition)
+    }
+
+    /// [`Definition::split`], with what it did besides the crosses: a square in a star point's
+    /// rings splits its cluster's rings, and the cage is closed to analysis-suitability after it
+    /// ([`Edited`]).
+    pub fn split_report(&self, squares: &[(usize, [f64; 2])]) -> Result<Edited> {
         if squares.is_empty() || squares.len() > MAX_PICKS {
             return Err(invalid(format!("split 1 to {MAX_PICKS} squares at once")));
         }
-        let ts = kt::split(&self.local_spline()?, squares).map_err(spline_err)?;
-        Definition::from_local(self.placement.clone(), ts)
+        let made = kt::split(&self.local_spline()?, squares).map_err(spline_err)?;
+        let definition = Definition::from_local(self.placement.clone(), made.cage)?;
+        Ok(Edited { definition, round_star: made.round_star, closed: made.closed })
     }
 
     /// This T-spline with the squares that hold the parameter points `squares` made one
-    /// ([`kt::merge`]: two or more that make a rectangle).
-    pub fn merge(&self, squares: &[[f64; 2]]) -> Result<Definition> {
-        if squares.len() < 2 || squares.len() > MAX_PICKS {
-            return Err(invalid(format!("merge 2 to {MAX_PICKS} squares at once")));
+    /// ([`kt::merge`]: two or more in one chart that make a rectangle), each `(chart, [s, t])`. One
+    /// square of a star point's rings is enough: it merges its cluster's last ring split back, and
+    /// the kernel refuses one square anywhere else.
+    pub fn merge(&self, squares: &[(usize, [f64; 2])]) -> Result<Definition> {
+        if squares.is_empty() || squares.len() > MAX_PICKS {
+            return Err(invalid(format!("merge 1 to {MAX_PICKS} squares at once (two or more, but in a star point's rings)")));
         }
         let ts = kt::merge(&self.local_spline()?, squares).map_err(spline_err)?;
         Definition::from_local(self.placement.clone(), ts)
     }
 
+    /// The star points of the cage ([`kt::stars`]): their point indices, valences and notes. None
+    /// on a cage of one chart.
+    pub fn stars(&self) -> Result<Vec<kt::TStar>> {
+        kt::stars(&self.local_spline()?).map_err(spline_err)
+    }
+
+    /// The sides of the sheet ([`kt::sides`]): every chart side not joined to another, with the
+    /// control points along it and the side of the sheet it lies on.
+    pub fn sheet_sides(&self) -> Result<Vec<kt::TSheetSide>> {
+        kt::sides(&self.local_spline()?).map_err(spline_err)
+    }
+
+    /// The number of charts, chart 0 included.
+    pub fn chart_count(&self) -> usize {
+        self.charts.len().saturating_add(1)
+    }
+
+    /// The side of the sheet that chart `chart`'s side `side` lies on, as an attachment saves it
+    /// ([`kt::sheet_run`]): the run of chart sides between two corners of the sheet, named by its
+    /// lowest chart and that chart's side. `(0, side)` on a cage of one chart; refused for a chart
+    /// the cage does not have, a side joined to another chart, and a loop round a ring of charts.
+    pub fn sheet_run(&self, chart: usize, side: Side) -> Result<(usize, Side)> {
+        let (c, s) = kt::sheet_run(&self.local_spline()?, chart, side.kernel()).map_err(spline_err)?;
+        Ok((c, Side::from_kernel(s)))
+    }
+
+    /// Whether the cage is an atlas: several charts, or one joined to itself. Its sides are then
+    /// named by their runs; on a cage of one chart each side is its own.
+    pub fn is_atlas(&self) -> bool {
+        !self.charts.is_empty() || !self.joins.is_empty()
+    }
+
+    /// Each of `attached`'s sides named by its run ([`Definition::sheet_run`]), from one check of
+    /// the cage: an error for a name that is no side of the sheet. Refused as a whole only when
+    /// the cage itself is.
+    fn runs_of(&self, attached: &[Attachment]) -> Result<Vec<Result<(usize, Side)>>> {
+        let ts = self.local_spline()?;
+        Ok(attached
+            .iter()
+            .map(|a| kt::sheet_run(&ts, a.chart, a.side.kernel()).map(|(c, s)| (c, Side::from_kernel(s))).map_err(spline_err))
+            .collect())
+    }
+
+    /// `attached` with each side named as it is saved: by the run its chart side lies on
+    /// ([`Definition::sheet_run`]). On a cage of one chart, `attached` as it is.
+    pub fn named_by_run(&self, attached: &[Attachment]) -> Result<Vec<Attachment>> {
+        if !self.is_atlas() {
+            return Ok(attached.to_vec());
+        }
+        let mut out = attached.to_vec();
+        for (a, run) in out.iter_mut().zip(self.runs_of(attached)?) {
+            (a.chart, a.side) = run?;
+        }
+        Ok(out)
+    }
+
+    /// `attached` as saved, read with each side named by its run where it names one
+    /// ([`Definition::named_by_run`]), so a side saved under another name of its run (a file
+    /// written by hand, `timeline.edit`) is found by either. A name that is no side of the sheet,
+    /// every name of a cage the kernel refuses, and a list longer than the charts have sides, are
+    /// kept as saved, for the build to refuse.
+    pub fn read_by_run(&self, attached: &[Attachment]) -> Vec<Attachment> {
+        // More than the charts have sides is refused by the build ([`check_attached`]): not read
+        // here, so a hostile list costs no kernel call per entry.
+        if !self.is_atlas() || attached.len() > Side::ALL.len().saturating_mul(self.chart_count()) {
+            return attached.to_vec();
+        }
+        let Ok(runs) = self.runs_of(attached) else { return attached.to_vec() };
+        let mut out = attached.to_vec();
+        for (a, run) in out.iter_mut().zip(runs) {
+            if let Ok((chart, side)) = run {
+                (a.chart, a.side) = (chart, side);
+            }
+        }
+        out
+    }
+
     /// The sheet: this T-spline in the feature's frame, its grid lines carried across so it is one
     /// tensor face ([`kt::sheet`]).
     pub fn sheet(&self) -> Result<solidcraft_kernel::Body> {
-        Ok(kt::sheet(&self.placed_spline()?, true)?)
+        self.sheet_noted().map(|(body, _)| body)
+    }
+
+    /// [`Definition::sheet`], with the note its result carries from the same build ([`star_note`]):
+    /// none unless a star point's ring is degenerate.
+    pub fn sheet_noted(&self) -> Result<(solidcraft_kernel::Body, Option<String>)> {
+        let (body, notes) = kt::sheet_noted(&self.placed_spline()?, true)?;
+        Ok((body, star_note(&notes)))
+    }
+
+    /// The cage's net from one build of the kernel's T-spline ([`kt::net`]): its lines, its squares
+    /// with their points in the feature's frame, its frame points, star points and sheet sides,
+    /// each as [`Definition::net_lines`], [`Definition::squares`], [`Definition::frame_points`],
+    /// [`Definition::stars`] and [`Definition::sheet_sides`] give it. The point indices are the
+    /// saved ones, whatever the frame.
+    pub fn net(&self) -> Result<kt::TNet> {
+        kt::net(&self.placed_def()?).map_err(spline_err)
+    }
+
+    /// This T-spline refined, its surface unchanged, so each side `attached` ties can take its
+    /// order ([`kt::attach_rule`]); itself when nothing is attached. Refused, before the kernel is
+    /// asked, for attachments it cannot take: G1 and G2 across a linear side among them.
+    pub fn attach_rule(&self, attached: &[Attachment]) -> Result<Definition> {
+        self.attach_rule_closed(attached).map(|e| e.definition)
+    }
+
+    /// [`Definition::attach_rule`], with the grid lines added first to close the cage to
+    /// analysis-suitability, which moves the sheet slightly where they go (none when it was
+    /// suitable already, or nothing is attached), and the star points whose rings that closure
+    /// split first ([`Edited`]).
+    pub fn attach_rule_closed(&self, attached: &[Attachment]) -> Result<Edited> {
+        check_attached(attached, self)?;
+        if attached.is_empty() {
+            return Ok(Edited { definition: self.clone(), round_star: Vec::new(), closed: Vec::new() });
+        }
+        let ruled = kt::attach_rule(&self.local_spline()?, &sides(attached)).map_err(spline_err)?;
+        let definition = Definition::from_local(self.placement.clone(), ruled.cage)?;
+        Ok(Edited { definition, round_star: ruled.round_star, closed: ruled.closed })
+    }
+
+    /// Whether each control point is locked by `attached` ([`kt::locked`]): set by the
+    /// attachment, so a move may not take it. None is locked when nothing is attached.
+    pub fn locked(&self, attached: &[Attachment]) -> Result<Vec<bool>> {
+        if attached.is_empty() {
+            return Ok(vec![false; self.points.len()]);
+        }
+        check_attached(attached, self)?;
+        kt::locked(&self.local_spline()?, &sides(attached)).map_err(spline_err)
+    }
+
+    /// The sheet with the sides `attached` ties met on their chains ([`kt::attached_sheet`]), one
+    /// target body per attachment, in the feature's frame as the sheet is.
+    pub fn attached_sheet(&self, attached: &[Attachment], targets: &[&Body]) -> Result<kt::TAttached<Body>> {
+        check_attached(attached, self)?;
+        if attached.is_empty() || targets.len() != attached.len() {
+            return Err(invalid("an attached T-spline needs one target body for each attached side"));
+        }
+        let ts = self.placed_spline()?;
+        let ties: Vec<kt::TTie<'_, Body>> = attached
+            .iter()
+            .zip(targets)
+            .map(|(a, target)| kt::TTie {
+                side: a.side.kernel(),
+                chart: a.chart,
+                order: a.order,
+                target: *target,
+                edges: crate::plain(&a.edges),
+                pins: a.pins.iter().map(|p| (p.edge.0, p.face.0)).collect(),
+            })
+            .collect();
+        Ok(kt::attached_sheet(&ts, &ties)?)
+    }
+
+    /// This T-spline with the grid and points of `cage`, a fitted cage in the feature's frame (as
+    /// [`kt::attached_sheet`] gives it back), taken back into this definition's own frame: what an
+    /// edit saves, so the saved cage keeps the last fit.
+    pub fn fitted(&self, cage: TSplineDef) -> Result<Definition> {
+        let mut ts = cage;
+        ts.points = ts.points.into_iter().map(|p| self.placement.local_point(p)).collect();
+        Definition::from_local(self.placement.clone(), ts)
     }
 }
 
@@ -285,14 +1040,332 @@ mod tests {
         let d = flat([4, 4]);
         let json = serde_json::to_value(&d).unwrap();
         assert_eq!(serde_json::from_value::<Definition>(json).unwrap(), d);
-        let r = d.split(&[[1.5, 1.5]]).unwrap();
+        let r = d.split(&[(0, [1.5, 1.5])]).unwrap();
         assert_eq!(r.points.len(), d.points.len() + 5);
-        assert_eq!(r.merge(&[[1.25, 1.25], [1.75, 1.25], [1.25, 1.75], [1.75, 1.75]]).unwrap(), d);
+        assert_eq!(r.merge(&[[1.25, 1.25], [1.75, 1.25], [1.25, 1.75], [1.75, 1.75]].map(|q| (0, q))).unwrap(), d);
         // Grid lines −1…5 each way, vertex (i, j) number 7j + i: the cage corner is vertex 8.
         assert_eq!(d.nearest_point(Vec3::new(-30.0, -30.0, 0.0)), Some(8), "a pick past the corner takes the cage corner, not a frame point");
         assert!(d.moved(&[(0, Vec3::new(0.0, 0.0, 1.0))]).is_err(), "vertex 0 is a frame point");
         assert!(d.split(&[]).is_err());
-        assert!(d.merge(&[[0.5, 0.5]]).is_err());
+        assert!(d.merge(&[(0, [0.5, 0.5])]).is_err());
+        assert!(d.split(&[(1, [1.5, 1.5])]).is_err(), "a cage of one chart has no chart 1");
+    }
+
+    /// A cubic cage over grid lines −1…7 along s and −1…5 along t (unit knots), its points
+    /// `(10 s, 10 t, 0)`, cut along the full column s = 3 into two charts joined there: chart 1's
+    /// rows are carried from chart 0 (`null` but its first), and the 7 points on the join are
+    /// listed once, chart 0's first.
+    fn two_charts() -> Definition {
+        let lines = |a: i32, b: i32| (a..=b).map(f64::from).collect::<Vec<_>>();
+        let tensor = |ns: usize, nt: usize| {
+            let columns = (0..ns).map(|i| Run::Column([i, 0, nt - 1]));
+            columns.chain((0..nt).map(|j| Run::Row([j, 0, ns - 1]))).collect::<Vec<_>>()
+        };
+        let (rows, left, right) = (lines(-1, 5), lines(-1, 3), lines(4, 7));
+        let at = |s: f64, t: f64| Vec3::new(10.0 * s, 10.0 * t, 0.0);
+        let points: Vec<Vec3> = rows
+            .iter()
+            .flat_map(|&t| left.iter().map(move |&s| at(s, t)))
+            .chain(rows.iter().flat_map(|&t| right.iter().map(move |&s| at(s, t))))
+            .collect();
+        Definition {
+            placement: Placement::default(),
+            degree: [3, 3],
+            s: left,
+            t: rows,
+            runs: tensor(5, 7),
+            charts: vec![Chart {
+                s: lines(3, 7).into_iter().map(Some).collect(),
+                t: std::iter::once(Some(-1.0)).chain(std::iter::repeat_n(None, 6)).collect(),
+                runs: tensor(5, 7),
+            }],
+            joins: vec![Join { a: (0, Side::S1), b: (1, Side::S0) }],
+            weights: vec![1.0; points.len()],
+            points,
+        }
+    }
+
+    /// A cage of two charts saves its charts and joins and reads back the same (design §2.5): a
+    /// carried knot value is `null`, a join `{"a": [chart, side], "b": [chart, side]}`; the kernel
+    /// takes it, and a split in chart 1 merged back gives it back. A cage of one chart saves no
+    /// `charts` or `joins` key, as before; more charts than the limit are refused.
+    #[test]
+    fn a_cage_of_several_charts_round_trips_and_one_chart_saves_as_before() {
+        let d = two_charts();
+        let json = serde_json::to_value(&d).unwrap();
+        assert_eq!(json["joins"], serde_json::json!([{"a": [0, "s1"], "b": [1, "s0"]}]), "{json}");
+        assert_eq!(json["charts"][0]["t"][0], serde_json::json!(-1.0), "{json}");
+        assert!(json["charts"][0]["t"][1].is_null(), "a carried value is null: {json}");
+        assert_eq!(serde_json::from_value::<Definition>(json).unwrap(), d);
+        d.local_spline().unwrap();
+        let split = d.split(&[(1, [4.5, 1.5])]).unwrap();
+        assert_eq!(split.points.len(), d.points.len() + 5);
+        assert_eq!(split.merge(&[[4.25, 1.25], [4.75, 1.25], [4.25, 1.75], [4.75, 1.75]].map(|q| (1, q))).unwrap(), d);
+        let squares = d.squares().unwrap();
+        assert!(squares.iter().any(|q| q.chart == 1) && squares.iter().all(|q| q.star.is_none()));
+
+        let one = serde_json::to_value(flat([2, 2])).unwrap();
+        let mut keys: Vec<&str> = one.as_object().map(|o| o.keys().map(String::as_str).collect()).unwrap_or_default();
+        keys.sort_unstable();
+        assert_eq!(keys, ["degree", "placement", "points", "runs", "s", "t", "weights"], "a cage of one chart saves as before: {one}");
+
+        let mut many = d.clone();
+        many.charts = vec![d.charts[0].clone(); MAX_CHARTS];
+        assert!(matches!(many.local_spline(), Err(DocError::Invalid(m)) if m.contains("charts")));
+        let mut unknown = serde_json::to_value(&d).unwrap();
+        unknown["charts"][0]["extra"] = serde_json::json!(1);
+        assert!(serde_json::from_value::<Definition>(unknown).is_err(), "a chart's unknown key is refused");
+    }
+
+    /// An attachment saves its side and order as words and reads back the same; a sheet with no
+    /// attachment saves no `attached` key, as before attachments; one with an attachment reads
+    /// back with it. G1 on a linear cage, a side attached twice and an empty chain are refused
+    /// before the kernel is asked.
+    #[test]
+    fn an_attachment_round_trips_and_a_sheet_without_one_saves_as_before() {
+        let at = Position(Vec3::new(5.0, 0.0, 10.0));
+        let a = Attachment {
+            side: Side::T0,
+            chart: 0,
+            body: BodyName::from("Box1"),
+            edges: vec![at],
+            edge_names: vec!["F1:side:y0|F1:top".into()],
+            order: Continuity::G1,
+            pins: vec![FacePin {
+                edge: at,
+                edge_name: "F1:side:y0|F1:top".into(),
+                face: Position(Vec3::new(5.0, 5.0, 10.0)),
+                face_name: String::new(),
+            }],
+        };
+        let json = serde_json::to_value(&a).unwrap();
+        assert_eq!(json["side"], "t0", "{json}");
+        assert_eq!(json["order"], "g1", "{json}");
+        assert_eq!(json["edge_names"], serde_json::json!(["F1:side:y0|F1:top"]), "{json}");
+        assert!(json["pins"][0].get("face_name").is_none(), "a face without a name saves no key: {json}");
+        assert!(json.get("chart").is_none(), "chart 0 saves no key: {json}");
+        assert_eq!(serde_json::from_value::<Attachment>(json).unwrap(), a);
+        let bare = Attachment { pins: Vec::new(), ..a.clone() };
+        assert!(serde_json::to_value(&bare).unwrap().get("pins").is_none(), "no pins, no key");
+        // A copy renumbers the features its names hold.
+        let mut copied = a.clone();
+        copied.remap_names(&[(1, 7)].into_iter().collect(), &Default::default());
+        assert_eq!(copied.edge_names, vec!["F7:side:y0|F7:top".to_string()], "{copied:?}");
+        assert_eq!(copied.pins[0].edge_name, "F7:side:y0|F7:top", "{copied:?}");
+        assert!(copied.pins[0].face_name.is_empty(), "an empty name stays empty");
+
+        let plain = crate::FeatureKind::SurfaceTspline { definition: Box::new(flat([2, 2])), attached: Vec::new() };
+        let v = serde_json::to_value(&plain).unwrap();
+        assert!(v.get("attached").is_none(), "a sheet without attachments saves as before: {v}");
+        assert_eq!(serde_json::from_value::<crate::FeatureKind>(v).unwrap(), plain);
+        let tied = crate::FeatureKind::SurfaceTspline { definition: Box::new(flat([2, 2])), attached: vec![a.clone()] };
+        let v = serde_json::to_value(&tied).unwrap();
+        assert_eq!(v["attached"][0]["side"], "t0", "{v}");
+        assert_eq!(serde_json::from_value::<crate::FeatureKind>(v).unwrap(), tied);
+
+        assert_eq!(Side::parse("S1"), Some(Side::S1));
+        assert_eq!(Side::parse("u0"), None);
+        let linear = Definition::flat(Placement::default(), [10.0, 10.0], [2, 2], 1).unwrap();
+        assert!(matches!(linear.attach_rule(std::slice::from_ref(&bare)), Err(DocError::Invalid(m)) if m.contains("G0 only")));
+        // The rule is the degree across the side: linear along s, cubic along t, s0 takes G0 only
+        // and t0 is not refused for it.
+        let g1 = |side| Attachment { side, ..bare.clone() };
+        let mut mixed = flat([2, 2]);
+        mixed.degree = [1, 3];
+        assert!(matches!(check_attached(&[g1(Side::S0)], &mixed), Err(DocError::Invalid(m)) if m.contains("G0 only")));
+        assert!(!matches!(check_attached(&[g1(Side::T0)], &mixed), Err(DocError::Invalid(m)) if m.contains("G0 only")));
+        assert_eq!((Side::S1.degree_across([1, 3]), Side::T1.degree_across([1, 3])), (1, 3));
+        let cubic = flat([2, 2]);
+        assert!(cubic.attach_rule(&[bare.clone(), bare.clone()]).is_err(), "a side attached twice");
+        assert!(cubic.attach_rule(&[Attachment { edges: Vec::new(), ..bare.clone() }]).is_err(), "an empty chain");
+        let other = Attachment { chart: 1, ..bare.clone() };
+        assert!(matches!(cubic.attach_rule(std::slice::from_ref(&other)), Err(DocError::Invalid(m)) if m.contains("no chart 1")));
+        // On a cage of one chart each side is its own side of the sheet: attachments are saved as
+        // they were before charts.
+        assert_eq!(cubic.named_by_run(std::slice::from_ref(&bare)).unwrap(), vec![bare.clone()]);
+        for side in Side::ALL {
+            assert_eq!(cubic.sheet_run(0, side).unwrap(), (0, side));
+        }
+    }
+
+    /// A side of a pentagon (step 2 design §7, case S14): each side of the sheet is two kites'
+    /// sides, kite 1's `t1` and kite 2's `s1` for the bottom one. An attachment on either part is
+    /// saved named by the run's lowest chart, its `chart` key written; the rule and the locked
+    /// points take it by either name, and both names at once are one side attached twice. A joined
+    /// side and a chart the cage lacks are refused. The note and the flip pins name the chart.
+    #[test]
+    fn a_pentagons_side_is_saved_named_by_its_run() {
+        let d = Definition::polygon(Placement::default(), 5, [20.0, 20.0], 2, 3).unwrap();
+        assert_eq!(d.chart_count(), 5);
+        assert_eq!(d.sheet_run(2, Side::S1).unwrap(), (1, Side::T1));
+        assert_eq!(d.sheet_run(1, Side::T1).unwrap(), (1, Side::T1));
+        assert!(d.sheet_run(0, Side::S0).is_err(), "a joined side is no side of the sheet");
+        assert!(d.sheet_run(5, Side::S1).is_err(), "no chart 5");
+        let sides = d.sheet_sides().unwrap();
+        assert!(sides.iter().all(|q| q.run.is_some()), "{sides:?}");
+
+        let a = Attachment {
+            side: Side::S1,
+            chart: 2,
+            body: BodyName::from("Box1"),
+            edges: vec![Position(Vec3::new(0.0, -8.0, 0.0))],
+            edge_names: vec!["F1:side:y0|F1:top".into()],
+            order: Continuity::G1,
+            pins: Vec::new(),
+        };
+        let named = d.named_by_run(std::slice::from_ref(&a)).unwrap();
+        assert_eq!((named[0].chart, named[0].side), (1, Side::T1), "named by the run's lowest chart");
+        assert_eq!(Attachment { chart: a.chart, side: a.side, ..named[0].clone() }, a, "nothing else changes");
+        let json = serde_json::to_value(&named[0]).unwrap();
+        assert_eq!((&json["chart"], &json["side"]), (&serde_json::json!(1), &serde_json::json!("t1")), "{json}");
+        assert_eq!(serde_json::from_value::<Attachment>(json).unwrap(), named[0]);
+
+        let ruled = d.attach_rule_closed(&named).unwrap();
+        assert_eq!(ruled.definition, d.attach_rule(std::slice::from_ref(&a)).unwrap(), "either part names the side");
+        let locked = d.locked(&named).unwrap();
+        assert_eq!(locked, d.locked(std::slice::from_ref(&a)).unwrap());
+        assert!(locked.iter().any(|l| *l) && !locked.iter().all(|l| *l), "the side's rows, not the rest");
+        let twice = d.attach_rule(&[named[0].clone(), a.clone()]);
+        assert!(
+            matches!(&twice, Err(DocError::Invalid(m)) if m.contains("side t1 of chart 1 and side s1 of chart 2 are one side of the sheet")),
+            "one side attached twice, by its two names, refused before the kernel builds: {twice:?}"
+        );
+        // Read by its run, a side saved under its other name is the run's; a name that is no side of
+        // the sheet is kept as saved, for the build to refuse.
+        let joined = Attachment { chart: 0, side: Side::S0, ..a.clone() };
+        let read = d.read_by_run(&[a.clone(), joined.clone()]);
+        assert_eq!(((read[0].chart, read[0].side), &read[1]), ((1, Side::T1), &joined));
+        assert!(d.named_by_run(std::slice::from_ref(&joined)).is_err());
+        assert_eq!(flat([2, 2]).read_by_run(std::slice::from_ref(&joined)), vec![joined.clone()], "one chart: as saved");
+        assert!(d.attach_rule(std::slice::from_ref(&joined)).is_err(), "a joined side");
+        assert!(matches!(d.attach_rule(&[Attachment { chart: 5, ..a.clone() }]), Err(DocError::Invalid(m)) if m.contains("no chart 5")));
+
+        let seam = |chart| kt::TSeam { chart, side: TSide::T1, exact: false, gap: 0.01, angle: 0.01, curvature: 0.0, join_mismatch: 0.0 };
+        let note = seam_note(&[seam(1)]).unwrap_or_default();
+        assert!(note.starts_with("side t1 of chart 1 meets"), "{note}");
+        assert!(!note.contains("join"), "no mismatch, no word of it: {note}");
+        assert!(seam_note(&[seam(0)]).unwrap_or_default().starts_with("side t1 meets"), "chart 0 is named as before charts");
+        let parted = seam_note(&[kt::TSeam { join_mismatch: 2e-4, ..seam(1) }]).unwrap_or_default();
+        assert!(parted.contains("0.0002 mm where its charts' strips meet"), "{parted}");
+        assert_eq!(seam_note(&[kt::TSeam { exact: true, ..seam(1) }]), None, "an exact seam has no note");
+        let at = Vec3::new(0.0, -8.0, 0.0);
+        let flip = kt::TFlip {
+            chart: 1,
+            side: TSide::T1,
+            at,
+            into: Vec3::new(0.0, -1.0, 0.0),
+            faces: [Vec3::new(0.0, -9.0, 0.0), Vec3::new(0.0, -8.0, -1.0)],
+            pinned: false,
+        };
+        let pinned = with_pin(&named, std::slice::from_ref(&flip), 1, Side::T1, at, Some(Vec3::new(0.0, -8.0, -2.0))).unwrap();
+        assert_eq!(pinned[0].pins.len(), 1);
+        assert_eq!(pinned[0].pins[0].face, Position(flip.faces[1]), "the other face");
+        assert!(with_pin(&named, std::slice::from_ref(&flip), 2, Side::S1, at, None).is_err(), "saved by its run's name only");
+        let elsewhere = kt::TFlip { chart: 3, ..flip };
+        assert!(with_pin(&named, &[elsewhere], 1, Side::T1, at, None).is_err(), "another side's widget");
+    }
+
+    /// An attachment's chart survives a save, and a copy and paste, which renames what it names
+    /// and keeps the rest (step 2 design, case S27).
+    #[test]
+    fn an_attachments_chart_survives_copy_and_paste() {
+        let a = Attachment {
+            side: Side::S1,
+            chart: 1,
+            body: BodyName::from("Box1"),
+            edges: vec![Position(Vec3::new(5.0, 0.0, 10.0))],
+            edge_names: vec!["F1:side:y0|F1:top".into()],
+            order: Continuity::G0,
+            pins: Vec::new(),
+        };
+        let json = serde_json::to_value(&a).unwrap();
+        assert_eq!(json["chart"], 1, "{json}");
+        assert_eq!(serde_json::from_value::<Attachment>(json).unwrap(), a);
+        let mut doc = crate::Document::new("Copy");
+        let kind = crate::FeatureKind::SurfaceTspline { definition: Box::new(two_charts()), attached: vec![a.clone()] };
+        let id = doc.add_feature(kind.clone(), None).unwrap();
+        let mut copied = doc.feature(id).unwrap().clone();
+        let none = std::collections::BTreeMap::new();
+        copied.remap_clone(&[(1, 7)].into_iter().collect(), &none, &none, &none, None).unwrap();
+        let crate::FeatureKind::SurfaceTspline { definition, attached } = &copied.kind else { panic!("a T-spline Surface") };
+        assert_eq!(**definition, two_charts(), "the charts and joins are copied as they are");
+        assert_eq!(attached.len(), 1);
+        assert_eq!((attached[0].side, attached[0].chart), (Side::S1, 1), "{attached:?}");
+        assert_eq!(attached[0].edge_names, vec!["F7:side:y0|F7:top".to_string()], "{attached:?}");
+        let pasted: crate::FeatureKind = serde_json::from_value(serde_json::to_value(&copied.kind).unwrap()).unwrap();
+        assert_eq!(pasted, copied.kind);
+    }
+
+    /// A pentagon start (step 2 design §8.1, case S3): five kites round one star point, saved as
+    /// chart 0 and four more charts with five joins, and read back the same. The kernel makes it
+    /// round its own origin, so the frame's origin moves to the middle of the 40 × 30 box whose
+    /// corner the placement names, where the star point is. Its ring is the flat polygon's, so it
+    /// carries no note; its sheet has two sides per kite. Four sides is the plain rectangle; side
+    /// counts, sizes, spans and degrees the start does not take are refused, a cubic with one span
+    /// by the kernel, naming its rule (Z) (the star point stands 2 squares from the side).
+    #[test]
+    fn a_polygon_start_has_one_star_point_at_its_middle() {
+        let d = Definition::polygon(Placement::default(), 5, [40.0, 30.0], 3, 3).unwrap();
+        assert_eq!((d.charts.len(), d.joins.len()), (4, 5));
+        assert_eq!(d.placement.origin, Vec3::new(20.0, 15.0, 0.0), "the polygon's middle is the box's");
+        let json = serde_json::to_value(&d).unwrap();
+        assert_eq!(serde_json::from_value::<Definition>(json).unwrap(), d);
+        let stars = d.stars().unwrap();
+        assert_eq!(stars.len(), 1, "{stars:?}");
+        assert_eq!(stars[0].valence, 5);
+        assert_eq!(stars[0].note, None, "a flat polygon's ring is not degenerate");
+        let (sheet, note) = d.sheet_noted().unwrap();
+        assert_eq!((sheet.face_count(), note), (15, None), "three faces per kite, and no note");
+        let net = d.net().unwrap();
+        assert_eq!((net.stars, net.sides), (stars.clone(), d.sheet_sides().unwrap()), "the net from one build");
+        assert_eq!((net.lines, net.frame), (d.net_lines().unwrap(), d.frame_points().unwrap()));
+        assert_eq!(net.squares, d.squares().unwrap());
+        let middle = d.placed_points()[stars[0].point];
+        let off = middle - Vec3::new(20.0, 15.0, 0.0);
+        assert!(off.x.abs().max(off.y.abs()).max(off.z.abs()) < 1e-12, "the star point is at {middle:?}");
+        assert_eq!(d.sheet_sides().unwrap().len(), 10, "two sheet sides per kite");
+        assert!(d.squares().unwrap().iter().any(|q| q.star == Some(stars[0].point)), "the squares at it name it");
+
+        let four = Definition::polygon(Placement::default(), 4, [40.0, 30.0], 3, 3).unwrap();
+        assert_eq!(four, Definition::flat(Placement::default(), [40.0, 30.0], [3, 3], 3).unwrap(), "four sides is the rectangle");
+        assert!(four.stars().unwrap().is_empty());
+        for (sides, size, spans, degree) in [
+            (0, [40.0, 30.0], 3, 3),
+            (2, [40.0, 30.0], 3, 3),
+            (9, [40.0, 30.0], 3, 3),
+            (usize::MAX, [40.0, 30.0], 3, 3),
+            (5, [f64::NAN, 30.0], 3, 3),
+            (5, [0.0, 30.0], 3, 3),
+            (5, [40.0, 30.0], 0, 3),
+            (5, [40.0, 30.0], MAX_SPANS + 1, 3),
+            (5, [40.0, 30.0], 3, 2),
+        ] {
+            assert!(Definition::polygon(Placement::default(), sides, size, spans, degree).is_err(), "{sides} {size:?} {spans} {degree}");
+        }
+        let one = Definition::polygon(Placement::default(), 5, [40.0, 30.0], 1, 3);
+        assert!(matches!(&one, Err(DocError::Invalid(m)) if m.contains("(Z)")), "{one:?}");
+        assert!(Definition::polygon(Placement::default(), 5, [40.0, 30.0], 2, 1).is_ok(), "a linear start");
+    }
+
+    /// More than [`MAX_VALENCE`] charts round one point are refused before the kernel is asked:
+    /// seventeen kites joined in a fan, each one's side s0 to the next one's t0, meet at their
+    /// first corners. An octagon's eight are taken. The notes of star points are joined into one.
+    #[test]
+    fn too_many_charts_round_one_point_are_refused() {
+        let d = Definition::polygon(Placement::default(), 8, [40.0, 30.0], 2, 3).unwrap();
+        d.local_spline().unwrap();
+        let n = MAX_VALENCE + 1;
+        let mut fan = d.clone();
+        fan.charts = vec![d.charts[0].clone(); n - 1];
+        fan.joins = (0..n).map(|k| Join { a: (k, Side::S0), b: ((k + 1) % n, Side::T0) }).collect();
+        let refused = fan.local_spline();
+        assert!(matches!(&refused, Err(DocError::Invalid(m)) if m.contains("valence")), "{refused:?}");
+        let mut hostile = d.clone();
+        hostile.joins.push(Join { a: (usize::MAX, Side::S0), b: (0, Side::T0) });
+        assert!(hostile.local_spline().is_err(), "a join to a chart the cage lacks");
+
+        assert_eq!(star_note(&["a".to_string(), "b".to_string()]), Some("a; b".to_string()));
+        assert_eq!(star_note(&[]), None);
     }
 
     #[test]

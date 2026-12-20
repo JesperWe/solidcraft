@@ -5,19 +5,45 @@
 //! squares in four. The edits change the saved T-spline through `timeline.edit`, so they share its
 //! write, its refresh and its refusal of a result that does not build. The T-spline maths is
 //! solidcore's; the saved form and its edits are `solidcraft_doc::tspline_surface`.
+//!
+//! `surface.tspline.attach` ties a side of the cage to a chain of another body's edges at G0, G1
+//! or G2, `surface.tspline.detach` unties it, and `surface.tspline.continue` pins which face an
+//! attached edge with two faces continues. With a side attached, every edit starts from the cage
+//! as the sheet shown fits it (a rebuild fits the locked rows to the chains as they are now and
+//! saves nothing), saves the cage as fitted after it, and a move refuses the points the
+//! attachment locks; the net shows that same fitted cage.
+//!
+//! A cage may have several charts (T-spline Surface step 2): its squares are named in their chart
+//! (`{chart, at}`, as the net lists them), and a side is a chart's side. A side of such a sheet is
+//! a run of chart sides between two corners of the sheet (a polygon's side is two kites' sides):
+//! attach, detach and continue take any chart side of it (`chart` beside `side`) and name it as it
+//! is saved, by the run's lowest chart (`Definition::sheet_run`), which their replies give back
+//! (`side`) and the net lists with each sheet side (`run`).
+//!
+//! `surface.tspline` with `sides` (3 to 8, 4 being the rectangle) makes a polygon of one chart per
+//! side round a star point. The net lists the star points and the sheet's sides; a split of a
+//! square in a star point's rings splits the rings round it, and the reply names that star point
+//! (`round_star`).
 
 use serde_json::{Value, json};
 use solidcraft_doc::forms::Placement;
-use solidcraft_doc::tspline_surface::{DEGREES, Definition, MAX_POINTS, MAX_SIZE, MAX_SPANS};
-use solidcraft_doc::{FeatureKind, PlaneRef};
+use solidcraft_doc::tspline_surface::{
+    self as ts, Attachment, DEGREES, Definition, Edited, MAX_CHAIN_PICKS, MAX_POINTS, MAX_SIZE, MAX_SPANS, SIDES, Side,
+};
+use solidcraft_doc::{BodyName, FeatureKind, PlaneRef, Position};
 use solidcraft_geom::prelude::*;
+use solidcraft_kernel::Construction;
 use solidcraft_kernel::api::{Vec2, Vec3};
+use solidcraft_kernel::tspline::{TAddedLine, TAttached, TDir};
 
 use super::CommandSpec;
 use super::features::{add_feature, plane_param};
 use crate::params::bad;
 use crate::schema::features::FeatureResult;
-use crate::schema::surface_tspline::{MovePointsParams, NetParams, SquaresParams, TsplineEdited, TsplineNet, TsplineParams, TsplineSquare};
+use crate::schema::surface_tspline::{
+    AttachParams, ContinueParams, DetachParams, MovePointsParams, NetParams, SquaresParams, TsplineAttached, TsplineClosedLine, TsplineEdited,
+    TsplineFlip, TsplineNet, TsplineParams, TsplineSheetSide, TsplineSide, TsplineSquare, TsplineStar,
+};
 use crate::schema::{TypedContract, output_schema_for};
 use crate::{Result, Session};
 
@@ -25,6 +51,12 @@ const CREATE: TypedContract<TsplineParams> = TypedContract::new();
 const MOVE: TypedContract<MovePointsParams> = TypedContract::new();
 const SQUARES: TypedContract<SquaresParams> = TypedContract::new();
 const NET: TypedContract<NetParams> = TypedContract::new();
+const ATTACH: TypedContract<AttachParams> = TypedContract::new();
+const DETACH: TypedContract<DetachParams> = TypedContract::new();
+const CONTINUE: TypedContract<ContinueParams> = TypedContract::new();
+
+/// What a move of a locked point is told.
+const LOCKED: &str = "a locked point follows its attachment: detach the side to move it";
 
 pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec::new("surface.tspline", "T-spline Surface", crate::checked!("surface.tspline", create))
@@ -34,7 +66,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         .contract(&CREATE)
         .output(output_schema_for::<FeatureResult>)
         .params(
-            "size: [width, height] in mm along the plane's x and y; plane?: an origin plane, a construction plane, or {origin, x_dir, y_dir} / {origin, normal} (default XY); spans?: [along x, along y] grid squares, 1 to 64 each (default [4, 4]); degree?: 1|3 (default 3: smooth; 1: flat squares with creases between); centred?: bool (default true: the grid's middle on the plane's origin; false: its corner). A flat sheet whose control points you then move (`surface.tspline.move_points`) and whose squares you split (`surface.tspline.split`) and merge (`surface.tspline.merge`). name?, body_name?",
+            "size: [width, height] in mm along the plane's x and y; plane?: an origin plane, a construction plane, or {origin, x_dir, y_dir} / {origin, normal} (default XY); spans?: [along x, along y] grid squares, 1 to 64 each (default [4, 4]); degree?: 1|3 (default 3: smooth; 1: flat squares with creases between); centred?: bool (default true: the grid's middle on the plane's origin; false: its corner); sides?: 3 to 8 (default 4, the rectangle; another number makes a regular polygon inscribed in the size's ellipse, a corner along +y, of one chart per side round a star point at its middle, each a kite of spans[0] × spans[0] squares, spans[1] not read; a cubic polygon needs 2 spans or more). A flat sheet whose control points you then move (`surface.tspline.move_points`) and whose squares you split (`surface.tspline.split`) and merge (`surface.tspline.merge`). name?, body_name?",
         ),
     CommandSpec::new("surface.tspline.move_points", "Move T-spline Points", crate::checked!("surface.tspline.move_points", move_points))
         .icon("surface_tspline")
@@ -48,14 +80,14 @@ pub static COMMANDS: &[CommandSpec] = &[
         .contract(&SQUARES)
         .output(output_schema_for::<TsplineEdited>)
         .params(
-            "feature: id|name of a T-spline Surface; squares: [[s, t]] parameter points, each inside a grid square to split in four (grid line k of a new grid has knot value k, so square (i, j) holds [i + 0.5, j + 0.5]). A cross goes in each square and nowhere else: the new points sit on the cage, halfway along the square's sides and at its middle, and no other point moves. The surface changes near the split, its outline included.",
+            "feature: id|name of a T-spline Surface; squares: [[s, t] | {chart, at: [s, t]}] parameter points, each inside a grid square to split in four ([s, t] is in chart 0, a cage's only chart unless it has several; grid line k of a new grid has knot value k, so square (i, j) holds [i + 0.5, j + 0.5]). A cross goes in each square and nowhere else: the new points sit on the cage, halfway along the square's sides and at its middle, and no other point moves. The surface changes near the split, its outline included. A square in a star point's rings (a net square with `star` set) splits every square within two rings of its cluster's star points instead, and the cage is closed to analysis-suitability after it; the reply's `round_star` names each such star point and `closed` the lines added.",
         ),
     CommandSpec::new("surface.tspline.merge", "Merge T-spline Squares", crate::checked!("surface.tspline.merge", merge))
         .icon("surface_tspline_merge")
         .contract(&SQUARES)
         .output(output_schema_for::<TsplineEdited>)
         .params(
-            "feature: id|name of a T-spline Surface; squares: [[s, t]] parameter points, one inside each of two or more grid squares that together make a rectangle. The grid lines inside it go, with their points; no other point moves, so merging a split square's four quarters gives back the grid before the split.",
+            "feature: id|name of a T-spline Surface; squares: [[s, t] | {chart, at: [s, t]}] parameter points, one inside each of two or more grid squares of one chart that together make a rectangle. The grid lines inside it go, with their points; no other point moves, so merging a split square's four quarters gives back the grid before the split. One square in a star point's rings is enough: it merges the cluster's last ring split back, and is refused, naming the star point, when it cannot.",
         ),
     CommandSpec::new("surface.tspline.net", "Read T-spline Net", crate::checked!("surface.tspline.net", read_net))
         .icon("surface_tspline")
@@ -64,7 +96,28 @@ pub static COMMANDS: &[CommandSpec] = &[
         .contract(&NET)
         .output(output_schema_for::<TsplineNet>)
         .params(
-            "feature: id|name of a T-spline Surface. Returns its control points in world coordinates, the net's lines between them, and each grid square a refinement can split, by the parameter point at its middle and the surface's point there.",
+            "feature: id|name of a T-spline Surface. Returns its control points in world coordinates (with a side attached, as the sheet shown fits them to the chains), the net's lines between them, and each grid square a refinement can split, by the parameter point at its middle and the surface's point there, with its chart and the star point in whose rings it lies (null elsewhere); stars: [{point, valence}], the star points, none unless the cage has several charts; sides: [{chart, side, run, points}], the sheet's sides, each chart side not joined to another with the cage points along it and run: {chart, side}, the side of the sheet it lies on as attach names it (chart sides with the same run are one side of the sheet; null for a loop round a ring, which does not attach yet); locked: one flag per point, set where an attached side sets the point; attached: [{chart, side, order}]; flips: [{chart, side, at, into, faces: [continued, other], pinned}], one per attached edge with two faces at g1 and g2 (the face it continues), in world coordinates; attachable: [body names], the bodies a side may attach to, those in the model before the feature in the timeline.",
+        ),
+    CommandSpec::new("surface.tspline.attach", "Attach T-spline Side", crate::checked!("surface.tspline.attach", attach))
+        .icon("surface_tspline")
+        .contract(&ATTACH)
+        .output(output_schema_for::<TsplineEdited>)
+        .params(
+            "feature: id|name of a T-spline Surface; side: s0|s1|t0|t1 (s0 the first grid line along s, s1 the last; t0, t1 the same along t); chart?: the chart whose side it is (default 0; on a cage of several charts, any chart side of a side of the sheet names the whole side, a run of chart sides between two corners of the sheet, saved and replied as `side: {chart, side}` by the run's lowest chart, as the net's `sides[].run`); edges?: [[x,y,z]] world points on an open chain of another body's edges, one or more per edge (left out, an attached side keeps its body, edges and pinned faces and only its order changes; a side not attached needs them); order: g0|g1|g2 (g0: the side runs along the chain; g1: also tangent to the faces beside it; g2: also matching their curvature; the orders the kernel builds, and g0 only where the cage is linear across the side: s0 and s1 by its degree along s, t0 and t1 along t); body?: the body whose edges they are (default: the body with an edge at the first point); it must be in the model before the T-spline in the timeline (the net's `attachable`): a body made after it is refused, naming the feature that makes it, and the T-spline is never moved for you. Sets or replaces that side's attachment. The cage is refined where the side needs it (the surface does not change), then the points along the side are fitted to the chain and saved as fitted; they follow the chain on every rebuild and are locked against moves. The chain's edges are kept by their persistent names, as a fillet keeps its edges, so the side follows any change that keeps them; an edge that is gone fails the sheet, asking for the side's edges to be picked again.",
+        ),
+    CommandSpec::new("surface.tspline.detach", "Detach T-spline Side", crate::checked!("surface.tspline.detach", detach))
+        .icon("surface_tspline")
+        .contract(&DETACH)
+        .output(output_schema_for::<TsplineEdited>)
+        .params(
+            "feature: id|name of a T-spline Surface; side: s0|s1|t0|t1, an attached side; chart?: its chart (default 0; any chart side of the side of the sheet, as for attach). Unties it: its points stay where the sheet shown has them, fitted to the chain as it is now, and can be moved again.",
+        ),
+    CommandSpec::new("surface.tspline.continue", "Choose T-spline Continued Face", crate::checked!("surface.tspline.continue", continue_face))
+        .icon("surface_tspline")
+        .contract(&CONTINUE)
+        .output(output_schema_for::<TsplineEdited>)
+        .params(
+            "feature: id|name of a T-spline Surface; side: s0|s1|t0|t1, a side attached at g1 or g2; chart?: its chart (default 0; any chart side of the side of the sheet, as for attach); edge: [x,y,z] world point near an edge of its chain with two faces beside it (the edge whose widget in surface.tspline.net's flips is nearest); face: [x,y,z] a world point near the face that edge should continue (the nearer of its two), or null to clear the pin and let the edge continue the face chosen automatically.",
         ),
 ];
 
@@ -83,6 +136,10 @@ fn create(s: &mut Session, p: &Value) -> Result<Value> {
     if !DEGREES.contains(&degree) {
         return Err(bad(cmd, "`degree` must be 1 or 3"));
     }
+    let sides = q.sides.unwrap_or(4);
+    if !SIDES.contains(&sides) {
+        return Err(bad(cmd, format!("`sides` must be a whole number from {} to {}", SIDES.start(), SIDES.end())));
+    }
     let plane = match p.get("plane") {
         None | Some(Value::Null) => PlaneRef::Origin { name: "XY".into() },
         Some(v) => plane_param(s, Some(v), cmd)?,
@@ -95,23 +152,39 @@ fn create(s: &mut Session, p: &Value) -> Result<Value> {
     // The grid's corner on the plane: its origin, or half the size back along x and y.
     let corner = if q.centred.unwrap_or(true) { pl.to_world(Vec2::new(-q.size[0] / 2.0, -q.size[1] / 2.0)) } else { pl.origin };
     let placement = Placement { origin: corner, axes: [pl.x, pl.y, pl.normal()] };
-    let definition = Definition::flat(placement, q.size, spans, degree).map_err(|e| bad(cmd, e.to_string()))?;
-    add_feature(s, p, FeatureKind::SurfaceTspline { definition: Box::new(definition) })
+    // A polygon is placed in the same box as a rectangle of its size (`Definition::polygon`).
+    let definition =
+        if sides == 4 { Definition::flat(placement, q.size, spans, degree) } else { Definition::polygon(placement, sides, q.size, spans[0], degree) }
+            .map_err(|e| bad(cmd, e.to_string()))?;
+    add_feature(s, p, FeatureKind::SurfaceTspline { definition: Box::new(definition), attached: Vec::new() })
 }
 
-/// The T-spline Surface `p` names, its id and definition, and the map from world coordinates
-/// into the frame of the component that holds it.
-fn tspline_feature(s: &Session, p: &Value, cmd: &str) -> Result<(u64, String, Definition, solidcraft_doc::Mat)> {
+/// A T-spline Surface feature as the edits read it.
+struct Found {
+    id: u64,
+    name: String,
+    /// The component that holds it.
+    component: u64,
+    definition: Definition,
+    /// Its attached sides, each named by its run (`Definition::read_by_run`).
+    attached: Vec<Attachment>,
+    /// Where that component is placed in the world: from the feature's frame into the world.
+    frame: solidcraft_doc::Mat,
+    /// From the world into the feature's frame.
+    to_frame: solidcraft_doc::Mat,
+}
+
+/// The T-spline Surface `p` names.
+fn tspline_feature(s: &Session, p: &Value, cmd: &str) -> Result<Found> {
     let id = super::edit::feature_id(s, p.get("feature"), cmd)?;
-    let (name, definition, frame) = tspline_in_world(s, id, cmd)?;
-    let to_frame = solidcraft_doc::mat_inverse(&frame).ok_or_else(|| bad(cmd, "the feature's component is placed by a transform with no inverse"))?;
-    Ok((id, name, definition, to_frame))
+    tspline_in_world(s, id, cmd)
 }
 
-/// Feature `id`'s name and T-spline, and where the component that holds it is placed in the world.
-fn tspline_in_world(s: &Session, id: u64, cmd: &str) -> Result<(String, Definition, solidcraft_doc::Mat)> {
+/// Feature `id`'s T-spline and attachments, and where the component that holds it is placed in
+/// the world.
+fn tspline_in_world(s: &Session, id: u64, cmd: &str) -> Result<Found> {
     let f = s.doc.feature(id).ok_or_else(|| bad(cmd, "`feature`: no such feature"))?;
-    let FeatureKind::SurfaceTspline { definition } = &f.kind else {
+    let FeatureKind::SurfaceTspline { definition, attached } = &f.kind else {
         return Err(bad(cmd, format!("`feature`: {} is not a T-spline Surface", f.name)));
     };
     let frame = if f.component == s.active_component {
@@ -119,27 +192,150 @@ fn tspline_in_world(s: &Session, id: u64, cmd: &str) -> Result<(String, Definiti
     } else {
         s.occurrence_placement(&s.doc.first_path(f.component)).map_or(solidcraft_doc::IDENTITY, |o| o.world)
     };
-    Ok((f.name.clone(), (**definition).clone(), frame))
+    let to_frame = solidcraft_doc::mat_inverse(&frame).ok_or_else(|| bad(cmd, "the feature's component is placed by a transform with no inverse"))?;
+    // Each side read by its run's name, as attach saves it, so one saved under another name of its
+    // run (a file written by hand, `timeline.edit`) is found by either, and the net lists it so.
+    let attached = definition.read_by_run(attached);
+    Ok(Found { id, name: f.name.clone(), component: f.component, definition: (**definition).clone(), attached, frame, to_frame })
+}
+
+/// The side `v` names.
+fn side_param(v: &str, cmd: &str) -> Result<Side> {
+    Side::parse(v).ok_or_else(|| bad(cmd, "`side` must be s0, s1, t0 or t1"))
+}
+
+/// The side of the sheet that `side` of chart `chart` (default 0) lies on, named as an attachment
+/// is saved: by its run's lowest chart and that chart's side (`Definition::sheet_run`). On a cage
+/// of one chart, chart 0's side is its own, as before charts; any other chart, a joined side and a
+/// loop round a ring are the kernel's to refuse.
+fn chart_param(f: &Found, chart: Option<usize>, side: Side, cmd: &str) -> Result<(usize, Side)> {
+    let chart = chart.unwrap_or(0);
+    if chart == 0 && f.definition.charts.is_empty() && f.definition.joins.is_empty() {
+        return Ok((0, side));
+    }
+    f.definition.sheet_run(chart, side).map_err(|e| bad(cmd, e.to_string()))
+}
+
+/// The lines the closure to analysis-suitability added, as the reply lists them.
+fn closed_lines(lines: &[TAddedLine]) -> Vec<TsplineClosedLine> {
+    lines
+        .iter()
+        .map(|l| TsplineClosedLine {
+            chart: l.chart,
+            along: match l.along {
+                TDir::S => "s",
+                TDir::T => "t",
+            }
+            .into(),
+            at: l.at,
+            range: l.range,
+        })
+        .collect()
+}
+
+/// The sheet of `f` with its sides tied by `attached`, built once in the model just before it.
+fn build(s: &mut Session, cmd: &str, f: &Found, definition: &Definition, attached: &[Attachment]) -> Result<TAttached<solidcraft_kernel::Body>> {
+    // The chains are read from the model as it is, with every edit before this one.
+    s.flush_deferred_edits();
+    let st = s.model.state_before(f.id);
+    ts::build_attached(&s.doc, &st, f.component, definition, attached).map_err(|e| bad(cmd, e.to_string()))
+}
+
+/// `attached` with the names it lacks given (`ts::named`): the persistent names of the chains'
+/// edges and of the pins' edges and faces, read from the model just before `f`, by which every
+/// rebuild finds them again.
+fn named(s: &mut Session, cmd: &str, f: &Found, attached: &[Attachment]) -> Result<Vec<Attachment>> {
+    s.flush_deferred_edits();
+    let st = s.model.state_before(f.id);
+    ts::named(&s.doc, &st, f.component, attached).map_err(|e| bad(cmd, e.to_string()))
+}
+
+/// The cage of `f` as the sheet shown is built: with a side attached, fitted again to the chains as
+/// they are now (a rebuild fits the locked rows and saves nothing, so the saved cage keeps only the
+/// last edit's fit); else as saved.
+fn current_cage(s: &mut Session, cmd: &str, f: &Found) -> Result<Definition> {
+    if f.attached.is_empty() {
+        return Ok(f.definition.clone());
+    }
+    let made = build(s, cmd, f, &f.definition, &f.attached)?;
+    f.definition.fitted(made.cage).map_err(|e| bad(cmd, e.to_string()))
 }
 
 /// Feature `id`'s control net in world coordinates (the T-spline Surface editor draws it).
 pub fn net(s: &Session, id: u64) -> Result<TsplineNet> {
     let cmd = "surface.tspline.net";
-    let (_, definition, frame) = tspline_in_world(s, id, cmd)?;
+    let f = tspline_in_world(s, id, cmd)?;
+    let frame = f.frame;
     let world = |p: Vec3| -> [f64; 3] {
         let w = solidcraft_doc::apply_point(&frame, p);
         [w.x, w.y, w.z]
     };
-    let lines = definition.net_lines().map_err(|e| bad(cmd, e.to_string()))?;
-    let squares = definition.squares().map_err(|e| bad(cmd, e.to_string()))?;
-    let frame = definition.frame_points().map_err(|e| bad(cmd, e.to_string()))?;
+    let towards = |v: Vec3| -> [f64; 3] {
+        let w = solidcraft_doc::apply_vector(&frame, v);
+        [w.x, w.y, w.z]
+    };
+    // With a side attached, the cage, its locks and its widgets as the sheet shown is built: a
+    // rebuild fits the locked rows to the chains as they are now, and the saved cage keeps only the
+    // last edit's fit, so a chain that moved since leaves it behind. A saved attachment the kernel
+    // refuses still shows the saved cage: no point locked, no widget.
+    let before = s.model.state_before(id);
+    let built = if f.attached.is_empty() {
+        None
+    } else {
+        ts::build_attached(&s.doc, &before, f.component, &f.definition, &f.attached).ok().and_then(|made| {
+            let TAttached { cage, locked, flips, .. } = made;
+            let fitted = f.definition.fitted(cage).ok()?;
+            (locked.len() == fitted.points.len()).then_some((fitted, locked, flips))
+        })
+    };
+    let (definition, locked, flips) = built.unwrap_or_else(|| (f.definition.clone(), vec![false; f.definition.points.len()], Vec::new()));
+    let definition = &definition;
+    // The lines, squares, frame points, star points and sides from one build of the cage.
+    let net = definition.net().map_err(|e| bad(cmd, e.to_string()))?;
     Ok(TsplineNet {
         feature: id,
         degree: definition.degree,
         points: definition.placed_points().into_iter().map(world).collect(),
-        frame: frame.iter().enumerate().filter(|(_, hidden)| **hidden).map(|(k, _)| k).collect(),
-        lines,
-        squares: squares.into_iter().map(|q| TsplineSquare { at: q.at, point: world(q.point), outline: q.outline }).collect(),
+        frame: net.frame.iter().enumerate().filter(|(_, h)| **h).map(|(k, _)| k).collect(),
+        lines: net.lines,
+        squares: net
+            .squares
+            .into_iter()
+            .map(|q| TsplineSquare { at: q.at, point: world(q.point), outline: q.outline, chart: q.chart, star: q.star })
+            .collect(),
+        stars: net.stars.into_iter().map(|q| TsplineStar { point: q.point, valence: q.valence }).collect(),
+        sides: net
+            .sides
+            .into_iter()
+            .map(|q| TsplineSide {
+                chart: q.chart,
+                side: Side::from_kernel(q.side).as_str().into(),
+                run: q.run.map(|(chart, side)| sheet_side(chart, Side::from_kernel(side))),
+                points: q.points,
+            })
+            .collect(),
+        locked,
+        attached: f
+            .attached
+            .iter()
+            .map(|a| TsplineAttached { chart: a.chart, side: a.side.as_str().into(), order: a.order.as_str().into() })
+            .collect(),
+        flips: flips
+            .into_iter()
+            .map(|q| {
+                let [continued, other] = q.faces;
+                TsplineFlip {
+                    chart: q.chart,
+                    side: Side::from_kernel(q.side).as_str().into(),
+                    at: world(q.at),
+                    into: towards(q.into),
+                    faces: [world(continued), world(other)],
+                    pinned: q.pinned,
+                }
+            })
+            .collect(),
+        // The bodies the sheet is built among: a side attaches to these and no others.
+        attachable: before.bodies.iter().filter(|b| !b.body.is_mesh()).map(|b| b.name.clone()).collect(),
     })
 }
 
@@ -150,23 +346,91 @@ fn read_net(s: &mut Session, p: &Value) -> Result<Value> {
     serde_json::to_value(net(s, id)?).map_err(|e| bad(cmd, e.to_string()))
 }
 
-/// Write `definition` into feature `id` through `timeline.edit`, and say what it is now.
-fn write(s: &mut Session, cmd: &str, id: u64, name: String, definition: &Definition) -> Result<Value> {
-    let set = serde_json::to_value(definition).map_err(|e| bad(cmd, e.to_string()))?;
+/// A side of the sheet as a reply names it: `{chart, side}`.
+fn sheet_side(chart: usize, side: Side) -> TsplineSheetSide {
+    TsplineSheetSide { chart, side: side.as_str().into() }
+}
+
+/// What an edit did besides what it was asked, for its reply: the lines added to close the cage
+/// to analysis-suitability and the star points whose rings were split; and the side attach, detach
+/// or continue named, as saved.
+#[derive(Default)]
+struct Besides {
+    closed: Vec<TAddedLine>,
+    round_star: Vec<usize>,
+    side: Option<(usize, Side)>,
+}
+
+impl Besides {
+    /// What `edits` did, in order: a split's own, then the attachment rule's after it.
+    fn of(edits: &[&Edited]) -> Besides {
+        Besides {
+            closed: edits.iter().flat_map(|e| e.closed.iter().copied()).collect(),
+            round_star: edits.iter().flat_map(|e| e.round_star.iter().copied()).collect(),
+            side: None,
+        }
+    }
+
+    /// These, with the side the edit named.
+    fn on(self, chart: usize, side: Side) -> Besides {
+        Besides { side: Some((chart, side)), ..self }
+    }
+}
+
+/// Write `definition` into feature `f` through `timeline.edit`, with `attached` when the edit
+/// changes the attachments, and say what it is now, with what the edit did besides (`besides`).
+fn write(s: &mut Session, cmd: &str, f: &Found, definition: &Definition, attached: Option<&[Attachment]>, besides: &Besides) -> Result<Value> {
+    let mut set = serde_json::Map::new();
+    set.insert("definition".into(), serde_json::to_value(definition).map_err(|e| bad(cmd, e.to_string()))?);
+    if let Some(attached) = attached {
+        set.insert("attached".into(), serde_json::to_value(attached).map_err(|e| bad(cmd, e.to_string()))?);
+    }
     let edit = super::find_command("timeline.edit").ok_or_else(|| bad(cmd, "timeline.edit"))?;
-    (edit.run)(s, &json!({"feature": id, "set": {"definition": set}}))?;
-    let reply = TsplineEdited { feature: id, edited: name, points: definition.points.len(), lines: [definition.s.len(), definition.t.len()] };
+    (edit.run)(s, &json!({"feature": f.id, "set": Value::Object(set)}))?;
+    let reply = TsplineEdited {
+        feature: f.id,
+        edited: f.name.clone(),
+        points: definition.points.len(),
+        lines: [definition.s.len(), definition.t.len()],
+        closed: closed_lines(&besides.closed),
+        round_star: besides.round_star.clone(),
+        side: besides.side.map(|(chart, side)| sheet_side(chart, side)),
+    };
     serde_json::to_value(reply).map_err(|e| bad(cmd, e.to_string()))
+}
+
+/// Write `definition` and `attached` into feature `f`: with a side attached, the cage as the
+/// kernel fits it to the chains (the saved cage keeps the last fit, design §1). `attached` is
+/// written when `changed`; `besides` is what the edit did besides, for the reply.
+fn write_fitted(
+    s: &mut Session,
+    cmd: &str,
+    f: &Found,
+    definition: Definition,
+    attached: &[Attachment],
+    changed: bool,
+    besides: &Besides,
+) -> Result<Value> {
+    let definition = if attached.is_empty() {
+        definition
+    } else {
+        let made = build(s, cmd, f, &definition, attached)?;
+        definition.fitted(made.cage).map_err(|e| bad(cmd, e.to_string()))?
+    };
+    write(s, cmd, f, &definition, changed.then_some(attached), besides)
 }
 
 /// `surface.tspline.move_points`: move the picked control points by one vector, or each to a point.
 fn move_points(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "surface.tspline.move_points";
     let q: MovePointsParams = serde_json::from_value(p.clone()).map_err(|e| bad(cmd, e.to_string()))?;
-    let (id, name, definition, to_frame) = tspline_feature(s, p, cmd)?;
+    let f = tspline_feature(s, p, cmd)?;
     if q.points.is_empty() || q.points.len() > MAX_POINTS {
         return Err(bad(cmd, format!("`points` must pick 1 to {MAX_POINTS} control points")));
     }
+    // The picks take the points the net shows: the cage as the sheet is built now.
+    let current = current_cage(s, cmd, &f)?;
+    let (definition, to_frame) = (&current, f.to_frame);
     let placed = definition.placed_points();
     let mut picked: Vec<usize> = Vec::with_capacity(q.points.len());
     for at in &q.points {
@@ -176,6 +440,12 @@ fn move_points(s: &mut Session, p: &Value) -> Result<Value> {
             return Err(bad(cmd, format!("two picks reach the same control point (number {k}): pick each point once")));
         }
         picked.push(k);
+    }
+    if !f.attached.is_empty() {
+        let locked = definition.locked(&f.attached).map_err(|e| bad(cmd, e.to_string()))?;
+        if picked.iter().any(|&k| locked.get(k).copied().unwrap_or(false)) {
+            return Err(bad(cmd, LOCKED));
+        }
     }
     let moves: Vec<(usize, Vec3)> = match (&q.by, &q.to) {
         (Some(by), None) => {
@@ -196,33 +466,203 @@ fn move_points(s: &mut Session, p: &Value) -> Result<Value> {
         _ => return Err(bad(cmd, "give `by` (one move for every point) or `to` (a point for each), not both")),
     };
     let moved = definition.moved(&moves).map_err(|e| bad(cmd, e.to_string()))?;
-    write(s, cmd, id, name, &moved)
+    let attached = f.attached.clone();
+    write_fitted(s, cmd, &f, moved, &attached, false, &Besides::default())
 }
 
-/// The squares `p` names and its feature, checked.
-fn squares(s: &Session, p: &Value, cmd: &str) -> Result<(u64, String, Definition, Vec<[f64; 2]>)> {
+/// The squares `p` names, each `(chart, [s, t])`, and its feature, checked. A chart the cage does
+/// not have is the kernel's to refuse.
+fn squares(s: &Session, p: &Value, cmd: &str) -> Result<(Found, Vec<(usize, [f64; 2])>)> {
     let q: SquaresParams = serde_json::from_value(p.clone()).map_err(|e| bad(cmd, e.to_string()))?;
-    let (id, name, definition, _) = tspline_feature(s, p, cmd)?;
-    if q.squares.iter().flatten().any(|x| !x.is_finite()) {
+    let f = tspline_feature(s, p, cmd)?;
+    let picked: Vec<(usize, [f64; 2])> = q.squares.into_iter().map(|q| q.chart_and_at()).collect();
+    if picked.iter().flat_map(|(_, at)| at).any(|x| !x.is_finite()) {
         return Err(bad(cmd, "`squares` must be parameter points [s, t] of finite numbers"));
     }
-    Ok((id, name, definition, q.squares))
+    Ok((f, picked))
 }
 
 /// `surface.tspline.split`: split the grid squares that hold the given parameter points in four.
+/// With a side attached, the cage is refined again where the side needs it.
 fn split(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "surface.tspline.split";
-    let (id, name, definition, picked) = squares(s, p, cmd)?;
-    let split = definition.split(&picked).map_err(|e| bad(cmd, e.to_string()))?;
-    write(s, cmd, id, name, &split)
+    let (f, picked) = squares(s, p, cmd)?;
+    // The split's own ring splits and closure, then the attachment rule's on its result. At most
+    // one of the two reports anything: a split that splits a ring closes the cage after it, so the
+    // rule finds it suitable already, and one that does not leaves no report of its own. So the
+    // indices given are the saved cage's.
+    let split = current_cage(s, cmd, &f)?.split_report(&picked).map_err(|e| bad(cmd, e.to_string()))?;
+    let ruled = split.definition.attach_rule_closed(&f.attached).map_err(|e| bad(cmd, e.to_string()))?;
+    let besides = Besides::of(&[&split, &ruled]);
+    let attached = f.attached.clone();
+    write_fitted(s, cmd, &f, ruled.definition, &attached, false, &besides)
 }
 
-/// `surface.tspline.merge`: make the grid squares that hold the given parameter points one.
+/// `surface.tspline.merge`: make the grid squares that hold the given parameter points one. With
+/// a side attached, the cage is refined again where the side needs it.
 fn merge(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "surface.tspline.merge";
-    let (id, name, definition, picked) = squares(s, p, cmd)?;
-    let merged = definition.merge(&picked).map_err(|e| bad(cmd, e.to_string()))?;
-    write(s, cmd, id, name, &merged)
+    let (f, picked) = squares(s, p, cmd)?;
+    let ruled = current_cage(s, cmd, &f)?.merge(&picked).and_then(|d| d.attach_rule_closed(&f.attached)).map_err(|e| bad(cmd, e.to_string()))?;
+    let besides = Besides::of(&[&ruled]);
+    let attached = f.attached.clone();
+    write_fitted(s, cmd, &f, ruled.definition, &attached, false, &besides)
+}
+
+/// `surface.tspline.attach`: tie a side of the cage to a chain of another body's edges.
+fn attach(s: &mut Session, p: &Value) -> Result<Value> {
+    let cmd = "surface.tspline.attach";
+    let q: AttachParams = serde_json::from_value(p.clone()).map_err(|e| bad(cmd, e.to_string()))?;
+    let f = tspline_feature(s, p, cmd)?;
+    let (chart, side) = chart_param(&f, q.chart, side_param(&q.side, cmd)?, cmd)?;
+    let order = crate::params::continuity(cmd, p.get("order"), "`order`", Construction::TsplineAttach)?;
+    let saved = f.attached.iter().find(|a| a.side == side && a.chart == chart);
+    let tie = match (&q.edges, saved) {
+        // A change of order: the side keeps its body, edges and pinned faces, kept in the
+        // feature's frame as saved.
+        (None, Some(saved)) => {
+            if q.body.is_some() {
+                return Err(bad(cmd, "`body` goes with `edges`: give both to attach the side to other edges"));
+            }
+            Attachment { order, ..saved.clone() }
+        }
+        (None, None) => return Err(bad(cmd, format!("pick the edges to attach the side to: {} is not attached", ts::side_name(chart, side)))),
+        (Some(picks), _) => {
+            if picks.is_empty() || picks.len() > MAX_CHAIN_PICKS {
+                return Err(bad(cmd, format!("`edges` must list 1 to {MAX_CHAIN_PICKS} points on the chain's edges")));
+            }
+            // The picks are kept in the feature's frame, where the sheet is built.
+            let edges: Vec<Vec3> = picks.iter().map(|e| solidcraft_doc::apply_point(&f.to_frame, e.0)).collect();
+            if edges.iter().any(|e| !e.is_finite()) {
+                return Err(bad(cmd, "`edges` must be finite points"));
+            }
+            let body = match q.body.as_deref().map(str::trim).filter(|b| !b.is_empty()) {
+                Some(b) => b.to_string(),
+                None => edge_body(s, &f, &edges, cmd)?,
+            };
+            before_feature(s, &f, &body, cmd)?;
+            let body = BodyName::from(body);
+            // A side attached again to the same body keeps its pinned faces; the kernel skips a
+            // pin whose edge is not on the new chain. Another body's edges are not the pins' edges.
+            let pins = saved.filter(|a| a.body == body).map(|a| a.pins.clone()).unwrap_or_default();
+            // The edges' names are read below, from the model the picks were made on.
+            Attachment { side, chart, body, edges: edges.into_iter().map(Position).collect(), edge_names: Vec::new(), order, pins }
+        }
+    };
+    let mut attached: Vec<Attachment> = f.attached.iter().filter(|a| !(a.side == side && a.chart == chart)).cloned().collect();
+    attached.push(tie);
+    attached.sort_by_key(|a| (a.chart, a.side));
+    // The new chain is kept by its edges' names, as a fillet keeps its edges; an order-only change
+    // keeps the names it has.
+    let attached = named(s, cmd, &f, &attached)?;
+    let ruled = f.definition.attach_rule_closed(&attached).map_err(|e| bad(cmd, e.to_string()))?;
+    let besides = Besides::of(&[&ruled]).on(chart, side);
+    write_fitted(s, cmd, &f, ruled.definition, &attached, true, &besides)
+}
+
+/// The body whose edges the chain's first point picks, as `f`'s component sees the model before
+/// it: the one body with an edge there.
+fn edge_body(s: &mut Session, f: &Found, edges: &[Vec3], cmd: &str) -> Result<String> {
+    let first = edges.first().copied().ok_or_else(|| bad(cmd, "`edges` must list points on the chain's edges"))?;
+    s.flush_deferred_edits();
+    let st = s.model.state_before(f.id);
+    let shown = solidcraft_doc::state_in_frame(&s.doc, &st, f.component)?;
+    let owner = super::sketch_project::edge_owner(&shown, first)
+        .map_err(|_| bad(cmd, "the first point of `edges` lies on edges of more than one body: name the one to attach to with `body`"))?;
+    if owner.is_empty() {
+        // On an edge of a body made after the T-spline (not the sheet itself): say so, with the tip.
+        let mut later = (*s.model.state()).clone();
+        later.bodies.retain(|b| st.body(&b.name).is_none() && b.feature != f.id);
+        let later_shown = solidcraft_doc::state_in_frame(&s.doc, &later, f.component)?;
+        if let Ok(body) = super::sketch_project::edge_owner(&later_shown, first)
+            && !body.is_empty()
+        {
+            return Err(bad(cmd, not_before_message(s, f, &body)));
+        }
+        return Err(bad(cmd, "no body before the T-spline has an edge at the first point of `edges`"));
+    }
+    Ok(owner)
+}
+
+/// Refuse `body` unless it is in the model just before `f`, the model the sheet is built in: a
+/// body made after the T-spline is refused naming the feature that makes it, with the tip to move
+/// the T-spline after that feature (the timeline is never reordered for the user); a body the
+/// model does not have at all, plainly.
+fn before_feature(s: &mut Session, f: &Found, body: &str, cmd: &str) -> Result<()> {
+    s.flush_deferred_edits();
+    if s.model.state_before(f.id).body(body).is_some() {
+        return Ok(());
+    }
+    if s.model.state().body(body).is_none() {
+        return Err(bad(cmd, format!("no body named `{body}`")));
+    }
+    Err(bad(cmd, not_before_message(s, f, body)))
+}
+
+/// What an attachment to `body`, in the model but not before `f`, is told.
+fn not_before_message(s: &Session, f: &Found, body: &str) -> String {
+    let t = &f.name;
+    match made_after(s, f.id, body) {
+        Some(maker) => format!(
+            "{body} is made after {t} in the timeline (by {maker}), so its edges can't be attached. Tip: move {t} after {maker} in the timeline, then attach to its edges."
+        ),
+        None => format!(
+            "{body} is not in the model before {t} in the timeline, so its edges can't be attached. Tip: move {t} after the feature that makes {body}, then attach to its edges."
+        ),
+    }
+}
+
+/// The name of the feature that makes `body` in the model, when it comes after feature `feature`
+/// in the timeline: what to move `feature` after so it can use the body. None when the body is
+/// not in the model or its feature is not after `feature`.
+pub fn made_after(s: &Session, feature: u64, body: &str) -> Option<String> {
+    let maker = s.model.state().body(body)?.feature;
+    let at = |id: u64| s.doc.features.iter().position(|g| g.id == id);
+    if at(maker)? <= at(feature)? {
+        return None;
+    }
+    s.doc.feature(maker).map(|g| g.name.clone())
+}
+
+/// `surface.tspline.detach`: untie an attached side. The cage keeps its points as the sheet shown
+/// fits them, to the chains as they are now.
+fn detach(s: &mut Session, p: &Value) -> Result<Value> {
+    let cmd = "surface.tspline.detach";
+    let q: DetachParams = serde_json::from_value(p.clone()).map_err(|e| bad(cmd, e.to_string()))?;
+    let f = tspline_feature(s, p, cmd)?;
+    let (chart, side) = chart_param(&f, q.chart, side_param(&q.side, cmd)?, cmd)?;
+    if !f.attached.iter().any(|a| a.side == side && a.chart == chart) {
+        return Err(bad(cmd, format!("{} is not attached", ts::side_name(chart, side))));
+    }
+    // Fitted with every side still attached: the saved cage keeps only the last edit's fit, and a
+    // chain may have moved since. A sheet that does not build keeps the saved cage, so a broken
+    // attachment can still be detached.
+    let definition = current_cage(s, cmd, &f).unwrap_or_else(|_| f.definition.clone());
+    let attached: Vec<Attachment> = f.attached.iter().filter(|a| !(a.side == side && a.chart == chart)).cloned().collect();
+    write_fitted(s, cmd, &f, definition, &attached, true, &Besides::default().on(chart, side))
+}
+
+/// `surface.tspline.continue`: pin (or unpin) the face an attached edge with two faces continues.
+fn continue_face(s: &mut Session, p: &Value) -> Result<Value> {
+    let cmd = "surface.tspline.continue";
+    let q: ContinueParams = serde_json::from_value(p.clone()).map_err(|e| bad(cmd, e.to_string()))?;
+    let f = tspline_feature(s, p, cmd)?;
+    let (chart, side) = chart_param(&f, q.chart, side_param(&q.side, cmd)?, cmd)?;
+    if !f.attached.iter().any(|a| a.side == side && a.chart == chart) {
+        return Err(bad(cmd, format!("{} is not attached", ts::side_name(chart, side))));
+    }
+    let edge = solidcraft_doc::apply_point(&f.to_frame, q.edge.0);
+    let face = q.face.map(|at| solidcraft_doc::apply_point(&f.to_frame, at.0));
+    let made = build(s, cmd, &f, &f.definition, &f.attached)?;
+    // The saved pins as their names find them now, matched to the widgets of this build; the new
+    // pin is then named by its edge and face.
+    s.flush_deferred_edits();
+    let st = s.model.state_before(f.id);
+    let now = ts::found(&s.doc, &st, f.component, &f.attached).map_err(|e| bad(cmd, e.to_string()))?;
+    let attached = ts::with_pin(&now, &made.flips, chart, side, edge, face).map_err(|e| bad(cmd, e.to_string()))?;
+    let attached = named(s, cmd, &f, &attached)?;
+    let definition = f.definition.clone();
+    write_fitted(s, cmd, &f, definition, &attached, true, &Besides::default().on(chart, side))
 }
 
 #[cfg(test)]

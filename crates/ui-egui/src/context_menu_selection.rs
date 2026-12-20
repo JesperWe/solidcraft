@@ -73,8 +73,14 @@ pub(crate) fn run(app: &mut SolveApp, item: &Item, p: &Value, _bodies: &[String]
         "ui.loftAddConnector" => crate::loft_handles::add_from_menu(app),
         "ui.tsplineSplit" => crate::tspline_edit::split(app),
         "ui.tsplineMerge" => crate::tspline_edit::merge(app),
+        "ui.tsplineSplitStar" => crate::tspline_edit::split_star(app),
+        "ui.tsplineMergeStar" => crate::tspline_edit::merge_star(app),
         "ui.tsplineFinish" => crate::tspline_edit::finish(app),
         "ui.tsplineCancel" => crate::tspline_edit::cancel(app),
+        "ui.tsplineAttachG0" | "ui.tsplineAttachG1" | "ui.tsplineAttachG2" => crate::tspline_edit::begin_attach(app, p),
+        "ui.tsplineContinuityG0" | "ui.tsplineContinuityG1" | "ui.tsplineContinuityG2" => crate::tspline_edit::reattach(app, p),
+        "ui.tsplineDetach" => crate::tspline_edit::detach(app),
+        "ui.tsplineAutomatic" => crate::tspline_edit::automatic(app),
         "ui.togglePlacementDiameter" => {
             if !crate::dim_view::toggle_radial_placement(app)
                 && let Some(t) = app.tool.as_mut()

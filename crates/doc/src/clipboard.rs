@@ -713,6 +713,12 @@ impl crate::Feature {
             remap_plane(plane, ids, bodies, 0, placements, frozen_body_imports, frozen_faces)?;
         }
         match &mut self.kind {
+            // An attached side keeps its chain's edges, and its pins, by name.
+            K::SurfaceTspline { attached, .. } => {
+                for a in attached {
+                    a.remap_names(ids, bodies);
+                }
+            }
             K::Form { definition, .. } => {
                 if let Some(pipe) = &mut definition.pipe {
                     pipe.source.remap_names(ids, bodies);

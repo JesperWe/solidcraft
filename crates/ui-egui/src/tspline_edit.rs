@@ -2,25 +2,53 @@
 //! editor's colours: the cage points, the cage's lines and its squares. Hovering one lights it up;
 //! a click picks it, Shift or Ctrl+click adds or takes out, a box picks the points in it, through
 //! the viewport's own selection. The triad on the picks moves their points; a right-click opens the
-//! cage's menu (Split in Four, Merge Squares, Finish, Cancel). There is no card: Enter finishes,
-//! Escape cancels, as the view's corner buttons do. Each change is one command, undoable on its
-//! own: `surface.tspline.move_points` when a drag ends, `surface.tspline.split` and `merge` from
-//! the menu.
+//! cage's menu (Split in Four, Merge Squares, Attach Side, Finish, Cancel). There is no card: Enter
+//! finishes, Escape cancels, as the view's corner buttons do. Each change is one command, undoable
+//! on its own: `surface.tspline.move_points` when a drag ends, `surface.tspline.split` and `merge`
+//! from the menu.
 //! Finish keeps them; Cancel puts the feature back as it was when the editor opened (one more
 //! undoable edit). The editor closes with its feature.
+//!
+//! A side of the cage can be attached to edges of another body. Lines picked on one side of the
+//! cage name that side, and the menu offers Attach Side at a continuity (or, on an attached side,
+//! Continuity and Detach Side). Attaching picks the edges on the model, as chains, through the
+//! view's own picking, as a dialog's edge input does: Enter attaches (`surface.tspline.attach`),
+//! Escape goes back to the cage. Only the bodies the net calls attachable are picked: those made
+//! before the T-spline in the timeline, all the sheet is built from. Hovering a body made after it
+//! says so, with the tip to move the T-spline after the feature that makes it (the editor never
+//! moves it). An attached side's points are locked: drawn in the locked colour
+//! and never picked to move. Where an attached edge has a face on each side, a small arrow points
+//! into the face the sheet continues; a click turns it to the other face, and its menu puts it back
+//! to Automatic (`surface.tspline.continue`).
+//!
+//! On a cage of several charts a side of the sheet is a run of chart sides between two corners of
+//! the sheet (a polygon's side is two kites' sides). The net names each chart side's run, so lines
+//! on any part of it name the whole side, by the run's lowest chart and its side there, as the
+//! commands save it; the commands are sent that chart (`chart`, left out for chart 0, as before
+//! charts).
+//!
+//! A star point (where 3, or 5 and more, charts of the cage meet) is drawn as a cage point with a
+//! ring round it, in the point's own colour, and hovering it names its lines. With a square of its
+//! rings or the point itself picked, the menu offers Split Round Star Point and Merge Round Star
+//! Point: the split or merge of one square of its rings, which the command takes as the rings
+//! round the star point (step 2 design §6.1, §8.3).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
 use cad_values::Vec3;
 use egui::{Pos2, Shape, Stroke};
 use serde_json::{Value, json};
+use solidcraft_engine::Sel;
 use solidcraft_engine::doc::FeatureKind;
+use solidcraft_engine::kernel::{Builds as _, Construction, Continuity};
 use solidcraft_kernel::form_maths::{self, Projection};
 use solidcraft_theme::Tokens;
+use solidcraft_ui_intent::continuity;
 
 use crate::{
     SolveApp,
     dialogs::{Dialog, Kind},
+    selection::{SelInput, SelectionExt as _},
     viewport::{Hit, Proj},
 };
 
@@ -28,22 +56,34 @@ use crate::{
 pub(crate) const POINT_REACH: f32 = 9.0;
 /// How near a cage line a press takes it, on screen.
 const LINE_REACH: f32 = 6.0;
+/// How long a flip widget's arrow is drawn, on screen.
+const FLIP_LENGTH: f32 = 22.0;
 /// Handles at or past this are cage lines (their index less it).
 const LINES: usize = 1 << 24;
 /// Handles at or past this are squares (their index less it).
 const SQUARES: usize = 1 << 25;
+/// Handles at or past this are flip widgets (their index less it).
+const FLIPS: usize = 1 << 26;
 
-/// A pick of the cage: a point, a line or a square, by its index in the net.
+/// The commands that tie a side to edges, untie it, and pin the face an edge continues.
+const ATTACH: &str = "surface.tspline.attach";
+const DETACH: &str = "surface.tspline.detach";
+const CONTINUE: &str = "surface.tspline.continue";
+
+/// A pick of the cage: a point, a line, a square or a flip widget, by its index in the net.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Pick {
     Point(usize),
     Line(usize),
     Square(usize),
+    Flip(usize),
 }
 
 impl Pick {
     fn of(handle: usize) -> Pick {
-        if handle >= SQUARES {
+        if handle >= FLIPS {
+            Pick::Flip(handle - FLIPS)
+        } else if handle >= SQUARES {
             Pick::Square(handle - SQUARES)
         } else if handle >= LINES {
             Pick::Line(handle - LINES)
@@ -56,16 +96,94 @@ impl Pick {
             Pick::Point(k) => k,
             Pick::Line(k) => LINES + k,
             Pick::Square(k) => SQUARES + k,
+            Pick::Flip(k) => FLIPS + k,
         }
     }
 }
 
-/// A grid square as the editor uses it: its middle in parameters (what a split takes) and its
-/// outline as cage point indices.
+/// A side of the cage's parameter rectangle: `S0` and `S1` are its first and last columns (s
+/// constant), `T0` and `T1` its first and last rows (t constant).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Side {
+    S0,
+    S1,
+    T0,
+    T1,
+}
+
+impl Side {
+    /// The word the commands take.
+    fn word(self) -> &'static str {
+        match self {
+            Side::S0 => "s0",
+            Side::S1 => "s1",
+            Side::T0 => "t0",
+            Side::T1 => "t1",
+        }
+    }
+
+    /// The degree across the side, of a cage of degrees `degree` (along s and t): S0 and S1 are
+    /// columns (s constant), so the cage leaves them along s; T0 and T1 along t.
+    fn degree_across(self, degree: [usize; 2]) -> usize {
+        match self {
+            Side::S0 | Side::S1 => degree[0],
+            Side::T0 | Side::T1 => degree[1],
+        }
+    }
+
+    /// The side a command's word names, either case.
+    fn parse(word: &str) -> Option<Side> {
+        match word.trim().to_ascii_lowercase().as_str() {
+            "s0" => Some(Side::S0),
+            "s1" => Some(Side::S1),
+            "t0" => Some(Side::T0),
+            "t1" => Some(Side::T1),
+            _ => None,
+        }
+    }
+}
+
+/// A side of the sheet as the commands name it: its run's lowest chart and that chart's side
+/// (chart 0 and the side itself on a cage of one chart).
+pub type SheetSide = (usize, Side);
+
+/// The parameters a command names `side` by: its side's word, and its chart when it is not chart
+/// 0, so a cage of one chart sends what it sent before charts.
+fn side_params(params: &mut Value, (chart, side): SheetSide) {
+    params["side"] = json!(side.word());
+    if chart != 0 {
+        params["chart"] = json!(chart);
+    }
+}
+
+/// The edge-pick stage of Attach Side: the side being attached and its continuity level.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Stage {
+    side: SheetSide,
+    order: usize,
+}
+
+/// A flip widget as the net reply gives it: at the middle of an attached edge with two faces,
+/// pointing into the face continued.
+#[derive(Clone, Debug)]
+struct Flip {
+    /// The side whose chain holds the edge, as the commands name it.
+    side: SheetSide,
+    at: Vec3,
+    into: Vec3,
+    /// A point on the face not continued: what a click pins.
+    other: Vec3,
+    pinned: bool,
+}
+
+/// A grid square as the editor uses it: its middle in its chart's parameters and its chart (what a
+/// split takes), its outline as cage point indices, and the star point in whose rings it lies.
 #[derive(Clone, Debug)]
 struct Square {
     at: [f64; 2],
+    chart: usize,
     outline: Vec<usize>,
+    star: Option<usize>,
 }
 
 /// The cage as the view draws it, in world coordinates, for one revision of the design.
@@ -77,6 +195,26 @@ pub struct Net {
     hidden: Vec<bool>,
     lines: Vec<[usize; 2]>,
     squares: Vec<Square>,
+    /// The star points: each one's point index and valence (the lines that leave it).
+    stars: Vec<(usize, usize)>,
+    /// The degrees along s and t: a side the cage is linear across attaches at G0 only.
+    degree: [usize; 2],
+    /// The points an attached side locks: drawn locked, never picked to move.
+    locked: Vec<bool>,
+    /// The side of the sheet each line lies on, when it lies on one ([`sides_of_lines`]).
+    sides: Vec<Option<SheetSide>>,
+    /// The attached sides and their continuity levels.
+    attached: Vec<(SheetSide, usize)>,
+    flips: Vec<Flip>,
+    /// The bodies a side may attach to, as the net names them (made before the T-spline in the
+    /// timeline); `None` while the net cannot be read, when the command alone decides.
+    attachable: Option<BTreeSet<String>>,
+}
+
+impl Net {
+    fn locked(&self, k: usize) -> bool {
+        self.locked.get(k).copied().unwrap_or(false)
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -88,6 +226,16 @@ pub struct Edit {
     pub squares: BTreeSet<usize>,
     /// The saved definition when the editor opened: Cancel puts it back.
     pub original: Value,
+    /// The attached sides when the editor opened, as saved (an empty list for none): Cancel puts
+    /// them back too.
+    pub original_attached: Value,
+    /// Picking the edges a side attaches to, while it lasts.
+    pub stage: Option<Stage>,
+    /// While picking edges: the body made after the T-spline that the last pick found under the
+    /// pointer, with where the pointer was, for the hover tip.
+    pub later: Option<(Pos2, String)>,
+    /// The flip widget the open menu is for.
+    pub menu_flip: Option<usize>,
     /// The move of the drag in progress, drawn on the picked points until it is let go.
     pub dragging: Option<Vec3>,
     /// Which opening of the editor this is: the triad's id carries it, so a gesture a closed
@@ -118,11 +266,22 @@ pub(crate) fn exists(app: &SolveApp, id: u64) -> bool {
     app.session.doc.feature(id).is_some_and(|f| matches!(f.kind, FeatureKind::SurfaceTspline { .. }))
 }
 
+/// Feature `id` as saved, as JSON: its definition and its attached sides are read from it.
+fn saved(app: &SolveApp, id: u64) -> Option<Value> {
+    let f = app.session.doc.feature(id)?;
+    matches!(f.kind, FeatureKind::SurfaceTspline { .. }).then(|| serde_json::to_value(&f.kind).ok()).flatten()
+}
+
+/// The attached sides a saved feature holds, as saved: an empty list for none.
+fn attached_of(saved: &Value) -> Value {
+    saved.get("attached").filter(|a| a.is_array()).cloned().unwrap_or_else(|| json!([]))
+}
+
 /// Open the editor on T-spline Surface `feature`.
 pub fn open(app: &mut SolveApp, feature: u64) {
-    let Some(f) = app.session.doc.feature(feature) else { return };
-    let FeatureKind::SurfaceTspline { definition } = &f.kind else { return };
-    let original = serde_json::to_value(definition.as_ref()).unwrap_or(Value::Null);
+    let Some(kind) = saved(app, feature) else { return };
+    let original = kind.get("definition").cloned().unwrap_or(Value::Null);
+    let original_attached = attached_of(&kind);
     let opening = OPENINGS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let mut e = Edit {
         feature,
@@ -130,12 +289,38 @@ pub fn open(app: &mut SolveApp, feature: u64) {
         lines: BTreeSet::new(),
         squares: BTreeSet::new(),
         original,
+        original_attached,
+        stage: None,
+        later: None,
+        menu_flip: None,
         dragging: None,
         opening,
         net: Net::default(),
     };
     refresh(app, &mut e);
     app.dialog = Some(Dialog::new(Kind::TsplineEdit(Box::new(e)), Vec::new()));
+}
+
+/// `[x, y, z]` as a point.
+fn xyz(v: &Value) -> Option<Vec3> {
+    match v.as_array()?.as_slice() {
+        [x, y, z] => Some(Vec3::new(x.as_f64()?, y.as_f64()?, z.as_f64()?)),
+        _ => None,
+    }
+}
+
+/// A continuity level as the net reply gives it: its word (`g0` ... `g2`) or its number.
+fn level_of(v: &Value) -> Option<usize> {
+    v.as_str().and_then(continuity::parse).or_else(|| v.as_u64().and_then(|n| usize::try_from(n).ok()))
+}
+
+/// A side of the sheet as the net reply names it: `chart` (0 when left out) and `side`.
+fn sheet_side_of(v: &Value) -> Option<SheetSide> {
+    let chart = match v.get("chart") {
+        None | Some(Value::Null) => 0,
+        Some(c) => usize::try_from(c.as_u64()?).ok()?,
+    };
+    Some((chart, Side::parse(v.get("side")?.as_str()?)?))
 }
 
 /// Read the cage again when the design changed; a cage of another size drops the picks it held.
@@ -151,6 +336,25 @@ fn refresh(app: &SolveApp, e: &mut Edit) {
         e.squares.clear();
         return;
     };
+    // What attaching adds to the reply is read as the command gives it: the locked points, the
+    // attached sides and the flip widgets.
+    let reply = serde_json::to_value(&n).unwrap_or(Value::Null);
+    let list = |key: &str| reply.get(key).and_then(Value::as_array).cloned().unwrap_or_default();
+    let locked: Vec<bool> = list("locked").iter().map(|b| b.as_bool().unwrap_or(false)).collect();
+    let attached: Vec<(SheetSide, usize)> =
+        list("attached").iter().filter_map(|a| Some((sheet_side_of(a)?, a.get("order").and_then(level_of).unwrap_or(0)))).collect();
+    let flips: Vec<Flip> = list("flips")
+        .iter()
+        .filter_map(|f| {
+            Some(Flip {
+                side: sheet_side_of(f)?,
+                at: xyz(f.get("at")?)?,
+                into: xyz(f.get("into")?)?,
+                other: xyz(f.get("faces")?.get(1)?)?,
+                pinned: f.get("pinned").and_then(Value::as_bool).unwrap_or(false),
+            })
+        })
+        .collect();
     let v = |p: [f64; 3]| Vec3::new(p[0], p[1], p[2]);
     let mut hidden = vec![false; n.points.len()];
     for k in n.frame {
@@ -158,42 +362,261 @@ fn refresh(app: &SolveApp, e: &mut Edit) {
             *h = true;
         }
     }
+    let squares: Vec<Square> = n.squares.into_iter().map(|q| Square { at: q.at, chart: q.chart, outline: q.outline, star: q.star }).collect();
+    let stars: Vec<(usize, usize)> = n.stars.into_iter().map(|q| (q.point, q.valence)).collect();
+    // The kernel's sheet sides, each with the side of the sheet it lies on and its cage points in
+    // order along it.
+    let sheet_sides: Vec<(Option<SheetSide>, Vec<usize>)> = n.sides.into_iter().map(|q| (run_of(q.run.as_ref()), q.points)).collect();
+    let sides = sides_of_lines(&n.lines, &sheet_sides);
     let net = Net {
         revision: Some(revision),
         points: n.points.into_iter().map(v).collect(),
         hidden,
         lines: n.lines,
-        squares: n.squares.into_iter().map(|q| Square { at: q.at, outline: q.outline }).collect(),
+        squares,
+        stars,
+        degree: n.degree,
+        locked,
+        sides,
+        attached,
+        flips,
+        attachable: Some(n.attachable.into_iter().collect()),
     };
     if net.points.len() != e.net.points.len() || net.lines.len() != e.net.lines.len() || net.squares.len() != e.net.squares.len() {
         e.points.clear();
         e.lines.clear();
         e.squares.clear();
     }
+    if e.menu_flip.is_some_and(|k| k >= net.flips.len()) {
+        e.menu_flip = None;
+    }
     e.net = net;
 }
 
-/// The editor is open on a feature that is still there.
+/// The side of the sheet a net side's `run` names, as the commands name it.
+fn run_of(run: Option<&solidcraft_engine::schema::surface_tspline::TsplineSheetSide>) -> Option<SheetSide> {
+    let run = run?;
+    Some((run.chart, Side::parse(&run.side)?))
+}
+
+/// The side of the sheet each cage line lies on, `None` for a line on no side of the sheet, from
+/// the chart sides the net lists (`sides`: each one's side of the sheet, its run, and its cage
+/// points in order along it, as the kernel gives them): a line between two points next to each
+/// other along a chart side lies on that side's run. Chart sides of one run name one side of the
+/// sheet; a chart side with no run (a loop round a ring, not attached yet) names none. On a cage
+/// of one chart each side is its own run, `(0, side)`.
+fn sides_of_lines(lines: &[[usize; 2]], sides: &[(Option<SheetSide>, Vec<usize>)]) -> Vec<Option<SheetSide>> {
+    let key = |a: usize, b: usize| if a < b { (a, b) } else { (b, a) };
+    let mut on: HashMap<(usize, usize), SheetSide> = HashMap::new();
+    for (run, points) in sides {
+        let Some(run) = run else { continue };
+        for w in points.windows(2) {
+            if let [a, b] = w {
+                on.insert(key(*a, *b), *run);
+            }
+        }
+    }
+    lines.iter().map(|[a, b]| on.get(&key(*a, *b)).copied()).collect()
+}
+
+/// Step 1's reading of the sides from the numbering, kept to show that [`sides_of_lines`] names
+/// the same sides on a cage of one chart. The side each cage line lies on, `None` for a line inside
+/// the cage. It is read from the net alone. A line on the cage's outline borders one square, a line inside it two; the outline is
+/// one loop. The control points are numbered row by row from the first row (t's), each row from
+/// its first column (s's), so the outline's lowest point is the corner of `s0` and `t0`, its
+/// highest the corner of `s1` and `t1`, and each of the first and last rows' points follows the
+/// one before it in the numbering. Walking the outline from the first corner along `t0` (to the
+/// next number) gives the corners where those runs end, and the four sides between them. An
+/// outline that is not one loop with four sides gives no sides.
+#[cfg(test)]
+fn line_sides(lines: &[[usize; 2]], squares: &[Square]) -> Vec<Option<Side>> {
+    let none = vec![None; lines.len()];
+    let key = |a: usize, b: usize| if a < b { (a, b) } else { (b, a) };
+    // How many squares border each line.
+    let mut borders: HashMap<(usize, usize), usize> = HashMap::new();
+    for q in squares {
+        let n = q.outline.len();
+        for (i, a) in q.outline.iter().enumerate() {
+            if let Some(b) = q.outline.get((i + 1) % n.max(1)) {
+                *borders.entry(key(*a, *b)).or_default() += 1;
+            }
+        }
+    }
+    // The outline: each of its points with its two neighbours along it, and the line to each.
+    let mut along: std::collections::BTreeMap<usize, Vec<(usize, usize)>> = std::collections::BTreeMap::new();
+    for (k, [a, b]) in lines.iter().enumerate() {
+        if borders.get(&key(*a, *b)) == Some(&1) {
+            along.entry(*a).or_default().push((*b, k));
+            along.entry(*b).or_default().push((*a, k));
+        }
+    }
+    if along.len() < 4 || along.values().any(|v| v.len() != 2) {
+        return none;
+    }
+    let Some((&start, first)) = along.iter().next() else { return none };
+    let Some(&(mut to, mut line)) = first.iter().find(|(v, _)| *v == start + 1) else { return none };
+    // The loop from the first corner: each point, with the line to the next.
+    let mut walk: Vec<(usize, usize)> = Vec::with_capacity(along.len());
+    let mut at = start;
+    loop {
+        walk.push((at, line));
+        let prev = at;
+        at = to;
+        if at == start || walk.len() > along.len() {
+            break;
+        }
+        let Some(&(next, l)) = along.get(&at).and_then(|v| v.iter().find(|(n, _)| *n != prev)) else { return none };
+        to = next;
+        line = l;
+    }
+    let m = walk.len();
+    if at != start || m != along.len() {
+        return none;
+    }
+    let point = |i: usize| walk.get(i).map_or(usize::MAX, |w| w.0);
+    // The first corner's row runs on one number at a time to the corner of `s1` and `t0`.
+    let Some(c10) = (1..m).find(|&i| point(i) != point(i - 1).wrapping_add(1)).map(|i| i - 1) else { return none };
+    // The highest point is the corner of `s1` and `t1`; the last row runs back one at a time.
+    let Some(c11) = (0..m).max_by_key(|&i| point(i)) else { return none };
+    let c01 = (c11 + 1..m).find(|&i| point(i).wrapping_add(1) != point(i - 1)).map_or(m - 1, |i| i - 1);
+    if !(0 < c10 && c10 < c11 && c11 < c01 && c01 < m) {
+        return none;
+    }
+    let mut out = none;
+    for (i, (_, l)) in walk.iter().enumerate() {
+        let side = if i < c10 {
+            Side::T0
+        } else if i < c11 {
+            Side::S1
+        } else if i < c01 {
+            Side::T1
+        } else {
+            Side::S0
+        };
+        if let Some(slot) = out.get_mut(*l) {
+            *slot = Some(side);
+        }
+    }
+    out
+}
+
+/// The star point the picks are at: the one in whose rings a picked square lies, else a picked
+/// point that is a star point.
+fn picked_star(e: &Edit) -> Option<usize> {
+    e.squares
+        .iter()
+        .filter_map(|k| e.net.squares.get(*k))
+        .find_map(|q| q.star)
+        .or_else(|| e.points.iter().copied().find(|k| e.net.stars.iter().any(|(p, _)| p == k)))
+}
+
+/// A square as a split or merge names it: chart 0's as a plain `[s, t]`, as before charts; another
+/// chart's as `{chart, at}`.
+fn square_value(q: &Square) -> Value {
+    if q.chart == 0 { json!(q.at) } else { json!({"chart": q.chart, "at": q.at}) }
+}
+
+/// A square of star point `star`'s rings, as a split or merge names it: a picked one, else the
+/// first the net lists.
+fn star_square(e: &Edit, star: usize) -> Option<Value> {
+    let at_star = |q: &&Square| q.star == Some(star);
+    let picked = e.squares.iter().filter_map(|k| e.net.squares.get(*k)).find(at_star);
+    picked.or_else(|| e.net.squares.iter().find(at_star)).map(square_value)
+}
+
+/// The side of the sheet every picked line lies on, when they all lie on one.
+fn picked_side(e: &Edit) -> Option<SheetSide> {
+    let mut sides = e.lines.iter().map(|k| e.net.sides.get(*k).copied().flatten());
+    let first = sides.next()??;
+    sides.all(|s| s == Some(first)).then_some(first)
+}
+
+/// The editor is open on a feature that is still there, on its cage (not picking edges).
 pub(crate) fn active(app: &SolveApp) -> bool {
-    app.applying.is_none() && app.dialog.as_ref().and_then(edit).is_some_and(|e| exists(app, e.feature))
+    app.applying.is_none() && app.dialog.as_ref().and_then(edit).is_some_and(|e| e.stage.is_none() && exists(app, e.feature))
+}
+
+/// What the view hits at `pos` while the editor picks edges: without the sheet itself (a side
+/// never attaches to the sheet's own edges) and without the bodies the net does not call
+/// attachable (made after the T-spline in the timeline). When the first body under the pointer is
+/// such a body, it is kept for the hover tip ([`Edit::later`]). Other hits, and every hit at other
+/// times, as they are.
+pub(crate) fn past_own_sheet(app: &mut SolveApp, pos: Pos2, hits: Vec<Hit>) -> Vec<Hit> {
+    let Some(e) = app.dialog.as_ref().and_then(edit).filter(|e| e.stage.is_some()) else { return hits };
+    let own = app.session.feature_bodies(&[e.feature], None);
+    let attachable = e.net.attachable.clone();
+    let body_of = |h: &Hit| match h {
+        Hit::Edge { body, .. } | Hit::Face { body, .. } | Hit::Vertex { body, .. } => Some(body.clone()),
+        _ => None,
+    };
+    let refused = |b: &String| attachable.as_ref().is_some_and(|a| !a.contains(b));
+    let later = hits.iter().filter_map(body_of).find(|b| !own.contains(b)).filter(refused);
+    let kept: Vec<Hit> = hits.into_iter().filter(|h| body_of(h).is_none_or(|b| !own.contains(&b) && !refused(&b))).collect();
+    if let Some(e) = edit_mut(app) {
+        e.later = later.map(|b| (pos, b));
+    }
+    kept
+}
+
+/// The hover tip over a body made after the T-spline while picking edges ([`Edit::later`]): why
+/// its edges are not picked, and the tip to move the T-spline after the feature that makes it.
+fn later_tip(app: &SolveApp, ui: &egui::Ui, painter: &egui::Painter, e: &Edit) {
+    let Some((at, body)) = e.later.as_ref().filter(|_| e.stage.is_some()) else { return };
+    // Hover picking keeps `later` for the pointer's latest position, so the tip shows while the
+    // pointer is still exactly where that body was found (and not after it left the view).
+    let here = ui.input(|i| i.pointer.hover_pos()) == Some(*at);
+    if !here || ui.input(|i| i.pointer.any_down()) {
+        return;
+    }
+    let feature = app.session.doc.feature(e.feature).map(|f| f.name.clone()).unwrap_or_default();
+    let tip = match solidcraft_engine::cmd::tspline_made_after(&app.session, e.feature, body) {
+        Some(maker) => tr!(app, "ui.tspline.later_body", body = body, feature = &feature, maker = &maker).to_string(),
+        None => tr!(app, "ui.tspline.not_before_body", body = body, feature = &feature).to_string(),
+    };
+    let id = egui::Id::unique(("tspline_later_tip", e.opening));
+    let shown = egui::Tooltip::always_open(ui.ctx().clone(), painter.layer_id(), id, egui::PopupAnchor::Pointer);
+    if let Some(shown) = crate::ui_kit::Container::show_tooltip(id, shown, |ui| ui.label(tip)) {
+        crate::scenario::publish_rect("tspline:later_tip", shown.response.rect);
+    }
 }
 
 fn screen(proj: &Proj, p: Vec3) -> Option<Pos2> {
     proj.to_screen(p).filter(|s| s.is_finite())
 }
 
-/// The cage point, line or square under `pos`: a point first, then a line, then a square. The
-/// screen maths is the shared one: the viewport's glyph pick, the Forms editor's segment hit, the
-/// selection's polygon test.
+/// A flip widget on screen: its foot at the edge and its tip, a fixed length along the way into
+/// the face continued as the view shows it (its foot alone when that way points at the eye).
+fn flip_arrow(proj: &Proj, f: &Flip) -> Option<(Pos2, Pos2)> {
+    let foot = screen(proj, f.at)?;
+    // The arrow's tip FLIP_LENGTH pixels from its foot towards the face continued, on the screen.
+    let tip = screen(proj, f.at + f.into).map_or(foot, |at| {
+        let tip = cad_geom::vec_geom::toward(
+            cad_values::Vec2::new(f64::from(foot.x), f64::from(foot.y)),
+            cad_values::Vec2::new(f64::from(at.x), f64::from(at.y)),
+            f64::from(FLIP_LENGTH),
+        );
+        egui::pos2(tip.x as f32, tip.y as f32)
+    });
+    Some((foot, tip))
+}
+
+/// The flip widget, cage point, line or square under `pos`: a flip widget first, then a point
+/// (not a locked one), then a line, then a square. The screen maths is the shared one: the
+/// viewport's glyph pick, the Forms editor's segment hit, the selection's polygon test.
 pub(crate) fn hit(app: &SolveApp, proj: &Proj, pos: Pos2) -> Option<usize> {
     let e = app.dialog.as_ref().and_then(edit)?;
     if !proj.rect.contains(pos) || crate::shell::covered(app, pos) {
         return None;
     }
     let net = &e.net;
+    let flips = net.flips.iter().enumerate().filter_map(|(k, f)| flip_arrow(proj, f).map(|(_, tip)| (Pick::Flip(k).handle(), tip)));
+    if let Some((h, _)) = crate::selection::nearest_glyph(flips, pos, POINT_REACH) {
+        return Some(h);
+    }
     let at = |k: usize| net.points.get(k).and_then(|p| screen(proj, *p));
-    let points =
-        (0..net.points.len()).filter(|k| !net.hidden.get(*k).copied().unwrap_or(true)).filter_map(|k| at(k).map(|s| (Pick::Point(k).handle(), s)));
+    let points = (0..net.points.len())
+        .filter(|k| !net.hidden.get(*k).copied().unwrap_or(true) && !net.locked(*k))
+        .filter_map(|k| at(k).map(|s| (Pick::Point(k).handle(), s)));
     if let Some((h, _)) = crate::selection::nearest_glyph(points, pos, POINT_REACH) {
         return Some(h);
     }
@@ -216,21 +639,26 @@ pub(crate) fn hit(app: &SolveApp, proj: &Proj, pos: Pos2) -> Option<usize> {
         .map(|k| Pick::Square(k).handle())
 }
 
-/// The cage points a box takes: each one whose marker lies in it.
+/// The cage points a box takes: each one whose marker lies in it, but a locked one.
 pub(crate) fn boxed(app: &SolveApp, proj: &Proj, takes: impl Fn(Pos2) -> bool) -> Vec<usize> {
     let Some(e) = app.dialog.as_ref().and_then(edit) else { return Vec::new() };
     let net = &e.net;
     (0..net.points.len())
-        .filter(|k| !net.hidden.get(*k).copied().unwrap_or(true))
+        .filter(|k| !net.hidden.get(*k).copied().unwrap_or(true) && !net.locked(*k))
         .filter(|k| net.points.get(*k).and_then(|p| screen(proj, *p)).is_some_and(&takes))
         .map(|k| Pick::Point(k).handle())
         .collect()
 }
 
-/// Pick the cage handles `handles`: replace the picks, add them, or toggle each one.
+/// Pick the cage handles `handles`: replace the picks, add them, or toggle each one. A flip
+/// widget is not picked: a click on it turns it to the other face ([`flip`]).
 pub(crate) fn apply_picks(app: &mut SolveApp, handles: impl Iterator<Item = usize>, add: bool, toggle: bool) {
-    let Some(e) = edit_mut(app) else { return };
     let handles: Vec<usize> = handles.collect();
+    if let Some(k) = handles.iter().find_map(|h| if let Pick::Flip(k) = Pick::of(*h) { Some(k) } else { None }) {
+        flip(app, k, false);
+        return;
+    }
+    let Some(e) = edit_mut(app) else { return };
     if !add {
         e.points.clear();
         e.lines.clear();
@@ -241,6 +669,7 @@ pub(crate) fn apply_picks(app: &mut SolveApp, handles: impl Iterator<Item = usiz
             Pick::Point(k) => (&mut e.points, k),
             Pick::Line(k) => (&mut e.lines, k),
             Pick::Square(k) => (&mut e.squares, k),
+            Pick::Flip(_) => continue,
         };
         if toggle && !set.insert(k) {
             set.remove(&k);
@@ -251,18 +680,20 @@ pub(crate) fn apply_picks(app: &mut SolveApp, handles: impl Iterator<Item = usiz
 }
 
 /// The cage points the picks move: the picked points, the ends of the picked lines and the
-/// outlines of the picked squares.
+/// outlines of the picked squares, but the locked ones.
 fn moving(e: &Edit) -> BTreeSet<usize> {
     let mut out = e.points.clone();
     out.extend(e.lines.iter().filter_map(|k| e.net.lines.get(*k)).flatten());
     out.extend(e.squares.iter().filter_map(|k| e.net.squares.get(*k)).flat_map(|q| q.outline.iter().copied()));
+    out.retain(|k| !e.net.locked(*k));
     out
 }
 
-/// The triad on the picks: at the middle of the points they move, arrows only.
+/// The triad on the picks: at the middle of the points they move, arrows only. None while the
+/// editor picks edges.
 pub(crate) fn triad(app: &SolveApp, d: &Dialog) -> Option<crate::gizmo::Triad> {
     let e = edit(d)?;
-    if app.applying.is_some() {
+    if app.applying.is_some() || e.stage.is_some() {
         return None;
     }
     let picked: Vec<Vec3> = moving(e).iter().filter_map(|k| e.net.points.get(*k).copied()).collect();
@@ -334,10 +765,48 @@ pub(crate) fn canvas(app: &mut SolveApp, ui: &mut egui::Ui, painter: &egui::Pain
         let Some(s) = at(k) else { continue };
         let picked = moved.contains(&k);
         let r = if picked || hover == Some(Pick::Point(k)) { 5.0 } else { 3.5 };
-        let fill = if picked { t.sel_vertex } else { t.body_edge };
+        // A point an attached side holds: in the locked colour, as a fixed sketch point is.
+        let fill = if picked {
+            t.sel_vertex
+        } else if e.net.locked(k) {
+            t.sketch_locked
+        } else {
+            t.body_edge
+        };
         painter.circle(s, r, fill, Stroke::new(1.0, t.viewport_top));
         crate::scenario::publish_handle(&format!("tspline:point:{k}"), s);
+        // A star point: a ring round the point, in its own colour (step 2 design §8.3, D10).
+        if let Some(n) = e.net.stars.iter().position(|(p, _)| *p == k) {
+            painter.circle_stroke(s, r + 3.0, Stroke::new(1.5, fill));
+            crate::scenario::publish_handle(&format!("tspline:star:{n}"), s);
+        }
     }
+    // A hovered star point names its lines, at the pointer, while nothing is held down.
+    if let Some(Pick::Point(k)) = hover
+        && let Some(&(_, valence)) = e.net.stars.iter().find(|(p, _)| *p == k)
+        && !ui.input(|i| i.pointer.any_down())
+    {
+        let tip = tr!(app, "ui.tspline.star_point", count = &valence.to_string()).to_string();
+        let id = egui::Id::unique(("tspline_star_tip", k));
+        let shown = egui::Tooltip::always_open(ui.ctx().clone(), painter.layer_id(), id, egui::PopupAnchor::Pointer);
+        if let Some(shown) = crate::ui_kit::Container::show_tooltip(id, shown, |ui| ui.label(tip)) {
+            crate::scenario::publish_rect("tspline:star_tip", shown.response.rect);
+        }
+    }
+    // The flip widgets: an arrow from the edge into the face continued, its tip the spot a click
+    // takes, filled when the face is pinned.
+    for (k, f) in e.net.flips.iter().enumerate() {
+        let Some((foot, tip)) = flip_arrow(proj, f) else { continue };
+        let lit = hover == Some(Pick::Flip(k));
+        let stroke = if lit { Stroke::new(2.5, t.hover_edge) } else { Stroke::new(1.5, t.body_edge) };
+        if tip != foot {
+            painter.arrow(foot, tip - foot, stroke);
+        }
+        let fill = if f.pinned { t.sel_vertex } else { t.viewport_top };
+        painter.circle(tip, if lit { 5.0 } else { 4.0 }, fill, stroke);
+        crate::scenario::publish_handle(&format!("tspline:flip:{k}"), tip);
+    }
+    later_tip(app, ui, painter, e);
     let feature = e.feature;
     let mut run: Option<Value> = None;
     if let Some(tr) = triad(app, d)
@@ -363,18 +832,27 @@ pub(crate) fn canvas(app: &mut SolveApp, ui: &mut egui::Ui, painter: &egui::Pain
 }
 
 /// A right-click over the cage: the hovered point, line or square is picked, unless it already is,
-/// and the cage's menu opens. False when the editor is not open.
+/// and the cage's menu opens; on a flip widget, the widget's menu. False when the editor is not
+/// open on its cage.
 pub(crate) fn open_menu(app: &mut SolveApp, at: Pos2) -> bool {
     if !active(app) {
         return false;
     }
-    if let Some(p) = hovered(app)
+    let hover = hovered(app);
+    if let Some(e) = edit_mut(app) {
+        e.menu_flip = match hover {
+            Some(Pick::Flip(k)) => Some(k),
+            _ => None,
+        };
+    }
+    if let Some(p) = hover
         && let Some(e) = app.dialog.as_ref().and_then(edit)
     {
         let picked = match p {
             Pick::Point(k) => e.points.contains(&k),
             Pick::Line(k) => e.lines.contains(&k),
             Pick::Square(k) => e.squares.contains(&k),
+            Pick::Flip(_) => true,
         };
         if !picked {
             apply_picks(app, std::iter::once(p.handle()), false, false);
@@ -384,20 +862,205 @@ pub(crate) fn open_menu(app: &mut SolveApp, at: Pos2) -> bool {
     true
 }
 
-/// The cage's menu.
+/// The continuity levels `side` of this cage attaches at, from the lowest up: those the active
+/// kernel builds for an attached side (`Construction::TsplineAttach`), G0 only when the cage is
+/// linear across the side. `current`, a saved level, stays offered, never lowered.
+fn offered_levels(net: &Net, (_, side): SheetSide, current: Option<usize>) -> Vec<usize> {
+    let linear = side.degree_across(net.degree) == 1;
+    let mut levels: Vec<usize> =
+        Construction::TsplineAttach.offered().into_iter().map(Continuity::order).filter(|level| !linear || *level == 0).collect();
+    if let Some(current) = current
+        && !levels.contains(&current)
+    {
+        levels.push(current);
+        levels.sort_unstable();
+    }
+    levels
+}
+
+/// The icon of a continuity level's menu row: the sketch constraint that holds the same.
+fn level_icon(level: usize) -> &'static str {
+    match level {
+        0 => "c_coincident",
+        1 => "c_tangent",
+        _ => "c_smooth",
+    }
+}
+
+/// One menu row per continuity level in `levels`, with the shared continuity labels. `prefix` and
+/// the level make its id; with `current`, that level's row is checked.
+fn level_rows(app: &SolveApp, prefix: &str, levels: &[usize], current: Option<usize>) -> Vec<crate::ui_kit::Item> {
+    levels
+        .iter()
+        .map(|&level| {
+            // The continuity labels are catalog keys of their own (`continuity::label`).
+            let label = app.tr_label(continuity::label(level));
+            let mut row = crate::context_menu::act(&format!("{prefix}{level}"), label, level_icon(level)).with(json!({"order": level}));
+            if let Some(current) = current {
+                row = row.checked(level == current);
+                row.radio = true;
+            }
+            row
+        })
+        .collect()
+}
+
+/// The cage's menu; on a flip widget, the widget's.
 pub(crate) fn menu_items(app: &SolveApp) -> Vec<crate::ui_kit::Item> {
     let Some(e) = app.dialog.as_ref().and_then(edit) else { return Vec::new() };
     use crate::context_menu::{act, cmd};
-    vec![
+    use crate::ui_kit::Item;
+    let tail = || {
+        vec![
+            Item::sep(),
+            act("ui.tsplineFinish", tr!(app, "ui.tspline.finish"), "finish").key("Enter"),
+            act("ui.tsplineCancel", tr!(app, "ui.tspline.cancel"), "close").key("Esc"),
+            Item::sep(),
+            cmd(app, "edit.undo", "Undo").on(!app.session.undo.is_empty()),
+            cmd(app, "edit.redo", "Redo").on(!app.session.redo.is_empty()),
+        ]
+    };
+    if let Some(k) = e.menu_flip {
+        let pinned = e.net.flips.get(k).is_some_and(|f| f.pinned);
+        let mut v = vec![act("ui.tsplineAutomatic", tr!(app, "ui.tspline.flip_automatic"), "continuity").on(pinned)];
+        v.extend(tail());
+        return v;
+    }
+    let mut v = vec![
         act("ui.tsplineSplit", tr!(app, "ui.tspline.split_four"), "surface_tspline_split").on(!e.squares.is_empty()),
         act("ui.tsplineMerge", tr!(app, "ui.tspline.merge"), "surface_tspline_merge").on(e.squares.len() >= 2),
-        crate::ui_kit::Item::sep(),
-        act("ui.tsplineFinish", tr!(app, "ui.tspline.finish"), "finish").key("Enter"),
-        act("ui.tsplineCancel", tr!(app, "ui.tspline.cancel"), "close").key("Esc"),
-        crate::ui_kit::Item::sep(),
-        cmd(app, "edit.undo", "Undo").on(!app.session.undo.is_empty()),
-        cmd(app, "edit.redo", "Redo").on(!app.session.redo.is_empty()),
-    ]
+    ];
+    // At a star point: its rings split or merged as one (step 2 design §6.1). Whether a merge is the
+    // inverse of an earlier ring split is the command's to say: a refusal names the star point.
+    if picked_star(e).is_some() {
+        v.push(act("ui.tsplineSplitStar", tr!(app, "ui.tspline.split_round_star"), "surface_tspline_split"));
+        v.push(act("ui.tsplineMergeStar", tr!(app, "ui.tspline.merge_round_star"), "surface_tspline_merge"));
+    }
+    if let Some(side) = picked_side(e) {
+        match e.net.attached.iter().find(|(s, _)| *s == side).map(|(_, level)| *level) {
+            None => v.push(Item::submenu(
+                "ui.tsplineAttach",
+                tr!(app, "ui.tspline.attach_side"),
+                "surface_stitch",
+                level_rows(app, "ui.tsplineAttachG", &offered_levels(&e.net, side, None), None),
+            )),
+            Some(level) => {
+                v.push(Item::submenu(
+                    "ui.tsplineContinuity",
+                    tr!(app, "ui.tspline.continuity"),
+                    "continuity",
+                    level_rows(app, "ui.tsplineContinuityG", &offered_levels(&e.net, side, Some(level)), Some(level)),
+                ));
+                v.push(act("ui.tsplineDetach", tr!(app, "ui.tspline.detach_side"), "surface_unstitch"));
+            }
+        }
+    }
+    v.extend(tail());
+    v
+}
+
+/// The continuity level a menu row carries for `side`: one it is offered at, else the highest
+/// offered below it (G0 when none is).
+fn level_param(e: &Edit, side: SheetSide, p: &Value) -> usize {
+    let asked = p.get("order").and_then(Value::as_u64).and_then(|n| usize::try_from(n).ok()).unwrap_or(0);
+    let current = e.net.attached.iter().find(|(s, _)| *s == side).map(|(_, level)| *level);
+    offered_levels(&e.net, side, current).into_iter().filter(|level| *level <= asked).max().unwrap_or(0)
+}
+
+/// Attach Side ▸ a level: the editor picks the edges the picked side attaches to. The view picks
+/// the model's edges as chains, as an edge input of a dialog does, and lights them; Enter attaches
+/// and Escape goes back to the cage ([`frame`]).
+pub(crate) fn begin_attach(app: &mut SolveApp, p: &Value) {
+    let hint = tr!(app, "ui.tspline.pick_edges").to_string();
+    let Some(d) = app.dialog.as_mut() else { return };
+    let Kind::TsplineEdit(e) = &mut d.kind else { return };
+    let Some(side) = picked_side(e) else { return };
+    e.stage = Some(Stage { side, order: level_param(e, side, p) });
+    e.menu_flip = None;
+    // Edges, many, with Tangent Chain on: a pick brings the edges that continue it smoothly.
+    let mut edges = SelInput::new("Edges", crate::selection::EDGES, true).chains();
+    edges.chain = Some(true);
+    d.inputs = vec![edges];
+    d.active = 0;
+    app.set_tool_hint(hint);
+}
+
+/// Back from picking edges to the cage: the picks go, and the hint with them.
+fn leave_stage(app: &mut SolveApp, d: &mut Dialog) {
+    if let Kind::TsplineEdit(e) = &mut d.kind {
+        e.stage = None;
+    }
+    d.inputs.clear();
+    d.active = 0;
+    if app.status_is_tool_hint {
+        app.status = None;
+    }
+}
+
+/// Run `id`; a refusal goes to the status line. Whether it ran.
+fn run(app: &mut SolveApp, id: &str, params: Value) -> bool {
+    match app.run(id, params) {
+        Ok(_) => true,
+        Err(error) => {
+            app.set_status(crate::friendly_error(id, &error), true);
+            false
+        }
+    }
+}
+
+/// Enter while picking edges: attach the side to the picked edges, as world points on them (as
+/// Patch sends its edges), with their body. Nothing picked, nothing happens; a refusal stays in
+/// the stage with its reason on the status line.
+fn attach_picked(app: &mut SolveApp, d: &mut Dialog, feature: u64, stage: Stage) {
+    let items: Vec<Sel> = d.inputs.first().map(|i| i.items.clone()).unwrap_or_default();
+    let edges: Vec<Value> = items.edge_points().into_iter().map(crate::selection::point_value).collect();
+    if edges.is_empty() {
+        return;
+    }
+    let mut params = json!({"feature": feature, "edges": edges, "order": continuity::word(stage.order)});
+    side_params(&mut params, stage.side);
+    if let Some(body) = items.iter().find_map(|x| if let Sel::Edge { body, .. } = x { Some(body.clone()) } else { None }) {
+        params["body"] = json!(body);
+    }
+    if run(app, ATTACH, params) {
+        leave_stage(app, d);
+    }
+}
+
+/// Continuity ▸ a level on an attached side: attach it again at that level. Without edges the
+/// command keeps the side's saved chain and pins.
+pub(crate) fn reattach(app: &mut SolveApp, p: &Value) {
+    let Some(e) = app.dialog.as_ref().and_then(edit) else { return };
+    let Some(side) = picked_side(e) else { return };
+    let mut params = json!({"feature": e.feature, "order": continuity::word(level_param(e, side, p))});
+    side_params(&mut params, side);
+    run(app, ATTACH, params);
+}
+
+/// Detach Side: the picked side is free again; its points stay where they are.
+pub(crate) fn detach(app: &mut SolveApp) {
+    let Some(e) = app.dialog.as_ref().and_then(edit) else { return };
+    let Some(side) = picked_side(e) else { return };
+    let mut params = json!({"feature": e.feature});
+    side_params(&mut params, side);
+    run(app, DETACH, params);
+}
+
+/// Flip widget `k`: a click pins the other face for its edge; `automatic` takes the pin away.
+fn flip(app: &mut SolveApp, k: usize, automatic: bool) {
+    let Some(e) = app.dialog.as_ref().and_then(edit) else { return };
+    let Some(f) = e.net.flips.get(k) else { return };
+    let face = if automatic { Value::Null } else { json!([f.other.x, f.other.y, f.other.z]) };
+    let mut params = json!({"feature": e.feature, "edge": [f.at.x, f.at.y, f.at.z], "face": face});
+    side_params(&mut params, f.side);
+    run(app, CONTINUE, params);
+}
+
+/// The flip widget's menu's Automatic: its edge continues the face the sheet chooses.
+pub(crate) fn automatic(app: &mut SolveApp) {
+    if let Some(k) = app.dialog.as_ref().and_then(edit).and_then(|e| e.menu_flip) {
+        flip(app, k, true);
+    }
 }
 
 /// Split the picked squares in four (the menu's Split in Four).
@@ -410,10 +1073,29 @@ pub(crate) fn merge(app: &mut SolveApp) {
     on_squares(app, "surface.tspline.merge", 2);
 }
 
+/// Split the rings round the picked star point (the menu's Split Round Star Point).
+pub(crate) fn split_star(app: &mut SolveApp) {
+    round_star(app, "surface.tspline.split");
+}
+
+/// Merge the last ring split round the picked star point back (the menu's Merge Round Star Point).
+pub(crate) fn merge_star(app: &mut SolveApp) {
+    round_star(app, "surface.tspline.merge");
+}
+
+/// Run `id` on one square of the picked star point's rings, which the command takes as the rings
+/// round it; a refusal goes to the status line.
+fn round_star(app: &mut SolveApp, id: &str) {
+    let Some(e) = app.dialog.as_ref().and_then(edit) else { return };
+    let Some(square) = picked_star(e).and_then(|p| star_square(e, p)) else { return };
+    let params = json!({"feature": e.feature, "squares": [square]});
+    run(app, id, params);
+}
+
 /// Run `id` on the picked squares, when at least `fewest` are picked; a refusal goes to the status line.
 fn on_squares(app: &mut SolveApp, id: &str, fewest: usize) {
     let Some(e) = app.dialog.as_ref().and_then(edit) else { return };
-    let squares: Vec<[f64; 2]> = e.squares.iter().filter_map(|k| e.net.squares.get(*k).map(|q| q.at)).collect();
+    let squares: Vec<Value> = e.squares.iter().filter_map(|k| e.net.squares.get(*k)).map(square_value).collect();
     if squares.len() < fewest {
         return;
     }
@@ -444,23 +1126,20 @@ pub(crate) fn cancel(app: &mut SolveApp) {
     }
 }
 
-/// Put the feature back as it was when the editor opened, if it changed since. False when that was
-/// refused (the reason goes to the status line).
+/// Put the feature back as it was when the editor opened, if it changed since: its definition and
+/// its attached sides. False when that was refused (the reason goes to the status line).
 pub(crate) fn cancelled(app: &mut SolveApp, e: &Edit) -> bool {
-    let now = app.session.doc.feature(e.feature).and_then(|f| match &f.kind {
-        FeatureKind::SurfaceTspline { definition } => serde_json::to_value(definition.as_ref()).ok(),
-        _ => None,
-    });
-    if now.is_none_or(|now| now == e.original) {
+    let Some(now) = saved(app, e.feature) else { return true };
+    let definition = now.get("definition").is_some_and(|d| *d == e.original);
+    let attached = attached_of(&now) == e.original_attached;
+    if definition && attached {
         return true;
     }
-    match app.run("timeline.edit", json!({"feature": e.feature, "set": {"definition": e.original}})) {
-        Ok(_) => true,
-        Err(error) => {
-            app.set_status(crate::friendly_error("timeline.edit", &error), true);
-            false
-        }
+    let mut set = json!({"definition": e.original});
+    if !attached {
+        set["attached"] = e.original_attached.clone();
     }
+    run(app, "timeline.edit", json!({"feature": e.feature, "set": set}))
 }
 
 /// Each frame, before any card: the editor shows none. Enter or the view's check finishes, Escape
@@ -478,6 +1157,12 @@ pub(crate) fn frame(app: &mut SolveApp, ctx: &egui::Context, mut d: Dialog, esca
     }
     let typing = ctx.memory(|m| m.focused().is_some());
     let enter = !typing && ctx.input(|i| i.key_pressed(egui::Key::Enter));
+    if let Some(stage) = e.stage {
+        let feature = e.feature;
+        picking(app, &mut d, feature, stage, escape, confirm || enter, corner);
+        app.dialog = Some(d);
+        return None;
+    }
     if escape || corner == Some(crate::ui_kit::Action::Cancel) {
         app.esc_handled |= escape;
         if !cancelled(app, e) {
@@ -491,4 +1176,90 @@ pub(crate) fn frame(app: &mut SolveApp, ctx: &egui::Context, mut d: Dialog, esca
     app.viewport.corner_ok = true;
     app.dialog = Some(d);
     None
+}
+
+/// A frame of picking edges: the picks hold chains and never the sheet's own edges; Escape or the
+/// view's cross goes back to the cage, Enter or the view's check attaches. The hint stays on the
+/// status line while it lasts, back when a message before it runs out.
+fn picking(app: &mut SolveApp, d: &mut Dialog, feature: u64, stage: Stage, escape: bool, ok: bool, corner: Option<crate::ui_kit::Action>) {
+    let own = app.session.feature_bodies(&[feature], None);
+    for input in &mut d.inputs {
+        input.items.retain(|x| !matches!(x, Sel::Edge { body, .. } if own.contains(body)));
+    }
+    d.sync_input_chains(&app.session);
+    if escape || corner == Some(crate::ui_kit::Action::Cancel) {
+        app.esc_handled |= escape;
+        leave_stage(app, d);
+        return;
+    }
+    if ok || corner == Some(crate::ui_kit::Action::Ok) {
+        attach_picked(app, d, feature, stage);
+        return;
+    }
+    if app.status.is_none() {
+        app.set_tool_hint(tr!(app, "ui.tspline.pick_edges").to_string());
+    }
+    app.viewport.corner_ok = true;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The kernel's sheet sides name each line of a cage of one chart as step 1's reading of the
+    /// numbering does, each side its own run on chart 0: a 4 × 3 cubic grid, the same with its
+    /// corner squares at `s0, t0` and `s1, t1` split (T-junctions on all four sides), and a linear
+    /// 2 × 2 grid. Chart sides of one run name one side of the sheet, and a side with no run none;
+    /// a pentagon's lines on its outline name its five sides, two kites' sides each.
+    #[test]
+    fn the_kernels_sides_name_the_lines_as_the_numbering_does() {
+        let mut s = solidcraft_engine::Session::default();
+        let grid = json!({"size": [120, 90], "spans": [4, 3], "centred": false});
+        for (p, split) in
+            [(grid.clone(), None), (grid, Some(json!([[0.5, 0.5], [3.5, 2.5]]))), (json!({"size": [60, 60], "spans": [2, 2], "degree": 1}), None)]
+        {
+            s.execute("surface.tspline", &p).unwrap();
+            let id = s.doc.features.last().map(|f| f.id).unwrap();
+            if let Some(squares) = split {
+                s.execute("surface.tspline.split", &json!({"feature": id, "squares": squares})).unwrap();
+            }
+            let n = solidcraft_engine::cmd::tspline_net(&s, id).unwrap();
+            let squares: Vec<Square> =
+                n.squares.iter().map(|q| Square { at: q.at, chart: q.chart, outline: q.outline.clone(), star: q.star }).collect();
+            let sides: Vec<(Option<SheetSide>, Vec<usize>)> = n.sides.iter().map(|q| (run_of(q.run.as_ref()), q.points.clone())).collect();
+            assert_eq!(sides.len(), 4, "{p}");
+            assert!(n.sides.iter().all(|q| run_of(q.run.as_ref()) == Side::parse(&q.side).map(|side| (0, side))), "{p}");
+            let old = line_sides(&n.lines, &squares);
+            assert!(old.iter().any(Option::is_some), "{p}");
+            let new: Vec<Option<Side>> = sides_of_lines(&n.lines, &sides).into_iter().map(|s| s.map(|(_, side)| side)).collect();
+            assert_eq!(new, old, "{p}");
+        }
+        let lines = [[0, 1], [1, 2], [2, 3], [1, 3], [4, 5]];
+        let run = Some((0, Side::T0));
+        let sides = [(run, vec![0, 1, 2]), (run, vec![2, 3]), (None, vec![4, 5])];
+        assert_eq!(sides_of_lines(&lines, &sides), vec![run, run, run, None, None]);
+
+        s.execute("surface.tspline", &json!({"size": [20, 20], "spans": [2, 2], "sides": 5})).unwrap();
+        let id = s.doc.features.last().map(|f| f.id).unwrap();
+        let n = solidcraft_engine::cmd::tspline_net(&s, id).unwrap();
+        let sides: Vec<(Option<SheetSide>, Vec<usize>)> = n.sides.iter().map(|q| (run_of(q.run.as_ref()), q.points.clone())).collect();
+        assert_eq!(sides.len(), 10, "two kites' sides per side of the pentagon");
+        let on = sides_of_lines(&n.lines, &sides);
+        let mut named: Vec<SheetSide> = on.iter().flatten().copied().collect();
+        named.sort_by_key(|(chart, side)| (*chart, side.word()));
+        let lines_of = |k: SheetSide| named.iter().filter(|x| **x == k).count();
+        let keys: BTreeSet<(usize, &str)> = named.iter().map(|(c, s)| (*c, s.word())).collect();
+        assert_eq!(keys.len(), 5, "five sides of the sheet: {keys:?}");
+        assert!(named.iter().all(|k| lines_of(*k) >= 2), "each side's lines come from both its kites: {named:?}");
+        assert!(sides.iter().all(|(run, _)| run.is_some()), "every side of a pentagon attaches");
+    }
+
+    #[test]
+    fn sides_read_their_words_either_case() {
+        for side in [Side::S0, Side::S1, Side::T0, Side::T1] {
+            assert_eq!(Side::parse(side.word()), Some(side));
+            assert_eq!(Side::parse(&side.word().to_uppercase()), Some(side));
+        }
+        assert_eq!(Side::parse("u0"), None);
+    }
 }

@@ -1,0 +1,1500 @@
+//! The attached sheet's promises, checked on the result's faces with the kernel's measures: G2 to a
+//! cylinder's rational arc and to a C1 spline with positive weights and no crease at their
+//! joints (each face's offset certified, as thickening asks), a chain across a crease whose strips share
+//! their column (G1 exact on each side: the planes share the free row's direction), a corner face
+//! split at a chain vertex inside it with every two faces meeting along their common side, a
+//! compatible corner of two attached sides holding both orders up to and at the corner (M2),
+//! and the refusals of a closed chain and of a sheet wrapping a convex corner (naming the
+//! corner). On sheets of several charts (step 2, M3): a polygon's side across its join (S14), a
+//! chain vertex on the join, a compatible corner at a polygon's vertex, and G2 next to a star
+//! point, C2 onto its faces (S13). For filled sheets (step 3): a ring's closed side round a circle,
+//! its wrap pair one curve, and a stop pinning a chain vertex to a join.
+
+// Test oracles: closed forms and measures of the result, not ops geometry.
+#![allow(clippy::disallowed_methods)]
+
+use super::*;
+use crate::body::make_box;
+use crate::sweep::{extrude, Curve as Profile, DraftCorner};
+use solidcore::kernel::Kernel;
+use solidcore::math::det;
+use solidcore::nurbs::srf_attach::strip::surface_from_nurbs;
+use solidcore::offset::construction::sheets::certified_offset;
+use solidcore_nurbs::spline::HPoint;
+use solidcore_nurbs::tspline::attach::StopPin;
+use solidcore_nurbs::tspline::{ChartDef, Join, Segment};
+use std::f64::consts::PI;
+
+/// The record edge between the vertices at `a` and `b`, and whether it runs from `a` to `b`.
+fn edge_between(rec: &Brep, a: [f64; 3], b: [f64; 3]) -> (usize, bool) {
+    let near = |p: [f64; 3], q: [f64; 3]| (0..3).all(|k| (p[k] - q[k]).abs() < 1e-9);
+    let at = |v: u32| rec.vertices[v as usize].point;
+    for (i, e) in rec.edges.iter().enumerate() {
+        let [v0, v1] = e.vertices;
+        if near(at(v0), a) && near(at(v1), b) {
+            return (i, true);
+        }
+        if near(at(v0), b) && near(at(v1), a) {
+            return (i, false);
+        }
+    }
+    panic!("no edge between {a:?} and {b:?}");
+}
+
+/// The faces that use edge `e`, each once.
+fn faces_of(rec: &Brep, e: usize) -> Vec<usize> {
+    let mut out: Vec<usize> = rec.edges[e].uses.iter().map(|u| u.face as usize).collect();
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
+/// The box [0, 10] x [-10, 0] x [-10, 0]: its top face at z = 0, its front face at y = 0.
+fn block() -> Brep {
+    make_box([0.0, -10.0, -10.0], [10.0, 10.0, 10.0])
+        .unwrap()
+        .to_record()
+        .unwrap()
+        .0
+}
+
+/// The faces whose rectangle starts at t = 0: the strips and corners along side T0.
+fn along_t0(out: &AttachedSheet) -> Vec<&SheetFace> {
+    let mut v: Vec<&SheetFace> = out.faces.iter().filter(|f| f.rect[1][0] == 0.0).collect();
+    v.sort_by(|a, b| a.rect[0][0].total_cmp(&b.rect[0][0]));
+    v
+}
+
+/// The half cylinder of radius 10 about z over y >= 0, from z = 0 to 40: its top edge is a
+/// rational arc of two pieces on the cylinder's NURBS form.
+fn half_cylinder() -> Brep {
+    let arc = Profile::Arc {
+        center: [0.0; 3],
+        axis: [0.0, 0.0, 1.0],
+        reference: [1.0, 0.0, 0.0],
+        radius: 10.0,
+        start: 0.0,
+        end: PI,
+    };
+    let body = extrude(
+        &[arc],
+        [0.0, 0.0, 1.0],
+        40.0,
+        0.0,
+        DraftCorner::Round,
+        false,
+    )
+    .unwrap();
+    body.to_record().unwrap().0
+}
+
+/// A wall over the same half circle at z = 45, up to z = 55, its bottom edge a cubic spline
+/// of three Bézier pieces of 60 degrees each, joined C1 (interior knots of multiplicity 3).
+fn spline_wall() -> Brep {
+    let k = 4.0 / 3.0 * det::tan(PI / 12.0) * 10.0;
+    let at = |a: f64| {
+        let (s, c) = det::sin_cos(a);
+        ([10.0 * c, 10.0 * s], [-s, c])
+    };
+    let mut points = Vec::new();
+    for j in 0..3 {
+        let (a0, a1) = (PI / 3.0 * f64::from(j), PI / 3.0 * f64::from(j + 1));
+        let ([x0, y0], [tx0, ty0]) = at(a0);
+        let ([x1, y1], [tx1, ty1]) = at(a1);
+        if j == 0 {
+            points.push([x0, y0, 45.0, 1.0]);
+        }
+        points.push([x0 + k * tx0, y0 + k * ty0, 45.0, 1.0]);
+        points.push([x1 - k * tx1, y1 - k * ty1, 45.0, 1.0]);
+        points.push([x1, y1, 45.0, 1.0]);
+    }
+    let knots = vec![
+        0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 2.0, 2.0, 2.0, 3.0, 3.0, 3.0, 3.0,
+    ];
+    let profile = Profile::Nurbs {
+        degree: 3,
+        points,
+        knots,
+    };
+    let body = extrude(
+        &[profile],
+        [0.0, 0.0, 1.0],
+        10.0,
+        0.0,
+        DraftCorner::Round,
+        false,
+    )
+    .unwrap();
+    body.to_record().unwrap().0
+}
+
+/// The largest angle (radians) between a face's normals on the two sides of each of its
+/// interior knots of full multiplicity, at 5 parameters across each, by the kernel's
+/// derivatives.
+fn joint_normal_jump(face: &SheetFace) -> f64 {
+    let net = surface_from_nurbs(&face.surface).unwrap();
+    let normal = |u: f64, v: f64, us: Span, vs: Span| {
+        let d = net.derivs(u, v, us, vs, false, 1, 1).unwrap();
+        d[1][0].cross(d[0][1])
+    };
+    let mut worst = 0.0f64;
+    for along_u in [true, false] {
+        let (knots, p) = if along_u {
+            (net.u_knots().to_vec(), net.p())
+        } else {
+            (net.v_knots().to_vec(), net.q())
+        };
+        let (lo, hi) = (knots[0], knots[knots.len() - 1]);
+        let [o0, o1] = if along_u { face.rect[1] } else { face.rect[0] };
+        let mut at = knots.clone();
+        at.dedup();
+        for x in at.into_iter().filter(|&x| x > lo && x < hi) {
+            if knots.iter().filter(|&&k| k == x).count() < p {
+                continue;
+            }
+            for j in 0..=4 {
+                let y = o0 + (o1 - o0) * f64::from(j) / 4.0;
+                let ys = if y >= o1 { Span::Right } else { Span::Left };
+                let (l, r) = if along_u {
+                    (normal(x, y, Span::Left, ys), normal(x, y, Span::Right, ys))
+                } else {
+                    (normal(y, x, ys, Span::Left), normal(y, x, ys, Span::Right))
+                };
+                let sin = l.cross(r).length() / (l.length() * r.length());
+                worst = worst.max(sin);
+            }
+        }
+    }
+    worst
+}
+
+/// G2 on both sides, to a rational arc of two pieces and to a C1 spline of three, with the
+/// cage's free row leaning along the edges: each side holds its order, every weight is
+/// positive, the strips have no crease at the edges' joints (the lean is 0 there), and each
+/// face's offset is certified, as thickening the sheet asks.
+#[test]
+fn g2_to_an_arc_and_a_spline_holds_with_no_crease_at_their_joints() {
+    let (cyl, wall) = (half_cylinder(), spline_wall());
+    let (e0, r0) = edge_between(&cyl, [10.0, 0.0, 40.0], [-10.0, 0.0, 40.0]);
+    let (e1, r1) = edge_between(&wall, [10.0, 0.0, 45.0], [-10.0, 0.0, 45.0]);
+    // a cage on the cylinder between the edges, its middle row turned along them
+    let flat = TSpline::flat_cage([10.0, 5.0], [4, 2], 3).unwrap();
+    let points: Vec<solidcore_record::Vec3> = flat
+        .points()
+        .iter()
+        .map(|p| {
+            let lean = if p.y == 2.5 { 0.8 } else { 0.0 };
+            let (s, c) = det::sin_cos(PI * (p.x + lean) / 10.0);
+            solidcore_record::Vec3::new(10.0 * c, 10.0 * s, 40.0 + p.y)
+        })
+        .collect();
+    let cage = TSpline::new(flat.mesh().clone(), flat.degree(), &points, &flat.weights()).unwrap();
+    let ties = [
+        Tie {
+            side: Side::T0,
+            order: 2,
+            target: &cyl,
+            chain: vec![(e0, r0)],
+            pins: Vec::new(),
+        },
+        Tie {
+            side: Side::T1,
+            order: 2,
+            target: &wall,
+            chain: vec![(e1, r1)],
+            pins: Vec::new(),
+        },
+    ];
+    let out = attached_sheet(&cage, &ties).unwrap();
+    for seam in &out.seams {
+        assert!(
+            seam.exact,
+            "{:?}: an iso line of the neighbour's NURBS form",
+            seam.side
+        );
+        assert!(seam.gap < 1e-9, "{:?}: gap {}", seam.side, seam.gap);
+        assert!(seam.angle < 1e-9, "{:?}: angle {}", seam.side, seam.angle);
+        assert!(
+            seam.curvature < 1e-7,
+            "{:?}: curvature jump {}",
+            seam.side,
+            seam.curvature
+        );
+    }
+    let k = Kernel::default();
+    for f in &out.faces {
+        assert!(
+            f.surface.homogeneous().iter().all(|h| h.w > 0.0),
+            "a weight that is not positive on the face over {:?}",
+            f.rect
+        );
+        let jump = joint_normal_jump(f);
+        assert!(
+            jump < 1e-6,
+            "a crease of {jump} inside the face over {:?}",
+            f.rect
+        );
+        let net = surface_from_nurbs(&f.surface).unwrap();
+        certified_offset(&k, &net, 1.0, 1e-4)
+            .unwrap_or_else(|e| panic!("the face over {:?} does not offset: {e}", f.rect));
+    }
+}
+
+#[test]
+fn a_chain_across_a_crease_shares_its_column_and_holds_g1_on_each_side() {
+    // the box's top front edge, then its front right edge down: pinned to the top face and to
+    // the right face, two planes at 90 degrees across the vertex at (10, 0, 0)
+    let rec = block();
+    let (e1, r1) = edge_between(&rec, [0.0, 0.0, 0.0], [10.0, 0.0, 0.0]);
+    let (e2, r2) = edge_between(&rec, [10.0, 0.0, 0.0], [10.0, 0.0, -10.0]);
+    let (f1, f2) = (faces_of(&rec, e1), faces_of(&rec, e2));
+    let top = *f1.iter().find(|f| !f2.contains(f)).unwrap();
+    let right = *f2.iter().find(|f| !f1.contains(f)).unwrap();
+    let cage = TSpline::flat_cage([20.0, 5.0], [4, 2], 3).unwrap();
+    let ties = [Tie {
+        side: Side::T0,
+        order: 1,
+        target: &rec,
+        chain: vec![(e1, r1), (e2, r2)],
+        pins: vec![(e1, top), (e2, right)],
+    }];
+    let out = attached_sheet(&cage, &ties).unwrap();
+    let seam = &out.seams[0];
+    // The two planes meet in the line along -y, and the cage's free row leaves along it: one
+    // cross vector at the vertex lies in both tangent planes, so G1 holds exactly on each side up
+    // to the vertex (the sheet itself creases there, between its two strip faces) and nothing
+    // fades. A vertex whose planes share no leaving direction fades: `targets`' crease test.
+    assert!(seam.exact, "G1 on each side up to the vertex, with no fade");
+    assert!(
+        seam.gap < 1e-9,
+        "G0 everywhere, the vertex included: gap {}",
+        seam.gap
+    );
+    assert!(
+        seam.angle < 1e-7,
+        "G1 along each edge: angle {}",
+        seam.angle
+    );
+    // one strip per edge, sharing their column at the vertex bit for bit
+    let strips = along_t0(&out);
+    assert_eq!(strips.len(), 2);
+    let (a, b) = (&strips[0].surface, &strips[1].surface);
+    let ([na, ma], [_, mb]) = (a.count(), b.count());
+    assert_eq!(ma, mb);
+    for j in 0..ma {
+        assert_eq!(
+            a.point(na - 1, j),
+            b.point(0, j),
+            "row {j} of the shared column"
+        );
+    }
+    assert_eq!(out.flips.len(), 2);
+    assert!(out.flips.iter().all(|f| f.pinned));
+    assert_eq!(out.flips[0].faces[0], top);
+    assert_eq!(out.flips[1].faces[0], right);
+}
+
+#[test]
+fn a_closed_chain_and_a_wrap_round_a_convex_corner_are_refused() {
+    let rec = block();
+    let cage = TSpline::flat_cage([10.0, 5.0], [4, 2], 3).unwrap();
+    let (e1, r1) = edge_between(&rec, [0.0, 0.0, 0.0], [10.0, 0.0, 0.0]);
+    // the top face: every vertex of its loop at z = 0
+    let top = faces_of(&rec, e1)
+        .into_iter()
+        .find(|&f| {
+            let Loop::Edges { edges } = &rec.faces[f].loops[0] else {
+                return false;
+            };
+            edges.iter().all(|oe| {
+                rec.edges[oe.edge as usize]
+                    .vertices
+                    .iter()
+                    .all(|&v| rec.vertices[v as usize].point[2].abs() < 1e-9)
+            })
+        })
+        .unwrap();
+    let Loop::Edges { edges } = &rec.faces[top].loops[0] else {
+        panic!("the top face's loop is an edge loop");
+    };
+    let closed: Vec<(usize, bool)> = edges
+        .iter()
+        .map(|oe| (oe.edge as usize, oe.forward))
+        .collect();
+    let ties = [Tie {
+        side: Side::T0,
+        order: 1,
+        target: &rec,
+        chain: closed,
+        pins: Vec::new(),
+    }];
+    let refused = attached_sheet(&cage, &ties).unwrap_err();
+    assert!(
+        matches!(refused, Error::Refused { reason, .. } if reason.contains("closed")),
+        "a closed chain: {refused:?}"
+    );
+    // T0 on the top front edge and S0 on the top left edge, both tangent: at their corner the
+    // sheet would have to wrap round the box's convex corner (D3)
+    let (e3, r3) = edge_between(&rec, [0.0, 0.0, 0.0], [0.0, -10.0, 0.0]);
+    let tie = |side: Side, chain: Vec<(usize, bool)>| Tie {
+        side,
+        order: 1,
+        target: &rec,
+        chain,
+        pins: Vec::new(),
+    };
+    let ties = [tie(Side::T0, vec![(e1, r1)]), tie(Side::S0, vec![(e3, r3)])];
+    let refused = attached_sheet(&cage, &ties).unwrap_err();
+    assert!(
+        matches!(
+            refused,
+            Error::Refused { reason, .. }
+                if reason.contains("wrap") && reason.contains("sides S0 and T0") && reason.contains("Touch (G0)")
+        ),
+        "a sheet wrapping a convex corner: {refused:?}"
+    );
+}
+
+/// The largest distance between two faces along every side they share (rectangles of one
+/// domain meeting on a line), sampled at 17 parameters of the common part, and how many such
+/// sides there are.
+fn shared_sides(out: &AttachedSheet) -> (f64, usize) {
+    let (mut worst, mut count) = (0.0f64, 0);
+    for (i, a) in out.faces.iter().enumerate() {
+        for b in out.faces.iter().skip(i + 1) {
+            // `k` is the parameter the common side is constant in (0: s, 1: t)
+            for k in 0..2 {
+                let o = 1 - k;
+                let at = if a.rect[k][1] == b.rect[k][0] {
+                    a.rect[k][1]
+                } else if a.rect[k][0] == b.rect[k][1] {
+                    a.rect[k][0]
+                } else {
+                    continue;
+                };
+                let (lo, hi) = (
+                    a.rect[o][0].max(b.rect[o][0]),
+                    a.rect[o][1].min(b.rect[o][1]),
+                );
+                if hi <= lo {
+                    continue;
+                }
+                count += 1;
+                for j in 0..=16 {
+                    let x = lo + (hi - lo) * f64::from(j) / 16.0;
+                    let (s, t) = if k == 0 { (at, x) } else { (x, at) };
+                    let (p, q) = (a.surface.eval(s, t).unwrap(), b.surface.eval(s, t).unwrap());
+                    worst = worst.max(Vec3::from(p - q).length());
+                }
+            }
+        }
+    }
+    (worst, count)
+}
+
+/// The face of `rec` whose outer loop's vertices all satisfy `on`.
+fn face_where(rec: &Brep, on: impl Fn([f64; 3]) -> bool) -> usize {
+    (0..rec.faces.len())
+        .find(|&f| {
+            let Loop::Edges { edges } = &rec.faces[f].loops[0] else {
+                return false;
+            };
+            edges.iter().all(|oe| {
+                rec.edges[oe.edge as usize]
+                    .vertices
+                    .iter()
+                    .all(|&v| on(rec.vertices[v as usize].point))
+            })
+        })
+        .unwrap()
+}
+
+/// The box [0, 10] x [-2, 0] x [-10, 0]; side T0 along the top's short left edge and then its
+/// front edge, so its vertex at (0, 0, 0) falls at 2/12 of the side, inside the corner face where
+/// side S0 (down the back left edge) is attached too. At G0, and at G2/G2 with T0's two edges
+/// pinned to the top and the front (an incompatible vertex inside the corner face, which fades)
+/// and S0's to the back: the corner face is split at the vertex, every two faces meet along
+/// their common side, and the side passes through the vertex (G0 there).
+#[test]
+fn a_corner_split_at_a_chain_vertex_meets_its_neighbours() {
+    let rec = make_box([0.0, -2.0, -10.0], [10.0, 2.0, 10.0])
+        .unwrap()
+        .to_record()
+        .unwrap()
+        .0;
+    let (e1, r1) = edge_between(&rec, [0.0, -2.0, 0.0], [0.0, 0.0, 0.0]);
+    let (e2, r2) = edge_between(&rec, [0.0, 0.0, 0.0], [10.0, 0.0, 0.0]);
+    let (e3, r3) = edge_between(&rec, [0.0, -2.0, 0.0], [0.0, -2.0, -10.0]);
+    let top = face_where(&rec, |p| p[2] == 0.0);
+    let front = face_where(&rec, |p| p[1] == 0.0);
+    let back = face_where(&rec, |p| p[1] == -2.0);
+    let cage = TSpline::flat_cage([12.0, 5.0], [4, 2], 3).unwrap();
+    for order in [0, 2] {
+        let pinned = |pins: Vec<(usize, usize)>| if order == 0 { Vec::new() } else { pins };
+        let tie = |side: Side, chain: Vec<(usize, bool)>, pins| Tie {
+            side,
+            order,
+            target: &rec,
+            chain,
+            pins,
+        };
+        let ties = [
+            tie(
+                Side::T0,
+                vec![(e1, r1), (e2, r2)],
+                pinned(vec![(e1, top), (e2, front)]),
+            ),
+            tie(Side::S0, vec![(e3, r3)], pinned(vec![(e3, back)])),
+        ];
+        let out = attached_sheet(&cage, &ties).unwrap();
+        for seam in &out.seams {
+            assert!(
+                seam.gap < 1e-9,
+                "G{order} {:?}: gap {}",
+                seam.side,
+                seam.gap
+            );
+            assert!(
+                seam.corners.iter().flatten().count() == 1,
+                "G{order}: {seam:?}"
+            );
+        }
+        if order == 0 {
+            assert!(out.seams.iter().all(|s| s.exact), "G0 is exact");
+        } else {
+            assert!(!out.seams[0].exact, "G2: T0's vertex fades");
+        }
+        // the corner face [0, 1] x [0, 1] in two at the vertex: core, two strips, two corner pieces
+        let corner: Vec<&SheetFace> = out
+            .faces
+            .iter()
+            .filter(|f| f.rect[0][1] <= 1.0 && f.rect[1] == [0.0, 1.0])
+            .collect();
+        let rects: Vec<_> = out.faces.iter().map(|f| f.rect).collect();
+        assert_eq!(corner.len(), 2, "G{order}: {rects:?}");
+        assert_eq!(out.faces.len(), 5);
+        // watertight: the two corner pieces, the corner and each strip, each strip and the core
+        // (guards the corner block as one sum of both sides' changes on the cage's face: picking
+        // coefficients by index after the knot union cracked it from the S0 strip at G2/G2)
+        let (gap, sides) = shared_sides(&out);
+        assert_eq!(sides, 6);
+        assert!(
+            gap < 1e-9,
+            "G{order}: faces part along a common side by {gap}"
+        );
+        // the side passes through the chain's vertex at the split
+        let first = corner.iter().find(|f| f.rect[0][0] == 0.0).unwrap();
+        let p = first.surface.eval(first.rect[0][1], 0.0).unwrap();
+        assert!(
+            Vec3::from(p).length() < 1e-9,
+            "G{order}: the vertex at the split: {p:?}"
+        );
+    }
+}
+
+/// The block `[0, 20] x [0, 20] x [0, 10]` less the quadrant `[10, 20] x [10, 20]`: an L whose
+/// notch has a reflex corner at `(10, 10, 10)` on the top.
+fn notched() -> Brep {
+    let p = |x: f64, y: f64| [x, y, 0.0];
+    let corners = [
+        p(0.0, 0.0),
+        p(20.0, 0.0),
+        p(20.0, 10.0),
+        p(10.0, 10.0),
+        p(10.0, 20.0),
+        p(0.0, 20.0),
+    ];
+    let profile: Vec<Profile> = corners
+        .iter()
+        .zip(corners.iter().cycle().skip(1))
+        .map(|(&start, &end)| Profile::Line { start, end })
+        .collect();
+    let body = extrude(
+        &profile,
+        [0.0, 0.0, 1.0],
+        10.0,
+        0.0,
+        DraftCorner::Round,
+        true,
+    )
+    .unwrap();
+    body.to_record().unwrap().0
+}
+
+/// A flat sheet filling the notch of [`notched`]'s top, T0 on the notch's edge along x and S0 on
+/// its edge along y, both continuing the top face: the corner the two sides share is
+/// compatible (one plane on both sides), so at G1 and at G2 both seams are exact, every corner
+/// face holds both orders to rounding, and each side reports the corner held fully.
+#[test]
+fn a_compatible_corner_holds_both_sides_orders_up_to_and_at_the_corner() {
+    let rec = notched();
+    let (e1, r1) = edge_between(&rec, [20.0, 10.0, 10.0], [10.0, 10.0, 10.0]);
+    let (e2, r2) = edge_between(&rec, [10.0, 10.0, 10.0], [10.0, 20.0, 10.0]);
+    let flat = TSpline::flat_cage([10.0, 10.0], [4, 4], 3).unwrap();
+    let points: Vec<solidcore_record::Vec3> = flat
+        .points()
+        .iter()
+        .map(|p| solidcore_record::Vec3::new(10.0 + p.x, 10.0 + p.y, 10.0))
+        .collect();
+    let cage = TSpline::new(flat.mesh().clone(), flat.degree(), &points, &flat.weights()).unwrap();
+    for order in [1, 2] {
+        let tie = |side: Side, chain: Vec<(usize, bool)>| Tie {
+            side,
+            order,
+            target: &rec,
+            chain,
+            pins: Vec::new(),
+        };
+        let ties = [tie(Side::T0, vec![(e1, r1)]), tie(Side::S0, vec![(e2, r2)])];
+        let out = attached_sheet(&cage, &ties).unwrap();
+        for seam in &out.seams {
+            assert!(seam.exact, "G{order} {:?}: {seam:?}", seam.side);
+            assert!(
+                seam.gap < 1e-9,
+                "G{order} {:?}: gap {}",
+                seam.side,
+                seam.gap
+            );
+            assert!(
+                seam.angle < 1e-9,
+                "G{order} {:?}: angle {}",
+                seam.side,
+                seam.angle
+            );
+            if order == 2 {
+                assert!(
+                    seam.curvature < 1e-9,
+                    "G{order}: curvature {}",
+                    seam.curvature
+                );
+            }
+            let held = seam.corners.iter().flatten().collect::<Vec<_>>();
+            assert_eq!(held.len(), 1, "G{order} {:?}: one corner", seam.side);
+            assert!(held[0].full(), "G{order}: {:?}", held[0]);
+            assert_eq!(held[0].at_point, order);
+        }
+        // the sheet stays in the top's plane, the corner face included
+        for f in &out.faces {
+            let [[s0, s1], [t0, t1]] = f.rect;
+            for i in 0..=4 {
+                for j in 0..=4 {
+                    let (s, t) = (
+                        s0 + (s1 - s0) * f64::from(i) / 4.0,
+                        t0 + (t1 - t0) * f64::from(j) / 4.0,
+                    );
+                    let p = f.surface.eval(s, t).unwrap();
+                    assert!((p.z - 10.0).abs() < 1e-9, "G{order} at ({s}, {t}): {p:?}");
+                }
+            }
+        }
+        let (gap, _) = shared_sides(&out);
+        assert!(gap < 1e-9, "G{order}: faces part by {gap}");
+    }
+}
+
+// ---- sides of a sheet of several charts (step 2 design §7, milestone M3; S13, S14) ----------
+
+/// The odd `n`-gon start of `spans` spans per kite inside the 20 × 20 circle, and its bottom side,
+/// from vertex `k = (n − 1)/2` to vertex `k + 1` (along x): the chart of that side's name (kite
+/// `k − 1`, whose `T1` runs from the middle of the side to vertex `k`; kite `k`'s `S1` is the other
+/// part) and the side's two ends, kite `k − 1`'s far corner and kite `k`'s.
+fn bottom_side(n: usize, spans: usize) -> (TSpline, usize, [f64; 3], [f64; 3]) {
+    let ts = TSpline::polygon_cage(n, [20.0, 20.0], spans, 3).unwrap();
+    let k = (n - 1) / 2;
+    let far = spans as f64;
+    let a = ts.eval_in(k - 1, far, far).unwrap();
+    let b = ts.eval_in(k, far, far).unwrap();
+    (ts, k - 1, [a.x, a.y, a.z], [b.x, b.y, b.z])
+}
+
+/// The box under the side from `a` to `b` (along x at `y = a.y`, `z = 0`), outside the polygon:
+/// `[a.x, b.x] × [a.y − 10, a.y] × [−depth, 0]`, and its top front edge, the side's.
+fn box_under(a: [f64; 3], b: [f64; 3], depth: f64) -> (Brep, usize, bool) {
+    let rec = make_box([a[0], a[1] - 10.0, -depth], [b[0] - a[0], 10.0, depth])
+        .unwrap()
+        .to_record()
+        .unwrap()
+        .0;
+    let far = a[0] + (b[0] - a[0]);
+    let (e, runs) = edge_between(&rec, [a[0], a[1], 0.0], [far, a[1], 0.0]);
+    (rec, e, runs)
+}
+
+/// Every edge of the sheet (its two point keys and its line) has two faces, or one when both its
+/// points lie on the sheet's side or are no cage points. For a sheet of several charts only: an
+/// atlas keys a point by its cage point (`sheet` module notes, Keys), while a cage of one chart
+/// numbers its keys in the order the faces meet them, so they are no cage points' indices (one
+/// chart's faces are checked by [`shared_sides`]).
+fn assert_pairs(out: &AttachedSheet) {
+    let count = out.cage.homogeneous().len();
+    let side: Vec<u32> = out
+        .cage
+        .sheet_sides()
+        .iter()
+        .flat_map(|s| s.points.iter().map(|&p| p as u32))
+        .collect();
+    let mut uses: std::collections::BTreeMap<(u32, u32, u32), usize> =
+        std::collections::BTreeMap::new();
+    for f in &out.faces {
+        for (on, &line) in f.sides.iter().zip(&f.lines) {
+            for w in on.windows(2) {
+                let (a, b) = (w[0].key, w[1].key);
+                *uses.entry((a.min(b), a.max(b), line)).or_default() += 1;
+            }
+        }
+    }
+    let edge = |k: u32| side.contains(&k) || k as usize >= count;
+    for (&(a, b, line), &n) in &uses {
+        assert!(
+            n == 2 || (n == 1 && edge(a) && edge(b)),
+            "the edge ({a}, {b}) on line {line} is used {n} times"
+        );
+    }
+}
+
+/// The two strips of the bottom side's run (after every chart's core faces): kite `k`'s `S1`
+/// strip, then kite `k − 1`'s `T1` strip.
+fn run_strips(out: &AttachedSheet, chart: usize, order: usize) -> (&SheetFace, &SheetFace) {
+    let cores: usize = out
+        .cage
+        .attached_pieces_on(&[(chart, Side::T1, order)], &[])
+        .unwrap()
+        .iter()
+        .map(|p| p.core.len())
+        .sum();
+    (&out.faces[cores], &out.faces[cores + 1])
+}
+
+/// The column the two strips share at the join, bit for bit, after `share_column` made it one
+/// (what it measured before is the seam's `join_mismatch`, which the tests bound): kite `k`'s strip
+/// at `t = 0` and kite `k − 1`'s at `s = 0`, each rising towards the side.
+fn assert_join_column(a: &SheetFace, b: &SheetFace) {
+    let ([na, _], [_, mb]) = (a.surface.count(), b.surface.count());
+    assert_eq!(na, mb, "the strips have the same rows across");
+    for i in 0..na {
+        assert_eq!(
+            a.surface.point(i, 0),
+            b.surface.point(0, i),
+            "row {i} of the join's column"
+        );
+    }
+}
+
+/// S14: a pentagon's side attached across its join at G0, G1 and G2 to a box's top edge (X2, a
+/// plane): one chain, one edge; the join (u = 0) is a cage knot of the run; the strips of the two
+/// kites share their column bit for bit; the side passes through the middle of the edge at the
+/// join, the spoke's end; the order holds exactly; every edge has its two faces; and from G1 up the
+/// edge, with two faces, has one flip. (It also covers a side of one chart on a box's top edge.)
+#[test]
+fn a_polygon_side_attaches_across_its_join() {
+    let (ts, chart, a, b) = bottom_side(5, 2);
+    let (rec, e, runs) = box_under(a, b, 10.0);
+    let run = ts.sheet_run(chart, Side::T1).unwrap();
+    assert_eq!(run.joins(), [0.0]);
+    assert!(ts.run_lines(&run).contains(&0.0), "the join is a cage knot");
+    for order in [0, 1, 2] {
+        let tie = Tie {
+            side: Side::T1,
+            order,
+            target: &rec,
+            chain: vec![(e, runs)],
+            pins: Vec::new(),
+        };
+        let out = attached_sheet_on(&ts, &[(chart, tie)]).unwrap();
+        let seam = &out.seams[0];
+        assert_eq!((seam.chart, seam.side), (chart, Side::T1));
+        assert!(seam.exact, "G{order}: a plane's field is exact");
+        assert!(seam.gap < 1e-9, "G{order}: gap {}", seam.gap);
+        if order >= 1 {
+            assert!(seam.angle < 1e-9, "G{order}: angle {}", seam.angle);
+        }
+        if order == 2 {
+            assert!(seam.curvature < 1e-9, "G2: curvature {}", seam.curvature);
+        }
+        assert!(
+            seam.join_mismatch < 1e-9,
+            "G{order}: the kites' columns differed by {} before they were made one",
+            seam.join_mismatch
+        );
+        let (sa, sb) = run_strips(&out, chart, order);
+        assert_eq!(sa.rect, [[1.0, 2.0], [0.0, 2.0]], "kite k's strip");
+        assert_eq!(sb.rect, [[0.0, 2.0], [1.0, 2.0]], "kite k - 1's strip");
+        assert_join_column(sa, sb);
+        let middle = Vec3::new((a[0] + b[0]) / 2.0, a[1], 0.0);
+        let at = Vec3::from(sb.surface.eval(0.0, 2.0).unwrap());
+        assert!(
+            (at - middle).length() < 1e-9,
+            "G{order}: the side misses the spoke's end: {at:?}"
+        );
+        assert_pairs(&out);
+        assert_eq!(out.locked.len(), out.cage.homogeneous().len());
+        assert_eq!(
+            out.flips.len(),
+            usize::from(order >= 1),
+            "G{order}: one flip from G1 up, the edge having two faces"
+        );
+    }
+}
+
+/// The bottom side's tie at G1 on a chain of two edges of `rec`, the box's top edge from
+/// `start` to `vertex` and its edge from `vertex` straight down by `depth`, each pinned to its own
+/// face (the top, and the side face the second edge bounds).
+fn crease_tie(rec: &Brep, start: [f64; 3], vertex: [f64; 3], depth: f64) -> Tie<'_> {
+    let (e1, r1) = edge_between(rec, start, vertex);
+    let (e2, r2) = edge_between(rec, vertex, [vertex[0], vertex[1], vertex[2] - depth]);
+    let (f1, f2) = (faces_of(rec, e1), faces_of(rec, e2));
+    let top = *f1.iter().find(|f| !f2.contains(f)).unwrap();
+    let wall = *f2.iter().find(|f| !f1.contains(f)).unwrap();
+    Tie {
+        side: Side::T1,
+        order: 1,
+        target: rec,
+        chain: vec![(e1, r1), (e2, r2)],
+        pins: vec![(e1, top), (e2, wall)],
+    }
+}
+
+/// S14 with step 1's C10, the crease on the join: the bottom side on the top edge of the box
+/// `[0, 4] × [y₀ − 10, y₀] × [−4, 0]`, from `x = 4` to `x = 0`, then down its edge at `x = 0`. The
+/// two edges have one length (4, exactly), so their arc lengths are one number and the vertex
+/// falls at half the run, `u = −2 + 4 · ½ = 0`: the join. One strip per kite, sharing their column
+/// bit for bit.
+///
+/// Why G1 is exact here: the free row leaves the side along the kite map's cross derivative. Kite
+/// `c`'s map is `M_c u(1 − v) + V_{c+1} uv + M_{c+1}(1 − u)v` (`u = s/spans`, `v = t/spans`, the
+/// centre at the origin), so across its side `T1` (`v = 1`) it is `∂/∂v = u (V_{c+1} − M_c) + (1 − u)
+/// M_{c+1}`; at the join (`u = 0`) that is `M_{c+1}`, the bottom side's middle, along `−y`: the
+/// free row leaves along `+y`, which lies in both the top (`z = 0`) and the wall (`x = 0`). One
+/// cross vector at the vertex lies in both tangent planes, so G1 holds on each side up to it and
+/// nothing fades (as in step 1's C10).
+#[test]
+fn a_chain_vertex_on_the_join_holds_g1_on_each_side() {
+    let (ts, chart, a, _) = bottom_side(5, 2);
+    let y = a[1];
+    let rec = make_box([0.0, y - 10.0, -4.0], [4.0, 10.0, 4.0])
+        .unwrap()
+        .to_record()
+        .unwrap()
+        .0;
+    let tie = crease_tie(&rec, [4.0, y, 0.0], [0.0, y, 0.0], 4.0);
+    let out = attached_sheet_on(&ts, &[(chart, tie)]).unwrap();
+    let seam = &out.seams[0];
+    assert!(seam.exact, "G1 on each side up to the vertex, with no fade");
+    assert!(seam.gap < 1e-9, "gap {}", seam.gap);
+    assert!(seam.angle < 1e-7, "angle {}", seam.angle);
+    assert!(seam.join_mismatch < 1e-9, "join {}", seam.join_mismatch);
+    let (sa, sb) = run_strips(&out, chart, 1);
+    assert_eq!(sa.rect, [[1.0, 2.0], [0.0, 2.0]], "kite k's strip, whole");
+    assert_eq!(
+        sb.rect,
+        [[0.0, 2.0], [1.0, 2.0]],
+        "kite k - 1's strip, whole"
+    );
+    assert_join_column(sa, sb);
+    assert_pairs(&out);
+    assert_eq!(out.flips.len(), 2);
+    assert!(out.flips.iter().all(|f| f.pinned && f.chart == chart));
+}
+
+/// S14 with step 1's C10, the crease inside a kite: the bottom side along the box's top edge from
+/// vertex `k + 1` (the run's start) to vertex `k`, then down the box's left edge, half as long, so
+/// the chain's vertex falls inside kite `k − 1`'s part, at two thirds of the run (`s = 2/3`): one
+/// strip in kite `k` and two in kite `k − 1`, the two kites' strips sharing their column at the join
+/// bit for bit.
+///
+/// Why G1 fades at the vertex (as step 1's `targets` crease case does where the planes share no
+/// leaving direction): across kite `k − 1`'s side the free row leaves along `−∂/∂v = −(u (V_k −
+/// M_{k−1}) + (1 − u) M_k)` (the kite map above, `u = s/2 = 1/3`), which turns from `+y` at the
+/// join towards the pentagon's next side. With the circle's radius 10, `V_k − M_{k−1} ≈ (1.82,
+/// −5.59)` and `M_k ≈ (0, −8.09)`, so it is `≈ (−0.61, 7.26, 0)`, 4.8° off `+y`: it lies in the top
+/// (`z = 0`) but not in the wall (`x = const`), whose projection drops its `x`. The two sides' cross
+/// vectors at the vertex differ, no surface holds G1 there, and the order fades to G0 over the
+/// element on each side (step 1 design §3.5): G0 everywhere, the vertex included, and the seam not
+/// exact.
+#[test]
+fn a_chain_vertex_inside_a_kite_fades_to_g0_there() {
+    let (ts, chart, a, b) = bottom_side(5, 2);
+    let depth = (b[0] - a[0]) / 2.0;
+    let (rec, _, _) = box_under(a, b, depth);
+    let far = a[0] + (b[0] - a[0]);
+    let tie = crease_tie(&rec, [far, a[1], 0.0], [a[0], a[1], 0.0], depth);
+    let out = attached_sheet_on(&ts, &[(chart, tie)]).unwrap();
+    let seam = &out.seams[0];
+    assert!(!seam.exact, "G1 fades at the vertex");
+    assert!(
+        seam.gap < 1e-9,
+        "G0 everywhere, the vertex included: gap {}",
+        seam.gap
+    );
+    let (sa, sb) = run_strips(&out, chart, 1);
+    assert_eq!(
+        sb.rect[0][0], 0.0,
+        "kite k - 1's first strip starts at the join"
+    );
+    assert!(sb.rect[0][1] < 2.0, "and ends at the chain's vertex");
+    assert_join_column(sa, sb);
+    assert_pairs(&out);
+    assert_eq!(out.flips.len(), 2);
+    assert!(out.flips.iter().all(|f| f.pinned && f.chart == chart));
+    // T-spline Surface step 3, a stop (design §5.4): the chain's vertex 1 pinned to the join, kite
+    // k − 1's corner (s₀, t₁). The top edge then takes the run's first half and the left edge its
+    // second, each edge's map affine; the vertex is the join, one strip per kite, and G1 holds
+    // there on each side with no fade, as on the join above (the free row leaves along +y, in both
+    // planes). A stop off the run is the cage's refusal.
+    let tie = crease_tie(&rec, [far, a[1], 0.0], [a[0], a[1], 0.0], depth);
+    let at_join = Stop {
+        chart,
+        pin: StopPin::Corner(3),
+    };
+    let layout = TieLayout {
+        stops: vec![(1, at_join)],
+        bisect: Vec::new(),
+    };
+    let out = attached_sheet_with(&ts, &[(chart, tie.clone())], &[layout]).unwrap();
+    let seam = &out.seams[0];
+    assert!(seam.exact, "pinned to the join, G1 holds: {seam:?}");
+    assert!(seam.gap < 1e-9, "gap {}", seam.gap);
+    assert!(seam.angle < 1e-7, "angle {}", seam.angle);
+    let (sa, sb) = run_strips(&out, chart, 1);
+    assert_eq!(sa.rect, [[1.0, 2.0], [0.0, 2.0]], "kite k's strip, whole");
+    assert_eq!(
+        sb.rect,
+        [[0.0, 2.0], [1.0, 2.0]],
+        "kite k - 1's strip, whole"
+    );
+    assert_join_column(sa, sb);
+    assert_pairs(&out);
+    let off = TieLayout {
+        stops: vec![(
+            1,
+            Stop {
+                chart,
+                pin: StopPin::Line(Side::S0, 1),
+            },
+        )],
+        bisect: Vec::new(),
+    };
+    assert!(matches!(
+        attached_sheet_with(&ts, &[(chart, tie)], &[off]),
+        Err(Error::Declined { .. })
+    ));
+}
+
+/// The tube of radius 10 about z, from z = 0 to 40, uncapped: its top circle as a closed chain
+/// from its vertex at (10, 0, 40) round to it (its edges in order, each with whether the chain
+/// runs along it), and an edge from the bottom up to the top (the seam).
+fn tube() -> (Brep, Vec<(usize, bool)>, usize) {
+    let circle = Profile::Arc {
+        center: [0.0; 3],
+        axis: [0.0, 0.0, 1.0],
+        reference: [1.0, 0.0, 0.0],
+        radius: 10.0,
+        start: 0.0,
+        end: 2.0 * PI,
+    };
+    let rec = extrude(
+        &[circle],
+        [0.0, 0.0, 1.0],
+        40.0,
+        0.0,
+        DraftCorner::Round,
+        false,
+    )
+    .unwrap()
+    .to_record()
+    .unwrap()
+    .0;
+    let z = |v: u32| rec.vertices[v as usize].point[2];
+    let on_top: Vec<usize> = (0..rec.edges.len())
+        .filter(|&e| {
+            rec.edges[e]
+                .vertices
+                .iter()
+                .all(|&v| (z(v) - 40.0).abs() < 1e-9)
+        })
+        .collect();
+    let start = rec
+        .vertices
+        .iter()
+        .position(|v| {
+            let [x, y, z] = v.point;
+            (x - 10.0).abs() < 1e-9 && y.abs() < 1e-9 && (z - 40.0).abs() < 1e-9
+        })
+        .unwrap() as u32;
+    let mut chain = Vec::new();
+    let mut at = start;
+    while chain.len() < on_top.len() {
+        let e = *on_top
+            .iter()
+            .find(|&&e| !chain.iter().any(|&(c, _)| c == e) && rec.edges[e].vertices.contains(&at))
+            .unwrap();
+        let [a, b] = rec.edges[e].vertices;
+        let runs = a == at;
+        chain.push((e, runs));
+        at = if runs { b } else { a };
+    }
+    assert_eq!(at, start, "the top circle closes");
+    let seam = (0..rec.edges.len())
+        .find(|&e| {
+            let [a, b] = rec.edges[e].vertices;
+            (z(a) - z(b)).abs() > 1.0
+        })
+        .unwrap();
+    (rec, chain, seam)
+}
+
+/// T-spline Surface step 3, closed runs (design §5.1; Appendix C, item 1): a ring of four charts of
+/// two spans, three spans up from z = 40 over the tube's circle (each chart a quarter turn, from
+/// angle 0 at chart 0's start), its inner side, a closed run, attached at G0, G1 and G2 to the
+/// tube's top edge, a closed chain of one edge from the anchor's vertex. The way round is read from
+/// the chain (the side runs anticlockwise, whichever way the edge does): at the run's quarter,
+/// chart 1's start, the side is the circle's point at 90°. The order holds exactly; every join's
+/// columns agree to rounding before they are made one, the wrap pair's at the anchor included;
+/// chart 0's strip and chart 3's are one curve along the anchor's column; every edge has its two
+/// faces. An open chain on the closed run is refused, naming the side.
+#[test]
+fn a_ring_s_closed_side_attaches_round_a_circle() {
+    let (rec, top, seam_edge) = tube();
+    let defs: Vec<ChartDef> = (0..4)
+        .map(|_| grid_def(&[0.0, 1.0, 2.0], &[-1.0, 0.0, 1.0, 2.0, 3.0, 4.0]))
+        .collect();
+    let joins: Vec<Join> = (0..4)
+        .map(|k| Join {
+            a: (k, Side::S1),
+            b: ((k + 1) % 4, Side::S0),
+        })
+        .collect();
+    let points: Vec<Vec<HPoint>> = defs
+        .iter()
+        .enumerate()
+        .map(|(k, d)| {
+            let mut out = Vec::new();
+            for t in d.t.iter().flatten() {
+                for s in d.s.iter().flatten() {
+                    // the step round the circle, the last chart's end the first's start (a
+                    // point a join shares must be one point, bit for bit)
+                    let step = (2 * k + *s as usize) % 8;
+                    let (sn, cs) = det::sin_cos(2.0 * PI * step as f64 / 8.0);
+                    out.push(HPoint {
+                        x: 10.0 * cs,
+                        y: 10.0 * sn,
+                        z: 40.0 + 2.0 * t,
+                        w: 1.0,
+                    });
+                }
+            }
+            out
+        })
+        .collect();
+    let ts = TSpline::from_chart_points([3, 3], &defs, &joins, &points).unwrap();
+    for order in [0, 1, 2] {
+        let tie = Tie {
+            side: Side::T0,
+            order,
+            target: &rec,
+            chain: top.clone(),
+            pins: Vec::new(),
+        };
+        let out = attached_sheet_on(&ts, &[(2, tie)]).unwrap();
+        let seam = &out.seams[0];
+        assert_eq!((seam.chart, seam.side), (0, Side::T0), "named by chart 0");
+        assert!(seam.exact, "G{order}: {seam:?}");
+        assert!(seam.gap < 1e-9, "G{order}: gap {}", seam.gap);
+        if order >= 1 {
+            assert!(seam.angle < 1e-7, "G{order}: angle {}", seam.angle);
+        }
+        if order == 2 {
+            assert!(seam.curvature < 1e-7, "G2: curvature {}", seam.curvature);
+        }
+        assert!(
+            seam.join_mismatch < 1e-9,
+            "G{order}: the joins' columns differed by {}",
+            seam.join_mismatch
+        );
+        let cores: usize = out
+            .cage
+            .attached_pieces_on(&[(0, Side::T0, order)], &[])
+            .unwrap()
+            .iter()
+            .map(|p| p.core.len())
+            .sum();
+        let strips = &out.faces[cores..cores + 4];
+        let at = |f: &SheetFace, s: f64, t: f64| Vec3::from(f.surface.eval(s, t).unwrap());
+        let quarter = at(&strips[1], 0.0, 0.0);
+        assert!(
+            (quarter - Vec3::new(0.0, 10.0, 40.0)).length() < 0.5,
+            "G{order}: the run's quarter is at {quarter:?}"
+        );
+        let depth = strips[0].rect[1][1];
+        assert_eq!(strips[3].rect[1][1], depth);
+        for j in 0..=8 {
+            let t = depth * f64::from(j) / 8.0;
+            let off = (at(&strips[0], 0.0, t) - at(&strips[3], 2.0, t)).length();
+            assert!(
+                off < 1e-9,
+                "G{order}: the wrap pair parts by {off} at t = {t}"
+            );
+        }
+        assert_pairs(&out);
+    }
+    // the closed run on an open chain (the seam, up the tube): refused, naming the side
+    let open = Tie {
+        side: Side::T0,
+        order: 1,
+        target: &rec,
+        chain: vec![(seam_edge, true)],
+        pins: Vec::new(),
+    };
+    let refused = attached_sheet_on(&ts, &[(0, open)]).unwrap_err();
+    assert!(
+        matches!(&refused, Error::Declined { words, .. } if words.contains("side T0") && words.contains("closed loop")),
+        "{refused:?}"
+    );
+}
+
+/// A pentagon's vertex 2 is kite 1's corner of its sides `S1` (the polygon's side from vertex 1)
+/// and `T1` (to vertex 3). On a block outside the pentagon round that vertex, its top at z = 0, the
+/// two sides attach to the block's two edges there at G1 and at G2: step 1's C11 on a corner of an
+/// atlas. The corner is compatible (one plane on both sides), so both seams are exact and hold
+/// their corner fully, every face (the star faces too) stays in the plane, and the faces pair.
+#[test]
+fn two_polygon_sides_hold_a_compatible_corner_at_their_vertex() {
+    let ts = TSpline::polygon_cage(5, [20.0, 20.0], 2, 3).unwrap();
+    let vertex = |k: usize| {
+        let p = ts.eval_in((k + 4) % 5, 2.0, 2.0).unwrap();
+        [p.x, p.y]
+    };
+    let (v1, v2, v3) = (vertex(1), vertex(2), vertex(3));
+    let at = |p: [f64; 2], by: f64| [by * p[0], by * p[1], -10.0];
+    let corners = [
+        at(v1, 1.0),
+        at(v1, 3.0),
+        at(v2, 3.0),
+        at(v3, 3.0),
+        at(v3, 1.0),
+        at(v2, 1.0),
+    ];
+    let profile: Vec<Profile> = corners
+        .iter()
+        .zip(corners.iter().cycle().skip(1))
+        .map(|(&start, &end)| Profile::Line { start, end })
+        .collect();
+    let rec = extrude(
+        &profile,
+        [0.0, 0.0, 1.0],
+        10.0,
+        0.0,
+        DraftCorner::Round,
+        true,
+    )
+    .unwrap()
+    .to_record()
+    .unwrap()
+    .0;
+    let top = |p: [f64; 2]| [p[0], p[1], 0.0];
+    let (e1, r1) = edge_between(&rec, top(v1), top(v2));
+    let (e2, r2) = edge_between(&rec, top(v2), top(v3));
+    for order in [1, 2] {
+        let tie = |side: Side, chain: Vec<(usize, bool)>| Tie {
+            side,
+            order,
+            target: &rec,
+            chain,
+            pins: Vec::new(),
+        };
+        let ties = [
+            (1, tie(Side::S1, vec![(e1, r1)])),
+            (1, tie(Side::T1, vec![(e2, r2)])),
+        ];
+        let out = attached_sheet_on(&ts, &ties).unwrap();
+        for seam in &out.seams {
+            assert!(seam.exact, "G{order} {:?}: {seam:?}", seam.side);
+            assert!(seam.gap < 1e-9, "G{order}: gap {}", seam.gap);
+            assert!(seam.angle < 1e-9, "G{order}: angle {}", seam.angle);
+            if order == 2 {
+                assert!(seam.curvature < 1e-9, "G2: curvature {}", seam.curvature);
+            }
+            let held: Vec<_> = seam.corners.iter().flatten().collect();
+            assert_eq!(held.len(), 1, "G{order}: one corner");
+            assert!(held[0].full(), "G{order}: {:?}", held[0]);
+        }
+        for f in &out.faces {
+            let [[s0, s1], [t0, t1]] = f.rect;
+            for i in 0..=4 {
+                for j in 0..=4 {
+                    let s = s0 + (s1 - s0) * f64::from(i) / 4.0;
+                    let t = t0 + (t1 - t0) * f64::from(j) / 4.0;
+                    let p = f.surface.eval(s, t).unwrap();
+                    assert!(p.z.abs() < 1e-9, "G{order} at ({s}, {t}): {p:?}");
+                }
+            }
+        }
+        assert_pairs(&out);
+    }
+}
+
+/// S13: G2 to the box's top edge on triangles and pentagons with the star point 2 and 3 squares
+/// from the side: the attach is exact (the enclosed residual of step 1: exact field, no fade, the
+/// seam at rounding). At 2 squares kite `k − 1`'s strip and its star square share the edge
+/// `t = 1`, `s ∈ [0, 1]`, a 3a edge (both its ends of valence 4): the strip keeps its inner rows,
+/// so across it the strip and Fan and Peters' face agree in value and in their first and second
+/// derivatives, to rounding (the star face's parameters are `9 s` and `9 t`, so its derivatives
+/// across scale by 9 and 81).
+#[test]
+fn g2_next_to_a_star_point_is_exact_and_c2_onto_the_star_faces() {
+    for n in [3, 5] {
+        for spans in [2, 3] {
+            let (ts, chart, a, b) = bottom_side(n, spans);
+            let (rec, e, runs) = box_under(a, b, 10.0);
+            let tie = Tie {
+                side: Side::T1,
+                order: 2,
+                target: &rec,
+                chain: vec![(e, runs)],
+                pins: Vec::new(),
+            };
+            let out = attached_sheet_on(&ts, &[(chart, tie)]).unwrap();
+            let seam = &out.seams[0];
+            assert!(seam.exact, "n {n}, {spans} spans: {seam:?}");
+            assert!(seam.gap < 1e-9, "n {n}, {spans} spans: gap {}", seam.gap);
+            assert!(
+                seam.angle < 1e-9,
+                "n {n}, {spans} spans: angle {}",
+                seam.angle
+            );
+            assert!(
+                seam.curvature < 1e-7,
+                "n {n}, {spans} spans: curvature {}",
+                seam.curvature
+            );
+            assert_pairs(&out);
+            if spans != 2 {
+                continue;
+            }
+            let (_, strip) = run_strips(&out, chart, 2);
+            assert_eq!(strip.rect, [[0.0, 2.0], [1.0, 2.0]]);
+            let strip_net = surface_from_nurbs(&strip.surface).unwrap();
+            let on_strip = |s: f64| strip.surface.eval(s, 1.0).unwrap();
+            let star = out.faces[out.faces.len() - n..]
+                .iter()
+                .find(|f| {
+                    let p = f.surface.eval(4.5, 9.0).unwrap();
+                    Vec3::from(p - on_strip(0.5)).length() < 1e-6
+                })
+                .expect("the star face under the strip");
+            let star_net = surface_from_nurbs(&star.surface).unwrap();
+            for j in 0..8 {
+                let s = (f64::from(j) + 0.5) / 8.0;
+                // the strip from above its bottom side, the star face from below its top side
+                // (`Span::Left` reads the span a parameter starts, `Span::Right` the one it ends)
+                let up = strip_net
+                    .derivs(s, 1.0, Span::Left, Span::Left, false, 0, 2)
+                    .unwrap();
+                let down = star_net
+                    .derivs(9.0 * s, 9.0, Span::Left, Span::Right, false, 0, 2)
+                    .unwrap();
+                let jumps = [
+                    (up[0][0] - down[0][0]).length(),
+                    (up[0][1] - down[0][1] * 9.0).length(),
+                    (up[0][2] - down[0][2] * 81.0).length(),
+                ];
+                for (k, jump) in jumps.iter().enumerate() {
+                    assert!(
+                        *jump < 1e-7,
+                        "n {n}: derivative {k} across the 3a edge jumps by {jump} at s = {s}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// A chart on lines `s`, `t` with every line complete, every value saved.
+fn grid_def(s: &[f64], t: &[f64]) -> ChartDef {
+    let (ns, nt) = (s.len(), t.len());
+    let mut segments: Vec<Segment> = (0..ns)
+        .map(|i| Segment::Column {
+            i,
+            j0: 0,
+            j1: nt - 1,
+        })
+        .collect();
+    segments.extend((0..nt).map(|j| Segment::Row {
+        j,
+        i0: 0,
+        i1: ns - 1,
+    }));
+    ChartDef {
+        s: s.iter().map(|&v| Some(v)).collect(),
+        t: t.iter().map(|&v| Some(v)).collect(),
+        segments,
+    }
+}
+
+/// A flat chart's points in its vertex order (row by row), at `at(s, t)` in the plane z = 0.
+fn flat_points(def: &ChartDef, at: impl Fn(f64, f64) -> [f64; 2]) -> Vec<HPoint> {
+    let mut out = Vec::new();
+    for t in def.t.iter().flatten() {
+        for s in def.s.iter().flatten() {
+            let [x, y] = at(*s, *t);
+            out.push(HPoint {
+                x,
+                y,
+                z: 0.0,
+                w: 1.0,
+            });
+        }
+    }
+    out
+}
+
+/// S14 on a run of a low part and a high part through a quarter-turned join: chart 0 on lines −1 …
+/// 3 each way (its point at `(s, t)` is `(s, t, 0)`), its side `S1` joined to chart 1's `T0`;
+/// chart 1 turned, its `s` on 10 … 14 (`y = 13 − s`) and its `t` on 50 … 53 (`x = 3 + (t − 50)`).
+/// Chart 0's `T0` and chart 1's `S1` are one side of the sheet along `y = 0`, `x ∈ [0, 5]`, the
+/// join at `x = 3`. Attached at G0, G1 and G2 to a box's top edge there: the fit reads chart 1's
+/// cross derivative the other way round, and the strips, `t ∈ [0, 1]` in chart 0 and
+/// `s ∈ [12, 13]` in chart 1, are relabelled to one span across to be made exact together; the
+/// order holds exactly, the two columns at the join agree to rounding before they are made one,
+/// and are one after, bit for bit, and every edge has its two faces.
+#[test]
+fn a_side_through_a_turned_join_attaches_exactly() {
+    let a = grid_def(&[-1.0, 0.0, 1.0, 2.0, 3.0], &[-1.0, 0.0, 1.0, 2.0, 3.0]);
+    let b = grid_def(&[10.0, 11.0, 12.0, 13.0, 14.0], &[50.0, 51.0, 52.0, 53.0]);
+    let points = [
+        flat_points(&a, |s, t| [s, t]),
+        flat_points(&b, |s, t| [3.0 + (t - 50.0), 13.0 - s]),
+    ];
+    let join = Join {
+        a: (0, Side::S1),
+        b: (1, Side::T0),
+    };
+    let ts = TSpline::from_chart_points([3, 3], &[a, b], &[join], &points).unwrap();
+    let rec = make_box([0.0, -10.0, -10.0], [5.0, 10.0, 10.0])
+        .unwrap()
+        .to_record()
+        .unwrap()
+        .0;
+    let (e, runs) = edge_between(&rec, [0.0, 0.0, 0.0], [5.0, 0.0, 0.0]);
+    for order in [0, 1, 2] {
+        let tie = Tie {
+            side: Side::S1,
+            order,
+            target: &rec,
+            chain: vec![(e, runs)],
+            pins: Vec::new(),
+        };
+        let out = attached_sheet_on(&ts, &[(1, tie)]).unwrap();
+        let seam = &out.seams[0];
+        assert_eq!((seam.chart, seam.side), (0, Side::T0), "named by chart 0");
+        assert!(seam.exact, "G{order}: {seam:?}");
+        assert!(seam.gap < 1e-9, "G{order}: gap {}", seam.gap);
+        if order >= 1 {
+            assert!(seam.angle < 1e-9, "G{order}: angle {}", seam.angle);
+        }
+        assert!(
+            seam.join_mismatch < 1e-9,
+            "G{order}: the join's columns differed by {}",
+            seam.join_mismatch
+        );
+        let (first, second) = run_strips_of(&out, 0, Side::T0, order);
+        assert_eq!(first.rect, [[0.0, 3.0], [0.0, 1.0]], "chart 0's strip");
+        assert_eq!(second.rect, [[12.0, 13.0], [50.0, 52.0]], "chart 1's strip");
+        // chart 0's column at s = 3 rises with t into the sheet; chart 1's at t = 50 with s
+        // falling from the side (s = 13) into the sheet
+        let ([na, ma], [nb, _]) = (first.surface.count(), second.surface.count());
+        assert_eq!(ma, nb);
+        for j in 0..ma {
+            assert_eq!(
+                first.surface.point(na - 1, j),
+                second.surface.point(nb - 1 - j, 0),
+                "G{order}: row {j} of the join's column"
+            );
+        }
+        assert_pairs(&out);
+    }
+}
+
+/// The two strips of a side whose run has two parts, after every chart's core faces.
+fn run_strips_of(
+    out: &AttachedSheet,
+    chart: usize,
+    side: Side,
+    order: usize,
+) -> (&SheetFace, &SheetFace) {
+    let cores: usize = out
+        .cage
+        .attached_pieces_on(&[(chart, side, order)], &[])
+        .unwrap()
+        .iter()
+        .map(|p| p.core.len())
+        .sum();
+    (&out.faces[cores], &out.faces[cores + 1])
+}
+
+/// A chain vertex within the run map's rounding of a join (the review's case): two charts side by
+/// side along s, chart 1's values from 10⁶ (so its value at the join is not 0, and the map from the
+/// run's parameter rounds there: its ulp is 1.2 · 10⁻¹⁰). The side `T0`, x from 0 to 6, attaches at
+/// G0 to a box's top edge, 3 + 10⁻¹¹ long, and then down its right edge, 3 long: the vertex falls at
+/// `u = 6 · L₁/(L₁ + L₂) ≈ 3 + 5 · 10⁻¹²`, inside chart 1's part in the run's parameter but on its
+/// end in chart 1's values. The vertex is taken as the join, so every target piece is one face (no
+/// `Internal` count mismatch), the strips are one per chart, and G0 holds.
+#[test]
+fn a_chain_vertex_within_rounding_of_a_join_is_the_join() {
+    let lines = [-1.0, 0.0, 1.0, 2.0, 3.0];
+    let far: Vec<f64> = (0..5).map(|k| 1e6 + f64::from(k)).collect();
+    let a = grid_def(&lines, &lines);
+    let b = grid_def(&far, &lines);
+    let points = [
+        flat_points(&a, |s, t| [s, t]),
+        flat_points(&b, |s, t| [3.0 + (s - 1e6), t]),
+    ];
+    let join = Join {
+        a: (0, Side::S1),
+        b: (1, Side::S0),
+    };
+    let ts = TSpline::from_chart_points([3, 3], &[a, b], &[join], &points).unwrap();
+    let long = 3.0 + 1e-11;
+    let rec = make_box([0.0, -10.0, -3.0], [long, 10.0, 3.0])
+        .unwrap()
+        .to_record()
+        .unwrap()
+        .0;
+    let (e1, r1) = edge_between(&rec, [0.0, 0.0, 0.0], [long, 0.0, 0.0]);
+    let (e2, r2) = edge_between(&rec, [long, 0.0, 0.0], [long, 0.0, -3.0]);
+    let tie = Tie {
+        side: Side::T0,
+        order: 0,
+        target: &rec,
+        chain: vec![(e1, r1), (e2, r2)],
+        pins: Vec::new(),
+    };
+    let out = attached_sheet_on(&ts, &[(0, tie)]).unwrap();
+    let seam = &out.seams[0];
+    assert!(seam.gap < 1e-9, "gap {}", seam.gap);
+    let (first, second) = run_strips_of(&out, 0, Side::T0, 0);
+    assert_eq!(
+        first.rect,
+        [[0.0, 3.0], [0.0, 1.0]],
+        "chart 0's strip, whole"
+    );
+    assert_eq!(second.rect[0][0], 1e6, "chart 1's strip from the join");
+    assert_pairs(&out);
+}
+
+/// M3c end to end: a pentagon of 4 spans with the square at vertex `k` split (kite `k − 1`'s corner
+/// of its sides `S1` and `T1`), its bottom side attached at G0, G1 and G2 to a box's top edge. The
+/// split leaves short lines next to the side, which the attach rule now cuts across the whole run by
+/// knot insertion, carried through the join into kite `k`, instead of refusing: the order holds
+/// exactly, the join's columns agree to rounding before they are made one, and every edge has its
+/// two faces.
+#[test]
+fn a_split_polygon_side_is_refined_across_its_join_and_attaches_exactly() {
+    let (ts, chart, a, b) = bottom_side(5, 4);
+    let ts = ts.split_squares_in(&[(chart, [3.5, 3.5])]).unwrap();
+    let (rec, e, runs) = box_under(a, b, 10.0);
+    for order in [0, 1, 2] {
+        let tie = Tie {
+            side: Side::T1,
+            order,
+            target: &rec,
+            chain: vec![(e, runs)],
+            pins: Vec::new(),
+        };
+        let out = attached_sheet_on(&ts, &[(chart, tie)]).unwrap();
+        let seam = &out.seams[0];
+        assert!(seam.exact, "G{order}: {seam:?}");
+        assert!(seam.gap < 1e-9, "G{order}: gap {}", seam.gap);
+        if order >= 1 {
+            assert!(seam.angle < 1e-9, "G{order}: angle {}", seam.angle);
+        }
+        if order == 2 {
+            assert!(seam.curvature < 1e-9, "G2: curvature {}", seam.curvature);
+        }
+        assert!(
+            seam.join_mismatch < 1e-9,
+            "G{order}: the join's columns differed by {}",
+            seam.join_mismatch
+        );
+        assert!(out.cage.homogeneous().len() > ts.homogeneous().len());
+        assert_pairs(&out);
+    }
+}
+
+/// T-spline Surface step 3, F30 at kernel level (design §3.1, D17): the open box's top rim, the
+/// four sides of a flat cage over it attached to the rim's edges, each pinned to its wall. At each
+/// corner side `b`'s edge runs along side `a`'s wall's normal, so D3's `s` is 0 exactly, in the
+/// degenerate band, which builds (the owner kept step 1's refusals, `s` beyond its bound, and
+/// this band): at G0 the rim is planar and so is every face; at G1 every corner holds G0 at its
+/// point and reports the degenerate band, and the sheet meets the rim. The nine faces (four corner
+/// faces, four strips, the core) meet along their twelve common sides.
+#[test]
+fn an_open_box_rim_takes_four_corners_in_the_degenerate_band() {
+    let rec = make_box([0.0, 0.0, -10.0], [10.0, 10.0, 10.0])
+        .unwrap()
+        .to_record()
+        .unwrap()
+        .0;
+    let top = face_where(&rec, |p| p[2].abs() < 1e-9);
+    let cage = TSpline::flat_cage([10.0, 10.0], [4, 4], 3).unwrap();
+    let edges = [
+        (Side::T0, [0.0, 0.0, 0.0], [10.0, 0.0, 0.0]),
+        (Side::S1, [10.0, 0.0, 0.0], [10.0, 10.0, 0.0]),
+        (Side::T1, [0.0, 10.0, 0.0], [10.0, 10.0, 0.0]),
+        (Side::S0, [0.0, 0.0, 0.0], [0.0, 10.0, 0.0]),
+    ];
+    for order in [0, 1] {
+        let ties: Vec<Tie<'_>> = edges
+            .iter()
+            .map(|&(side, a, b)| {
+                let (e, runs) = edge_between(&rec, a, b);
+                let wall = faces_of(&rec, e).into_iter().find(|&f| f != top).unwrap();
+                Tie {
+                    side,
+                    order,
+                    target: &rec,
+                    chain: vec![(e, runs)],
+                    pins: vec![(e, wall)],
+                }
+            })
+            .collect();
+        let out = attached_sheet(&cage, &ties).unwrap();
+        for seam in &out.seams {
+            assert!(
+                seam.gap < 1e-9,
+                "G{order} {:?}: gap {}",
+                seam.side,
+                seam.gap
+            );
+            if order == 1 {
+                for hold in &seam.corners {
+                    let hold = hold.expect("every side's two ends are corners");
+                    assert!(
+                        hold.degenerate && hold.at_point == 0,
+                        "{:?}: {hold:?}",
+                        seam.side
+                    );
+                }
+            }
+        }
+        if order == 0 {
+            assert!(
+                out.cage.points().iter().all(|p| p.z == 0.0),
+                "a planar rim's cage is planar"
+            );
+            for f in &out.faces {
+                assert!(
+                    f.surface
+                        .homogeneous()
+                        .iter()
+                        .all(|h| h.z.abs() <= 1e-12 * h.w.abs()),
+                    "the face over {:?} leaves the plane",
+                    f.rect
+                );
+            }
+        }
+        let (gap, sides) = shared_sides(&out);
+        assert_eq!(sides, 12, "G{order}");
+        assert!(gap < 1e-9, "G{order}: faces part by {gap}");
+    }
+}

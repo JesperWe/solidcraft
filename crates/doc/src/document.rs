@@ -4211,6 +4211,11 @@ pub enum FeatureKind {
     /// (`surface.tspline`, #446): a T-spline, saved whole ([`crate::tspline_surface`]).
     SurfaceTspline {
         definition: Box<crate::tspline_surface::Definition>,
+        /// Sides of the cage tied to edge chains of other bodies, at most one per side
+        /// ([`crate::tspline_surface::Attachment`]). Saved only when there is one; a sheet without
+        /// one is built as it always was.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        attached: Vec<crate::tspline_surface::Attachment>,
     },
     /// One surface patch through a network of two to four boundary curves of a sketch
     /// (`surface.boundary`, issue #763): the patch runs through the curves in loop order and leaves

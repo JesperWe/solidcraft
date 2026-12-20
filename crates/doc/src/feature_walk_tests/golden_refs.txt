@@ -10,6 +10,7 @@ frame_member_turn
 form
   remap_bodies: targets[0]
 surface_tspline
+  remap_bodies: attached[0].body
 dogbone
   remap_bodies: body
 frame_gusset

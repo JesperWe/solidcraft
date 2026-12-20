@@ -467,7 +467,7 @@ pub mod state;
 mod surface;
 mod surface_analysis;
 pub use surface_analysis::ThicknessJob;
-pub use surface_tspline::net as tspline_net;
+pub use surface_tspline::{made_after as tspline_made_after, net as tspline_net};
 mod surface_boundary;
 mod surface_match;
 mod surface_morph;

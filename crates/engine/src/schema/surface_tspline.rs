@@ -2,11 +2,22 @@
 //! `surface.tspline` makes one and returns `add_feature`'s reply, a
 //! [`super::features::FeatureResult`]; `surface.tspline.move_points`, `surface.tspline.split` and
 //! `surface.tspline.merge`
-//! change one in place and return a [`TsplineEdited`].
+//! change one in place and return a [`TsplineEdited`], as do `surface.tspline.attach`,
+//! `surface.tspline.detach` and `surface.tspline.continue`, which tie a side of the cage to a chain
+//! of another body's edges, untie it, and choose the face an attached edge continues.
+//!
+//! A cage may have several charts (T-spline Surface step 2): a square is then named in its chart,
+//! `{chart, at}`, as `surface.tspline.net` lists it, and a plain `[s, t]` is chart 0's. Where 3, or
+//! 5 and more, charts meet the cage has a star point: `surface.tspline` makes one with `sides`, the
+//! net lists them (`stars`) and the sheet's sides (`sides`), and a split reply names the star
+//! points whose rings it split (`round_star`). A side of such a sheet is a run of chart sides
+//! between two corners of the sheet: attach, detach and continue take any of them by `chart` and
+//! `side`, and name it as it is saved, by the run's lowest chart (the reply's `side`, a net side's
+//! `run`).
 
-use schemars::JsonSchema;
+use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::{Deserialize, Serialize};
-use solidcraft_doc::tspline_surface::{MAX_PICKS, MAX_POINTS};
+use solidcraft_doc::tspline_surface::{MAX_CHAIN_PICKS, MAX_PICKS, MAX_POINTS};
 
 use super::types::{FeatureCommon, IdOrName, Move3, PlaneParam, Point3, feature_common};
 
@@ -30,6 +41,13 @@ pub struct TsplineParams {
     /// Centre the grid on the plane's origin (default true); false puts its corner there.
     #[serde(default)]
     pub centred: Option<bool>,
+    /// The number of sides, 3 to 8 (default 4, the rectangle): another number makes a regular
+    /// polygon inscribed in the `size` ellipse, a corner along +y, of one chart per side round a
+    /// star point at its middle, each a kite of `spans[0]` × `spans[0]` squares (`spans[1]` is not
+    /// read; a cubic polygon needs 2 or more).
+    #[serde(default)]
+    #[schemars(range(min = 3, max = 8))]
+    pub sides: Option<usize>,
     #[serde(flatten, deserialize_with = "feature_common")]
     pub common: FeatureCommon,
 }
@@ -52,16 +70,48 @@ pub struct MovePointsParams {
     pub to: Option<Vec<Point3>>,
 }
 
+/// A grid square in a chart of the cage, named by a parameter point inside it.
+#[derive(Clone, Copy, Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ChartSquare {
+    /// The chart, from 0: a square's `chart` in `surface.tspline.net`.
+    pub chart: usize,
+    /// The parameter point `[s, t]` inside the square, in the chart's own parameters.
+    pub at: [f64; 2],
+}
+
+/// A grid square, named by a parameter point inside it: `[s, t]` in chart 0 (a cage's only chart
+/// unless it has several), or `{chart, at: [s, t]}` in any chart.
+#[derive(Clone, Copy, Debug, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum SquarePick {
+    /// `[s, t]`, in chart 0.
+    At([f64; 2]),
+    /// `{chart, at: [s, t]}`.
+    InChart(ChartSquare),
+}
+
+impl SquarePick {
+    /// The chart and the parameter point.
+    pub fn chart_and_at(self) -> (usize, [f64; 2]) {
+        match self {
+            SquarePick::At(at) => (0, at),
+            SquarePick::InChart(ChartSquare { chart, at }) => (chart, at),
+        }
+    }
+}
+
 /// Grid squares of a T-spline Surface to split, or to merge.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(deny_unknown_fields)]
 pub struct SquaresParams {
     /// The T-spline Surface feature, by id or name.
     pub feature: IdOrName,
-    /// The grid squares, each named by a parameter point `[s, t]` inside it. Grid line `k` of a new
-    /// grid has knot value `k`, so square `(i, j)` holds `[i + 0.5, j + 0.5]`.
+    /// The grid squares, each named by a parameter point inside it: `[s, t]` in chart 0, or
+    /// `{chart, at: [s, t]}`. Grid line `k` of a new grid has knot value `k`, so square `(i, j)`
+    /// holds `[i + 0.5, j + 0.5]`.
     #[schemars(length(min = 1, max = MAX_PICKS))]
-    pub squares: Vec<[f64; 2]>,
+    pub squares: Vec<SquarePick>,
 }
 
 /// Read the control net of a T-spline Surface.
@@ -72,15 +122,134 @@ pub struct NetParams {
     pub feature: IdOrName,
 }
 
+/// The words a side of the cage is named by.
+fn side_schema(_: &mut SchemaGenerator) -> Schema {
+    json_schema!({"type": "string", "enum": ["s0", "s1", "t0", "t1"],
+        "description": "A side of the cage: s0 the first grid line along s, s1 the last; t0 and t1 the same along t."})
+}
+
+/// The orders an attached side may meet its chain at. The schema is fixed, so it lists every
+/// order the attachment means; the command takes those the active kernel builds
+/// (`Construction::TsplineAttach`, through `built_by`), and G0 only across a linear side.
+fn order_schema(_: &mut SchemaGenerator) -> Schema {
+    json_schema!({"type": "string", "enum": ["g0", "g1", "g2"],
+        "description": "g0: the side runs along the chain; g1: also tangent to the faces beside it; g2: also matching their curvature. The orders the kernel builds, and g0 only where the cage is linear across the side (s0 and s1 by its degree along s, t0 and t1 along t)."})
+}
+
+/// Attach a side of a T-spline Surface to a chain of another body's edges.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct AttachParams {
+    /// The T-spline Surface feature, by id or name.
+    pub feature: IdOrName,
+    /// The side of the cage to attach.
+    #[schemars(schema_with = "side_schema")]
+    pub side: String,
+    /// The chart whose side it is (default 0). On a cage of several charts, any chart side of a
+    /// side of the sheet names the whole side (a run of chart sides between two corners of the
+    /// sheet), saved by the run's lowest chart, as the net's `sides[].run` names it.
+    #[serde(default)]
+    pub chart: Option<usize>,
+    /// The body whose edges the side meets (default: the body with an edge at the first point).
+    #[serde(default)]
+    pub body: Option<String>,
+    /// World points on the chain's edges, one or more per edge, in mm. Each picks the edge it lies
+    /// on, kept by its persistent name, so the side follows any change that keeps the edge. Left
+    /// out, an attached side keeps its body, edges and pinned faces, and only `order` changes.
+    #[serde(default)]
+    #[schemars(length(min = 1, max = MAX_CHAIN_PICKS))]
+    pub edges: Option<Vec<Point3>>,
+    /// How the side meets the chain.
+    #[schemars(schema_with = "order_schema")]
+    pub order: String,
+}
+
+/// Detach a side of a T-spline Surface.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct DetachParams {
+    /// The T-spline Surface feature, by id or name.
+    pub feature: IdOrName,
+    /// The attached side to detach.
+    #[schemars(schema_with = "side_schema")]
+    pub side: String,
+    /// The chart whose side it is (default 0; any chart side of the side of the sheet, as for
+    /// attach).
+    #[serde(default)]
+    pub chart: Option<usize>,
+}
+
+/// Choose which face an attached edge with two faces beside it continues.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct ContinueParams {
+    /// The T-spline Surface feature, by id or name.
+    pub feature: IdOrName,
+    /// The attached side whose chain holds the edge.
+    #[schemars(schema_with = "side_schema")]
+    pub side: String,
+    /// The chart whose side it is (default 0; any chart side of the side of the sheet, as for
+    /// attach).
+    #[serde(default)]
+    pub chart: Option<usize>,
+    /// A world point near the edge: the chain edge whose widget is nearest it.
+    pub edge: Point3,
+    /// A world point near the face to continue: of the edge's two faces, the nearer one. Null (or
+    /// left out) clears the pin, and the edge continues the face chosen for it automatically.
+    #[serde(default)]
+    pub face: Option<Point3>,
+}
+
 /// A grid square of the cage.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct TsplineSquare {
-    /// The parameter point at its middle, `[s, t]`: what `surface.tspline.split` and `merge` take.
+    /// The parameter point at its middle, `[s, t]` in its chart's parameters: what
+    /// `surface.tspline.split` and `merge` take, as `{chart, at}`.
     pub at: [f64; 2],
     /// The surface's point there, in world coordinates (mm).
     pub point: [f64; 3],
     /// Its outline, as indices into the net's `points` in order round it.
     pub outline: Vec<usize>,
+    /// The chart it is in: 0 unless the cage has several.
+    pub chart: usize,
+    /// The star point in whose rings it lies (the lowest, when several), as an index into the
+    /// net's `points`: a square of a cluster, which `surface.tspline.split` and `merge` split and
+    /// merge as the cluster's rings. Null elsewhere.
+    pub star: Option<usize>,
+}
+
+/// A star point of the cage: an inner corner where 3, or 5 and more, charts meet.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct TsplineStar {
+    /// Its index into the net's `points`.
+    pub point: usize,
+    /// The number of charts round it: the cage lines that leave it.
+    pub valence: usize,
+}
+
+/// A side of the sheet as attach names it and saves it: a run of chart sides between two corners
+/// of the sheet, by its lowest chart and that chart's side.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct TsplineSheetSide {
+    /// The run's lowest chart: 0 on a cage of one chart.
+    pub chart: usize,
+    /// Its side there: s0, s1, t0 or t1.
+    pub side: String,
+}
+
+/// A side of the sheet: a chart side not joined to another.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct TsplineSide {
+    /// The chart.
+    pub chart: usize,
+    /// Its side: s0, s1, t0 or t1.
+    pub side: String,
+    /// The side of the sheet it lies on, as attach names it: chart sides with the same `run` are
+    /// one side of the sheet, attached as one. On a cage of one chart, its own chart and side.
+    /// Null for a side that does not attach yet (a loop round a ring of charts).
+    pub run: Option<TsplineSheetSide>,
+    /// The cage points along it, its parameter rising, as indices into the net's `points`.
+    pub points: Vec<usize>,
 }
 
 /// A T-spline Surface's control net, in world coordinates.
@@ -90,7 +259,8 @@ pub struct TsplineNet {
     pub feature: u64,
     /// The degrees along s and t.
     pub degree: [usize; 2],
-    /// The control points (mm), in the order the saved feature keeps them.
+    /// The control points (mm), in the order the saved feature keeps them. With a side attached,
+    /// where the sheet shown has them: fitted to the chains as they are now.
     pub points: Vec<[f64; 3]>,
     /// The indices of the frame points: hidden control points beyond the cage's edge, which
     /// follow the edge points as their mirror images. Picks never take them.
@@ -99,6 +269,51 @@ pub struct TsplineNet {
     pub lines: Vec<[usize; 2]>,
     /// The grid squares of the cage.
     pub squares: Vec<TsplineSquare>,
+    /// The star points of the cage: none unless it has several charts.
+    pub stars: Vec<TsplineStar>,
+    /// The sides of the sheet, chart by chart in the order s0, s1, t0, t1: a cage of one chart has
+    /// its four.
+    pub sides: Vec<TsplineSide>,
+    /// Whether each control point is locked: set by an attached side, so a move may not take it.
+    pub locked: Vec<bool>,
+    /// The attached sides.
+    pub attached: Vec<TsplineAttached>,
+    /// One widget per attached edge with two faces beside it, at G1 and G2: the face it continues.
+    /// Empty when the sheet does not build.
+    pub flips: Vec<TsplineFlip>,
+    /// The bodies a side may attach to: those in the model just before this feature in the
+    /// timeline, which is what the sheet is built from (a body made after it is not there yet).
+    /// Mesh bodies, which have no exact edges, are left out.
+    pub attachable: Vec<String>,
+}
+
+/// An attached side of the cage.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct TsplineAttached {
+    /// The chart of the side's name: its run's lowest chart, 0 on a cage of one chart.
+    pub chart: usize,
+    /// The side, of that chart: s0, s1, t0 or t1.
+    pub side: String,
+    /// How it meets its chain: g0, g1 or g2.
+    pub order: String,
+}
+
+/// The face an attached edge with two faces continues, for the cage editor's flip widget.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct TsplineFlip {
+    /// The chart of the name of the side whose chain holds the edge, as `attached` names it.
+    pub chart: usize,
+    /// The side whose chain holds the edge, of that chart.
+    pub side: String,
+    /// The middle of the edge, in world coordinates (mm): where the widget sits.
+    pub at: [f64; 3],
+    /// The unit direction from `at` into the face continued, in world coordinates.
+    pub into: [f64; 3],
+    /// A point on the face continued and one on the other face, in world coordinates (mm): what
+    /// `surface.tspline.continue` takes as `face` to keep or flip it.
+    pub faces: [[f64; 3]; 2],
+    /// Whether the choice is pinned rather than automatic.
+    pub pinned: bool,
 }
 
 /// What a T-spline edit did.
@@ -110,6 +325,33 @@ pub struct TsplineEdited {
     pub edited: String,
     /// The control points the surface has now.
     pub points: usize,
-    /// The grid lines it has now along s and t.
+    /// The grid lines it has now along s and t (chart 0's, when the cage has several charts).
     pub lines: [usize; 2],
+    /// The grid lines added to close the cage to analysis-suitability before an attached side's
+    /// rule refined it: their points sit by the split rule, so the sheet moved slightly there.
+    /// Left out when none was added.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub closed: Vec<TsplineClosedLine>,
+    /// The star points whose rings a split split, because a square it was asked for lay in them, or
+    /// the closure split first, because a line it carried would have crossed them: once per ring
+    /// split, as indices into the net's `points` after the edit. Left out when none was.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub round_star: Vec<usize>,
+    /// The side attach, detach or continue named, as it is saved: the side of the sheet, by its
+    /// run's lowest chart (the seam's own name). Left out for other edits.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub side: Option<TsplineSheetSide>,
+}
+
+/// A grid line added to close the cage to analysis-suitability.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct TsplineClosedLine {
+    /// The chart it is in.
+    pub chart: usize,
+    /// The parameter it runs along: `s` for a line of constant t (a row), `t` for a column.
+    pub along: String,
+    /// The value of the other parameter on it.
+    pub at: f64,
+    /// Where it runs, `[from, to]` along it.
+    pub range: [f64; 2],
 }

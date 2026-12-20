@@ -103,6 +103,188 @@ fn the_net_lists_points_lines_and_squares_in_the_world() {
     assert!((f(&sq["point"][0]) - 45.0).abs() < 1e-9 && (f(&sq["point"][1]) - 75.0).abs() < 1e-9 && f(&sq["point"][2]).abs() < 1e-9, "{sq}");
 }
 
+/// A cubic cage over grid lines −1…7 along s and −1…5 along t (unit knots), its points
+/// `(10 s, 10 t, 0)`, cut along the full column s = 3 into two charts joined there (T-spline
+/// Surface step 2, case S2): chart 1's rows are carried from chart 0 (`null` but its first), and
+/// the 7 points on the join are listed once, chart 0's first: 35 + 28 = 63 points, chart 0's
+/// domain s 0…3 and chart 1's 3…6, t 0…4 in both.
+fn two_charts() -> solidcraft_doc::tspline_surface::Definition {
+    use solidcraft_doc::tspline_surface::{Chart, Definition, Join, Run, Side};
+    let lines = |a: i32, b: i32| (a..=b).map(f64::from).collect::<Vec<_>>();
+    let tensor = |ns: usize, nt: usize| {
+        let columns = (0..ns).map(|i| Run::Column([i, 0, nt - 1]));
+        columns.chain((0..nt).map(|j| Run::Row([j, 0, ns - 1]))).collect::<Vec<_>>()
+    };
+    let (rows, left, right) = (lines(-1, 5), lines(-1, 3), lines(4, 7));
+    let at = |s: f64, t: f64| solidcraft_kernel::api::Vec3::new(10.0 * s, 10.0 * t, 0.0);
+    let points: Vec<_> = rows
+        .iter()
+        .flat_map(|&t| left.iter().map(move |&s| at(s, t)))
+        .chain(rows.iter().flat_map(|&t| right.iter().map(move |&s| at(s, t))))
+        .collect();
+    Definition {
+        placement: solidcraft_doc::forms::Placement::default(),
+        degree: [3, 3],
+        s: left,
+        t: rows,
+        runs: tensor(5, 7),
+        charts: vec![Chart {
+            s: lines(3, 7).into_iter().map(Some).collect(),
+            t: std::iter::once(Some(-1.0)).chain(std::iter::repeat_n(None, 6)).collect(),
+            runs: tensor(5, 7),
+        }],
+        joins: vec![Join { a: (0, Side::S1), b: (1, Side::S0) }],
+        weights: vec![1.0; points.len()],
+        points,
+    }
+}
+
+/// The saved definition of the T-spline Surface named `name`.
+fn saved_definition(s: &Session, name: &str) -> Option<solidcraft_doc::tspline_surface::Definition> {
+    match s.doc.features.iter().find(|f| f.name == name).map(|f| &f.kind) {
+        Some(solidcraft_doc::FeatureKind::SurfaceTspline { definition, .. }) => Some((**definition).clone()),
+        _ => None,
+    }
+}
+
+/// A cage of two charts: the net names each square's chart (and no star point), a square is split
+/// in its own chart as `{chart, at}` and in chart 0 as a plain `[s, t]`, and merging the quarters
+/// back gives the saved cage back. A chart the cage lacks, squares of two charts in one merge and
+/// sides that are not attached, or are no sides of the sheet, are refused and change nothing. A
+/// side is named by its run: chart 1's `t0` runs on from chart 0's through the join, so it is
+/// chart 0's `t0`, and chart 0's `s1` is the join itself.
+#[test]
+fn squares_are_split_and_merged_in_their_chart() {
+    let mut s = Session::default();
+    let name = grid(&mut s);
+    let set = serde_json::to_value(two_charts()).unwrap_or_default();
+    run(&mut s, "timeline.edit", json!({"feature": name, "set": {"definition": set}}));
+    let cut = saved_definition(&s, &name);
+    assert_eq!(cut, Some(two_charts()), "timeline.edit sets the charts");
+    let n = run(&mut s, "surface.tspline.net", json!({"feature": name}));
+    let squares = n["squares"].as_array().cloned().unwrap_or_default();
+    assert_eq!(squares.len(), 6 * 4, "6 × 4 squares in all: {n}");
+    assert_eq!(squares.iter().filter(|q| q["chart"] == json!(1)).count(), 3 * 4, "half in chart 1: {n}");
+    assert!(squares.iter().all(|q| q["star"].is_null()), "no star point: {n}");
+
+    let r = run(&mut s, "surface.tspline.split", json!({"feature": name, "squares": [{"chart": 1, "at": [4.5, 1.5]}, [1.5, 1.5]]}));
+    assert_eq!(r["points"], json!(63 + 5 + 5), "a cross in a square of each chart: {r}");
+    let quarters =
+        |chart: u64, s: f64| [[0.25, 0.25], [0.75, 0.25], [0.25, 0.75], [0.75, 0.75]].map(|[a, b]| json!({"chart": chart, "at": [s + a, 1.0 + b]}));
+    run(&mut s, "surface.tspline.merge", json!({"feature": name, "squares": quarters(1, 4.0)}));
+    let plain = [[1.25, 1.25], [1.75, 1.25], [1.25, 1.75], [1.75, 1.75]];
+    let r = run(&mut s, "surface.tspline.merge", json!({"feature": name, "squares": plain}));
+    assert_eq!(r["points"], json!(63), "{r}");
+    assert_eq!(saved_definition(&s, &name), cut, "the merges give the cage back");
+
+    let before = s.doc.clone();
+    for (id, p) in [
+        ("surface.tspline.split", json!({"feature": name, "squares": [{"chart": 2, "at": [4.5, 1.5]}]})),
+        ("surface.tspline.split", json!({"feature": name, "squares": [{"chart": u64::MAX, "at": [4.5, 1.5]}]})),
+        ("surface.tspline.split", json!({"feature": name, "squares": [{"chart": -1, "at": [4.5, 1.5]}]})),
+        ("surface.tspline.split", json!({"feature": name, "squares": [{"chart": 1.5, "at": [4.5, 1.5]}]})),
+        ("surface.tspline.split", json!({"feature": name, "squares": [{"chart": 1, "at": [4.5, 1.5], "side": "s0"}]})),
+        ("surface.tspline.split", json!({"feature": name, "squares": [{"chart": 1}]})),
+        ("surface.tspline.split", json!({"feature": name, "squares": [{"chart": 1, "at": [1.5, 1.5]}]})),
+        ("surface.tspline.merge", json!({"feature": name, "squares": [{"chart": 0, "at": [2.5, 1.5]}, {"chart": 1, "at": [3.5, 1.5]}]})),
+        ("surface.tspline.attach", json!({"feature": name, "side": "s1", "chart": 1, "edges": [[0, 0, 0]], "order": "g0"})),
+        ("surface.tspline.attach", json!({"feature": name, "side": "s1", "chart": usize::MAX, "edges": [[0, 0, 0]], "order": "g0"})),
+        ("surface.tspline.detach", json!({"feature": name, "side": "s1", "chart": 1})),
+        ("surface.tspline.continue", json!({"feature": name, "side": "s1", "chart": 1, "edge": [0, 0, 0], "face": null})),
+    ] {
+        assert!(s.execute(id, &p).is_err(), "{id} {p} should be refused");
+        assert_eq!(s.doc, before, "{id} {p} changed the design");
+    }
+    let refusal = |s: &mut Session, p: Value| s.execute("surface.tspline.detach", &p).map_or_else(|e| e.to_string(), |r| format!("ran: {r}"));
+    let own = refusal(&mut s, json!({"feature": name, "side": "s1", "chart": 1}));
+    assert!(own.contains("side s1 of chart 1 is not attached"), "{own}");
+    let carried = refusal(&mut s, json!({"feature": name, "side": "t0", "chart": 1}));
+    assert!(carried.contains("side t0 is not attached"), "chart 1's t0 is chart 0's: {carried}");
+    let joined = refusal(&mut s, json!({"feature": name, "side": "s1", "chart": 0}));
+    assert!(!joined.contains("ran:") && !joined.contains("not attached"), "the join is no side of the sheet: {joined}");
+    assert_eq!(s.doc, before, "the refusals changed the design");
+}
+
+/// A pentagon start (`sides: 5`, step 2 design §8.1): five kites of 3 × 3 squares round one star
+/// point of valence 5 at the plane's origin (centred by default), flat, its outline the regular
+/// pentagon inscribed in the 40 × 30 ellipse with a corner on +y. Its area is that pentagon's,
+/// the affine image of the unit circle's: 20 · 15 · (5/2) sin 72°. Its sheet is three faces per
+/// kite (two core rectangles and a star face), and the net lists the star point, the squares at
+/// it, and two sheet sides per kite of 4 cage points each.
+#[test]
+fn a_pentagon_start_has_one_star_point() {
+    let mut s = Session::default();
+    let r = run(&mut s, "surface.tspline", json!({"size": [40, 30], "spans": [3, 3], "sides": 5, "name": "Pentagon"}));
+    let body = r["created_bodies"][0].as_str().unwrap_or_default().to_string();
+    let faces = run(&mut s, "model.faces", json!({"body": body}));
+    assert_eq!(faces["faces"].as_array().map(Vec::len), Some(15), "three faces per kite: {faces}");
+    let m = run(&mut s, "inspect.measure", json!({}));
+    let area = 20.0 * 15.0 * 2.5 * 72f64.to_radians().sin();
+    assert!((f(&m["total"]["area_mm2"]) - area).abs() < 1e-4 * area, "the pentagon's area is {area}: {m}");
+    let (lo, hi) = (&m["bodies"][0]["bbox"]["min"], &m["bodies"][0]["bbox"]["max"]);
+    assert!(f(&lo[2]).abs() < 1e-9 && f(&hi[2]).abs() < 1e-9, "flat: {m}");
+
+    let n = run(&mut s, "surface.tspline.net", json!({"feature": "Pentagon"}));
+    assert_eq!(n["stars"].as_array().map(Vec::len), Some(1), "{n}");
+    assert_eq!(n["stars"][0]["valence"], json!(5), "{n}");
+    let star = n["stars"][0]["point"].clone();
+    let at = &n["points"][star.as_u64().unwrap_or(u64::MAX) as usize];
+    assert!((0..3).all(|i| f(&at[i]).abs() < 1e-9), "the star point is the plane's origin: {at}");
+    let squares = n["squares"].as_array().cloned().unwrap_or_default();
+    assert!(squares.iter().any(|q| q["star"] == star), "the squares at it name it: {n}");
+    let sides = n["sides"].as_array().cloned().unwrap_or_default();
+    assert_eq!(sides.len(), 10, "{n}");
+    assert!(sides.iter().all(|q| q["points"].as_array().map(Vec::len) == Some(4) && (q["side"] == "s1" || q["side"] == "t1")), "{n}");
+
+    // A rectangle's net lists its four sides and no star point.
+    let name = grid(&mut s);
+    let n = run(&mut s, "surface.tspline.net", json!({"feature": name}));
+    assert_eq!(n["stars"], json!([]), "{n}");
+    assert_eq!(n["sides"].as_array().map(Vec::len), Some(4), "{n}");
+}
+
+/// A split of a square at the star point of a pentagon of 4 × 4 kites splits the rings round it,
+/// and the reply names the star point, as the net numbers it after the split; one square of the
+/// rings merges the ring split back, giving the cage back as it was. A plain split outside the
+/// rings says nothing of star points.
+#[test]
+fn a_split_at_a_star_point_splits_its_rings_and_merges_back() {
+    let mut s = Session::default();
+    run(&mut s, "surface.tspline", json!({"size": [40, 30], "spans": [4, 4], "sides": 5, "name": "Pentagon"}));
+    let before = saved_definition(&s, "Pentagon");
+    let r = run(&mut s, "surface.tspline.split", json!({"feature": "Pentagon", "squares": [[0.5, 0.5]]}));
+    let n = run(&mut s, "surface.tspline.net", json!({"feature": "Pentagon"}));
+    assert_eq!(r["round_star"], Value::Array(vec![n["stars"][0]["point"].clone()]), "{r} {n}");
+    assert_eq!(n["stars"][0]["valence"], json!(5), "{n}");
+    run(&mut s, "surface.tspline.merge", json!({"feature": "Pentagon", "squares": [[0.25, 0.25]]}));
+    assert_eq!(saved_definition(&s, "Pentagon"), before, "the merge gives the cage back");
+
+    let r = run(&mut s, "surface.tspline.split", json!({"feature": "Pentagon", "squares": [[3.5, 3.5]]}));
+    assert!(r.get("round_star").is_none(), "a split outside the rings: {r}");
+}
+
+/// `sides` takes a whole number from 3 to 8: every other value is refused and changes nothing, as
+/// are a cubic polygon of one span (its star point would stand 1 square from the side) and an
+/// octagon of more points than a cage may have. Four sides is the rectangle, as without `sides`.
+#[test]
+fn the_sides_of_a_start_are_checked() {
+    let mut s = Session::default();
+    let before = s.doc.clone();
+    for sides in [json!(0), json!(2), json!(9), json!(-1), json!(5.5), json!(1e308), json!(u64::MAX), json!("five"), json!([5]), json!({"n": 5})] {
+        let p = json!({"size": [40, 30], "sides": sides});
+        assert!(s.execute("surface.tspline", &p).is_err(), "{p} should be refused");
+        assert_eq!(s.doc, before, "{p} changed the design");
+    }
+    for p in [json!({"size": [40, 30], "spans": [1, 1], "sides": 5}), json!({"size": [40, 30], "spans": [64, 64], "sides": 8})] {
+        assert!(s.execute("surface.tspline", &p).is_err(), "{p} should be refused");
+        assert_eq!(s.doc, before, "{p} changed the design");
+    }
+    run(&mut s, "surface.tspline", json!({"size": [40, 30], "sides": 4, "name": "Four"}));
+    run(&mut s, "surface.tspline", json!({"size": [40, 30], "name": "Plain"}));
+    assert!(saved_definition(&s, "Four").is_some());
+    assert_eq!(saved_definition(&s, "Four"), saved_definition(&s, "Plain"), "four sides is the rectangle");
+}
+
 /// A picked face's plane is in world coordinates. In a component's second occurrence, placed
 /// 80 mm along x, a 2 × 2 sheet made on a plane through (85, 5, 10) has its middle cage point
 /// there, once: not 80 mm further on, as the occurrence's placement applied a second time would
@@ -148,8 +330,296 @@ fn hostile_edits_are_refused_and_change_nothing() {
         ("surface.tspline.split", json!({"feature": name, "squares": [[9, 1.5]]})),
         ("surface.tspline.split", json!({"feature": name, "squares": []})),
         ("surface.tspline.merge", json!({"feature": name, "squares": [[0.5, 0.5]]})),
+        ("surface.tspline.attach", json!({"feature": name, "side": "u0", "edges": [[0, 0, 0]], "order": "g0"})),
+        ("surface.tspline.attach", json!({"feature": name, "side": "t0", "edges": [], "order": "g0"})),
+        ("surface.tspline.attach", json!({"feature": name, "side": "t0", "edges": [[0, 0, 0]], "order": "g9"})),
+        ("surface.tspline.attach", json!({"feature": name, "side": "t0", "edges": [[0, 0, 0]], "order": "g0", "body": "Nowhere"})),
+        ("surface.tspline.attach", json!({"feature": "Box1", "side": "t0", "edges": [[0, 0, 50]], "order": "g0"})),
+        ("surface.tspline.detach", json!({"feature": name, "side": "t0"})),
+        ("surface.tspline.continue", json!({"feature": name, "side": "t0", "edge": [0, 0, 0], "face": null})),
     ] {
         assert!(s.execute(id, &p).is_err(), "{id} {p} should be refused");
         assert_eq!(s.doc, before, "{id} {p} changed the design");
+    }
+}
+
+/// A 120 × 120 × 20 mm block in front of the sheet (y from −120 to 0), made before it, whose top
+/// edge along y = 0 runs from (0, 0, 20) to (120, 0, 20); then the 4 × 4 bicubic grid (or a linear
+/// one) over 120 × 120 mm with its corner at the origin, named `Sheet`. Its side t0 (t's first grid
+/// line) is the grid's edge along y = 0, below the block's top edge. Returns the sheet's body.
+fn block_then_sheet(s: &mut Session, degree: u64) -> String {
+    run(s, "solid.box", json!({"corner": [0, -120, 0], "length": 120, "width": 120, "height": 20, "body_name": "Block"}));
+    let r = run(s, "surface.tspline", json!({"size": [120, 120], "spans": [4, 4], "degree": degree, "centred": false, "name": "Sheet"}));
+    r["created_bodies"][0].as_str().unwrap_or_default().to_string()
+}
+
+/// Whether `body` has an edge from `a` to `b` (either way round) within `tol`, as the kernel
+/// measures its ends.
+fn has_edge(s: &mut Session, body: &str, a: [f64; 3], b: [f64; 3], tol: f64) -> bool {
+    let e = run(s, "model.edges", json!({"body": body}));
+    let near = |p: &Value, q: [f64; 3]| (0..3).all(|i| (f(&p[i]) - q[i]).abs() < tol);
+    e["edges"].as_array().into_iter().flatten().any(|edge| {
+        let (start, end) = (&edge["start"], &edge["end"]);
+        (near(start, a) && near(end, b)) || (near(start, b) && near(end, a))
+    })
+}
+
+/// Side t0 attached at G0 to the block's top edge runs along it: the sheet has an edge from
+/// (0, 0, 20) to (120, 0, 20), the block's own vertices, and the net lists the attachment and
+/// locks points. The block made 30 mm tall, the sheet follows its top edge up to z = 30, and the
+/// net shows the cage as fitted there, not as the last edit saved it at z = 20. Detached, the cage
+/// keeps the points the sheet shown has, so the edge stays at z = 30, within the fit's closeness,
+/// and nothing is locked.
+#[test]
+fn a_side_attached_at_g0_runs_along_the_edge_and_keeps_its_fit_when_detached() {
+    let mut s = Session::default();
+    let body = block_then_sheet(&mut s, 3);
+    assert!(!has_edge(&mut s, &body, [0.0, 0.0, 20.0], [120.0, 0.0, 20.0], 1e-3), "the flat sheet starts at z = 0");
+    let r = run(&mut s, "surface.tspline.attach", json!({"feature": "Sheet", "side": "t0", "edges": [[60, 0, 20]], "order": "g0"}));
+    assert_eq!(r["side"], json!({"chart": 0, "side": "t0"}), "a cage of one chart names its side by itself: {r}");
+    let n = run(&mut s, "surface.tspline.net", json!({"feature": "Sheet"}));
+    assert_eq!(n["attached"], json!([{"chart": 0, "side": "t0", "order": "g0"}]), "{n}");
+    assert!(n["locked"].as_array().is_some_and(|l| l.iter().any(|x| *x == Value::Bool(true))), "{n}");
+    assert_eq!(n["flips"], Value::Array(Vec::new()), "a G0 side continues no face: {n}");
+    assert!(has_edge(&mut s, &body, [0.0, 0.0, 20.0], [120.0, 0.0, 20.0], 1e-6), "the side runs along the block's top edge");
+
+    // The side keeps its edge by name, one per pick.
+    let saved = |s: &Session| match s.doc.features.iter().find(|f| f.name == "Sheet").map(|f| &f.kind) {
+        Some(solidcraft_doc::FeatureKind::SurfaceTspline { attached, .. }) => attached.clone(),
+        _ => Vec::new(),
+    };
+    let names = saved(&s).first().map(|a| a.edge_names.clone()).unwrap_or_default();
+    assert!(names.len() == 1 && !names[0].is_empty(), "the pick's edge is named: {names:?}");
+
+    // The editor's Cancel puts attachments back with timeline.edit: here a pin onto the block's
+    // top face, named as the attach command names it. Attached again with only a new order, the
+    // side keeps its body, edges, names and pins.
+    let (id, component) = s.doc.features.iter().find(|f| f.name == "Sheet").map(|f| (f.id, f.component)).unwrap_or_default();
+    let mut pinned = saved(&s);
+    pinned[0].pins = vec![solidcraft_doc::tspline_surface::FacePin {
+        edge: solidcraft_doc::Position(solidcraft_kernel::api::Vec3::new(60.0, 0.0, 20.0)),
+        edge_name: String::new(),
+        face: solidcraft_doc::Position(solidcraft_kernel::api::Vec3::new(60.0, -10.0, 20.0)),
+        face_name: String::new(),
+    }];
+    let st = s.model.state_before(id);
+    let pinned = match solidcraft_doc::tspline_surface::named(&s.doc, &st, component, &pinned) {
+        Ok(named) => named,
+        Err(e) => panic!("the pin is named: {e}"),
+    };
+    assert!(!pinned[0].pins[0].edge_name.is_empty() && !pinned[0].pins[0].face_name.is_empty(), "{pinned:?}");
+    let pinned = serde_json::to_value(pinned).unwrap_or_default();
+    run(&mut s, "timeline.edit", json!({"feature": "Sheet", "set": {"attached": pinned}}));
+    let before = saved(&s);
+    assert_eq!(before.first().map(|a| a.pins.len()), Some(1), "timeline.edit sets the attachments: {before:?}");
+    run(&mut s, "surface.tspline.attach", json!({"feature": "Sheet", "side": "t0", "order": "g1"}));
+    let after = saved(&s);
+    assert_eq!(after.len(), 1, "{after:?}");
+    assert_eq!(after[0].order, solidcraft_kernel::Continuity::G1, "{after:?}");
+    assert_eq!(
+        (&after[0].body, &after[0].edges, &after[0].edge_names, &after[0].pins),
+        (&before[0].body, &before[0].edges, &before[0].edge_names, &before[0].pins),
+        "{after:?}"
+    );
+    let before = s.doc.clone();
+    assert!(s.execute("surface.tspline.attach", &json!({"feature": "Sheet", "side": "s0", "order": "g1"})).is_err(), "s0 has no edges");
+    assert_eq!(s.doc, before, "a refused attachment changes nothing");
+
+    // Back to G0 (order only), where the locked edge points are the side curve's own
+    // coefficients, so they lie on the edge; at G1 they are solved with the hidden frame row.
+    run(&mut s, "surface.tspline.attach", json!({"feature": "Sheet", "side": "t0", "order": "g0"}));
+
+    // The block grows from 20 to 30 mm upstream; the saved cage is not edited, but the sheet
+    // finds its edge by name, 10 mm from the saved pick, follows it, and the net shows the cage it
+    // is built from.
+    let block = s.doc.features[0].id;
+    run(&mut s, "timeline.edit", json!({"feature": block.to_string(), "set": {"height": 30}}));
+    assert!(has_edge(&mut s, &body, [0.0, 0.0, 30.0], [120.0, 0.0, 30.0], 1e-3), "the side follows the block's top edge up");
+    let n = run(&mut s, "surface.tspline.net", json!({"feature": "Sheet"}));
+    let locked_at = |n: &Value, z: f64| {
+        let locked = n["locked"].as_array().cloned().unwrap_or_default();
+        n["points"].as_array().into_iter().flatten().zip(locked).any(|(p, l)| l == Value::Bool(true) && (f(&p[2]) - z).abs() < 1e-3)
+    };
+    assert!(locked_at(&n, 30.0), "the net's locked points are fitted to the edge at z = 30, not as last saved at z = 20: {n}");
+
+    run(&mut s, "surface.tspline.detach", json!({"feature": "Sheet", "side": "t0"}));
+    let n = run(&mut s, "surface.tspline.net", json!({"feature": "Sheet"}));
+    assert_eq!(n["attached"], Value::Array(Vec::new()), "{n}");
+    assert!(n["locked"].as_array().is_some_and(|l| l.iter().all(|x| *x == Value::Bool(false))), "{n}");
+    assert!(has_edge(&mut s, &body, [0.0, 0.0, 30.0], [120.0, 0.0, 30.0], 1e-3), "the detached side keeps the shape the sheet had, at z = 30");
+    assert!(!has_edge(&mut s, &body, [0.0, 0.0, 20.0], [120.0, 0.0, 20.0], 1e-3), "not the stale fit at z = 20");
+}
+
+/// The chain is kept by its edges' names: a fillet on the block's top edge, put in before the
+/// sheet, takes that edge away, and the sheet fails asking for side t0's edges to be picked
+/// again. The saved points never stand in for the lost name, and the sheet keeps its attachment
+/// and cage as saved.
+#[test]
+fn a_side_whose_edge_is_gone_asks_for_its_edges_again() {
+    let mut s = Session::default();
+    block_then_sheet(&mut s, 3);
+    run(&mut s, "surface.tspline.attach", json!({"feature": "Sheet", "side": "t0", "edges": [[60, 0, 20]], "order": "g0"}));
+    let sheet = |s: &Session| s.doc.features.iter().find(|f| f.name == "Sheet").map(|f| (f.id, f.kind.clone()));
+    let Some((id, kind)) = sheet(&s) else { panic!("no sheet") };
+    run(&mut s, "timeline.roll_to", json!({"position": 1}));
+    run(&mut s, "solid.fillet", json!({"edges": [[60, 0, 20]], "radius": 5}));
+    run(&mut s, "timeline.roll_to", json!({}));
+    let error = s.model.result(id).and_then(|r| r.error.clone()).unwrap_or_default();
+    let lost = solidcraft_doc::reselect_parts(&error);
+    assert!(lost.is_some_and(|(feature, reference)| feature == "Sheet" && reference.starts_with("side t0's edge ")), "{error}");
+    assert_eq!(sheet(&s).map(|(_, k)| k), Some(kind), "the sheet keeps its attachment and cage as saved");
+}
+
+/// A body made after the sheet in the timeline is not in the model the sheet is built in: the
+/// net's `attachable` leaves it out, and attaching side t1 (along y = 120) to its top edge along
+/// y = 120, z = 20 is refused, picked by its point alone or named with `body`, naming the body,
+/// the sheet, the feature that makes the body and the tip to move the sheet after it. The design
+/// is unchanged: the timeline is never reordered for the user.
+#[test]
+fn a_body_made_after_the_sheet_is_refused_with_the_tip_to_move_the_sheet() {
+    let mut s = Session::default();
+    block_then_sheet(&mut s, 3);
+    let lid = json!({"corner": [0, 120, 10], "length": 120, "width": 40, "height": 10, "operation": "new", "name": "Lid", "body_name": "Later"});
+    run(&mut s, "solid.box", lid);
+    let n = run(&mut s, "surface.tspline.net", json!({"feature": "Sheet"}));
+    assert_eq!(n["attachable"], json!(["Block"]), "only the block is made before the sheet: {n}");
+    let before = s.doc.clone();
+    for body in [None, Some("Later")] {
+        let mut p = json!({"feature": "Sheet", "side": "t1", "edges": [[60, 120, 20]], "order": "g0"});
+        if let Some(b) = body {
+            p["body"] = json!(b);
+        }
+        let error = match s.execute("surface.tspline.attach", &p) {
+            Ok(r) => panic!("{p} attached: {r}"),
+            Err(e) => e.to_string(),
+        };
+        for part in ["Later is made after Sheet in the timeline (by Lid)", "Tip: move Sheet after Lid in the timeline"] {
+            assert!(error.contains(part), "{p}: {error}");
+        }
+        assert_eq!(s.doc, before, "{p} changed the design");
+    }
+}
+
+/// A point an attachment locks is refused by a move, which changes nothing; a linear cage
+/// attaches at G0 only, so G1 is refused and changes nothing.
+#[test]
+fn a_locked_point_does_not_move_and_a_linear_cage_takes_no_g1() {
+    let mut s = Session::default();
+    block_then_sheet(&mut s, 3);
+    run(&mut s, "surface.tspline.attach", json!({"feature": "Sheet", "side": "t0", "edges": [[60, 0, 20]], "order": "g0"}));
+    let n = run(&mut s, "surface.tspline.net", json!({"feature": "Sheet"}));
+    let hidden: Vec<u64> = n["frame"].as_array().into_iter().flatten().filter_map(Value::as_u64).collect();
+    let locked = n["locked"].as_array().cloned().unwrap_or_default();
+    let k = (0..locked.len()).find(|&k| locked[k] == Value::Bool(true) && !hidden.contains(&(k as u64))).expect("a locked cage point");
+    let at = n["points"][k].clone();
+    let before = s.doc.clone();
+    let refused = s.execute("surface.tspline.move_points", &json!({"feature": "Sheet", "points": [at], "by": [0, 0, 5]}));
+    assert!(refused.as_ref().is_err_and(|e| e.to_string().contains("detach the side to move it")), "{refused:?}");
+    assert_eq!(s.doc, before, "a refused move changes nothing");
+
+    let mut s = Session::default();
+    block_then_sheet(&mut s, 1);
+    let before = s.doc.clone();
+    let refused = s.execute("surface.tspline.attach", &json!({"feature": "Sheet", "side": "t0", "edges": [[60, 0, 20]], "order": "g1"}));
+    assert!(refused.as_ref().is_err_and(|e| e.to_string().contains("G0 only")), "{refused:?}");
+    assert_eq!(s.doc, before, "a refused attachment changes nothing");
+}
+
+/// A pentagon's bottom side attached at G1 to the top front edge of a box under it (step 2 design
+/// §7, case S14). The pentagon of 2 × 2 kites is inscribed in the 20 mm circle round the origin, a
+/// corner on +y, so its bottom side runs from (−10 sin 36°, −10 cos 36°) to (10 sin 36°, −10 cos 36°),
+/// along x, and the box [−10 sin 36°, 10 sin 36°] × [−10 cos 36° − 10, −10 cos 36°] × [−10, 0] has that
+/// side as its top front edge. The side is kite 1's `t1` and kite 2's `s1` joined at the middle:
+/// picked as kite 2's `s1`, it is saved and replied as `(1, t1)`, the net lists both parts with
+/// that run, the attachment, a flip on it, and locked points. The sheet's side runs along the edge,
+/// in two edges that meet at its middle. Continue takes the other name too; and with the side saved
+/// under the other name (by `timeline.edit`), attach, continue and detach by the run's name find
+/// it, and the net lists it by the run.
+#[test]
+fn a_pentagons_side_attaches_by_either_of_its_kites() {
+    let mut s = Session::default();
+    let (half, y) = (10.0 * 36f64.to_radians().sin(), -10.0 * 36f64.to_radians().cos());
+    run(&mut s, "solid.box", json!({"corner": [-half, y - 10.0, -10.0], "length": 2.0 * half, "width": 10, "height": 10, "body_name": "Block"}));
+    let r = run(&mut s, "surface.tspline", json!({"size": [20, 20], "spans": [2, 2], "sides": 5, "name": "Pentagon"}));
+    let body = r["created_bodies"][0].as_str().unwrap_or_default().to_string();
+
+    let n = run(&mut s, "surface.tspline.net", json!({"feature": "Pentagon"}));
+    let sides = n["sides"].as_array().cloned().unwrap_or_default();
+    let run_of = |chart: u64, side: &str| sides.iter().find(|q| q["chart"] == json!(chart) && q["side"] == side).map(|q| q["run"].clone());
+    assert_eq!(run_of(1, "t1"), Some(json!({"chart": 1, "side": "t1"})), "{n}");
+    assert_eq!(run_of(2, "s1"), Some(json!({"chart": 1, "side": "t1"})), "the two kites' sides are one side of the sheet: {n}");
+    let mut runs: Vec<String> = sides.iter().map(|q| q["run"].to_string()).collect();
+    runs.sort();
+    runs.dedup();
+    assert_eq!(runs.len(), 5, "five sides of the sheet: {n}");
+
+    let r = run(&mut s, "surface.tspline.attach", json!({"feature": "Pentagon", "side": "s1", "chart": 2, "edges": [[0.0, y, 0.0]], "order": "g1"}));
+    assert_eq!(r["side"], json!({"chart": 1, "side": "t1"}), "saved by the run's lowest chart: {r}");
+    let saved = match s.doc.features.iter().find(|f| f.name == "Pentagon").map(|f| &f.kind) {
+        Some(solidcraft_doc::FeatureKind::SurfaceTspline { attached, .. }) => attached.clone(),
+        _ => Vec::new(),
+    };
+    assert_eq!(saved.iter().map(|a| (a.chart, a.side.as_str())).collect::<Vec<_>>(), vec![(1, "t1")], "{saved:?}");
+    let n = run(&mut s, "surface.tspline.net", json!({"feature": "Pentagon"}));
+    assert_eq!(n["attached"], json!([{"chart": 1, "side": "t1", "order": "g1"}]), "{n}");
+    assert!(n["locked"].as_array().is_some_and(|l| l.iter().any(|x| *x == Value::Bool(true))), "{n}");
+    let flips = n["flips"].as_array().cloned().unwrap_or_default();
+    assert_eq!(flips.len(), 1, "the box edge has two faces: {n}");
+    assert_eq!((&flips[0]["chart"], &flips[0]["side"]), (&json!(1), &json!("t1")), "{n}");
+    for (a, b) in [([-half, y, 0.0], [0.0, y, 0.0]), ([0.0, y, 0.0], [half, y, 0.0])] {
+        assert!(has_edge(&mut s, &body, a, b, 1e-6), "the side runs along the box's edge, cut at its middle: {a:?} {b:?}");
+    }
+
+    // The flip pinned to the other face through kite 2's name, then the side detached through it.
+    let other = flips[0]["faces"][1].clone();
+    let r = run(&mut s, "surface.tspline.continue", json!({"feature": "Pentagon", "side": "s1", "chart": 2, "edge": flips[0]["at"], "face": other}));
+    assert_eq!(r["side"], json!({"chart": 1, "side": "t1"}), "{r}");
+    let n = run(&mut s, "surface.tspline.net", json!({"feature": "Pentagon"}));
+    assert_eq!(n["flips"][0]["pinned"], json!(true), "{n}");
+
+    // The side saved under its other name, kite 2's `s1` (as `timeline.edit` or a file written by
+    // hand can): it builds, and the commands and the net read it by its run, so either name finds
+    // it. Each edit saves it under the run's name again.
+    let saved = |s: &Session| match s.doc.features.iter().find(|f| f.name == "Pentagon").map(|f| &f.kind) {
+        Some(solidcraft_doc::FeatureKind::SurfaceTspline { attached, .. }) => attached.clone(),
+        _ => Vec::new(),
+    };
+    let rename = |s: &mut Session| {
+        let mut attached = serde_json::to_value(saved(&*s)).unwrap_or_default();
+        attached[0]["chart"] = json!(2);
+        attached[0]["side"] = json!("s1");
+        run(s, "timeline.edit", json!({"feature": "Pentagon", "set": {"attached": attached}}));
+        let now = saved(&*s);
+        assert_eq!(now.iter().map(|a| (a.chart, a.side.as_str())).collect::<Vec<_>>(), vec![(2, "s1")], "{now:?}");
+    };
+    rename(&mut s);
+    let n = run(&mut s, "surface.tspline.net", json!({"feature": "Pentagon"}));
+    assert_eq!(n["attached"], json!([{"chart": 1, "side": "t1", "order": "g1"}]), "read by its run: {n}");
+    assert_eq!((&n["flips"][0]["chart"], &n["flips"][0]["pinned"]), (&json!(1), &json!(true)), "{n}");
+    // An order-only attach by the run's name finds it, keeping its pin: one attachment, not two.
+    let r = run(&mut s, "surface.tspline.attach", json!({"feature": "Pentagon", "side": "t1", "chart": 1, "order": "g1"}));
+    assert_eq!(r["side"], json!({"chart": 1, "side": "t1"}), "{r}");
+    let now = saved(&s);
+    assert_eq!(now.iter().map(|a| (a.chart, a.side.as_str(), a.pins.len())).collect::<Vec<_>>(), vec![(1, "t1", 1)], "{now:?}");
+    // Continue by the other name clears the pin.
+    rename(&mut s);
+    run(&mut s, "surface.tspline.continue", json!({"feature": "Pentagon", "side": "t1", "chart": 1, "edge": flips[0]["at"], "face": null}));
+    let n = run(&mut s, "surface.tspline.net", json!({"feature": "Pentagon"}));
+    assert_eq!(n["flips"][0]["pinned"], json!(false), "{n}");
+    // Detach by either name.
+    rename(&mut s);
+    let r = run(&mut s, "surface.tspline.detach", json!({"feature": "Pentagon", "side": "t1", "chart": 1}));
+    assert_eq!(r["side"], json!({"chart": 1, "side": "t1"}), "{r}");
+    let n = run(&mut s, "surface.tspline.net", json!({"feature": "Pentagon"}));
+    assert_eq!(n["attached"], json!([]), "{n}");
+
+    // A joined side and a chart the cage lacks are refused and change nothing.
+    let before = s.doc.clone();
+    for p in [
+        json!({"feature": "Pentagon", "side": "s0", "chart": 0, "edges": [[0.0, y, 0.0]], "order": "g1"}),
+        json!({"feature": "Pentagon", "side": "s1", "chart": 5, "edges": [[0.0, y, 0.0]], "order": "g1"}),
+    ] {
+        assert!(s.execute("surface.tspline.attach", &p).is_err(), "{p} should be refused");
+        assert_eq!(s.doc, before, "{p} changed the design");
     }
 }
