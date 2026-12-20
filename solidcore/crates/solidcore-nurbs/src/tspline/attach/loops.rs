@@ -70,7 +70,7 @@
 
 use super::super::{grid_domain, invalid, Dir, Side, SplineError, SplineResult, TSpline};
 use super::run::SheetRun;
-use super::{piece_orders_at, solve_error, FitOrders, FitStrip, Own};
+use super::{piece_orders_at, solve_error, FitOrders, FitStrip, Own, PieceOrder};
 use crate::basis::basis_derivatives;
 use crate::ordered_solve::Normal;
 use cad_geom::bezier::HPoint;
@@ -185,7 +185,7 @@ impl Periodic {
 pub(super) fn closed_fit_orders(
     knots: &[f64],
     degree: usize,
-    pieces: &[([f64; 2], usize)],
+    pieces: &[PieceOrder],
 ) -> SplineResult<FitOrders> {
     let periodic = Periodic::new(knots, degree)?;
     let (Some(&first), Some(&end)) = (knots.first(), knots.last()) else {

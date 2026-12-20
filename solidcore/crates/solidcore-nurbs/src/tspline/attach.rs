@@ -163,6 +163,10 @@ mod run;
 pub use loops::{Stop, StopPin};
 pub use run::{ChartPieces, RunFit, RunFitPieces, RunPart, RunPieces, SheetRun};
 
+/// A piece of a run with its order (T-spline Surface, step 3 design §5.3): its interval of the
+/// run's parameter and its order, 0 to 2.
+pub type PieceOrder = ([f64; 2], usize);
+
 /// A side of a T-spline's parameter rectangle, which the frame counts are kept by too.
 pub use super::Side;
 
@@ -772,7 +776,7 @@ impl TSpline {
     fn fit_one_pieces(
         &self,
         side: Side,
-        pieces: &[([f64; 2], usize)],
+        pieces: &[PieceOrder],
         jets: &[[[f64; 3]; 3]],
     ) -> SplineResult<TSpline> {
         let strip = self.strip(side)?;
@@ -785,17 +789,17 @@ impl TSpline {
             cross: &cross,
             edge: self.frame_rows(side),
         };
-        let orders = match one_order(pieces) {
-            Some(k) => FitOrders::One(k),
-            None => open_fit_orders(&strip.knots, strip.degree, pieces),
-        };
+        let orders = one_order(pieces).map_or_else(
+            || open_fit_orders(&strip.knots, strip.degree, pieces),
+            FitOrders::One,
+        );
         let ctrl = fit_rows_orders(&self.ctrl, &rows, &orders, jets, &format!("side {side:?}"))?;
         TSpline::with_frames(self.mesh.clone(), self.degree, self.frames(), ctrl)
     }
 
     /// The points of the first inner row of `side` at its columns of lock depth 2 (step 3 design
     /// §5.3: a column straddling a G2 piece locks that row too), on a cage of one chart.
-    fn deep_points(&self, side: Side, pieces: &[([f64; 2], usize)]) -> SplineResult<Vec<usize>> {
+    fn deep_points(&self, side: Side, pieces: &[PieceOrder]) -> SplineResult<Vec<usize>> {
         let strip = self.strip(side)?;
         let FitOrders::PerColumn { columns, .. } =
             open_fit_orders(&strip.knots, strip.degree, pieces)
@@ -813,7 +817,7 @@ impl TSpline {
 }
 
 /// The one order of a run's pieces, `None` where they differ or there are none.
-fn one_order(pieces: &[([f64; 2], usize)]) -> Option<usize> {
+fn one_order(pieces: &[PieceOrder]) -> Option<usize> {
     let (_, first) = *pieces.first()?;
     pieces.iter().all(|&(_, k)| k == first).then_some(first)
 }
@@ -887,7 +891,7 @@ impl FitOrders {
 
 /// The order of each piece a run is cut in, `(interval of the run's parameter, order)`, read at a
 /// column's support and at a station (step 3 design §5.3).
-fn piece_orders_at(pieces: &[([f64; 2], usize)], support: [f64; 2], shifts: &[f64]) -> usize {
+fn piece_orders_at(pieces: &[PieceOrder], support: [f64; 2], shifts: &[f64]) -> usize {
     let [s0, s1] = support;
     let meet = |open: bool| {
         pieces
@@ -909,7 +913,7 @@ fn piece_orders_at(pieces: &[([f64; 2], usize)], support: [f64; 2], shifts: &[f6
 /// The orders of an open strip's columns and stations from its pieces: a column's the highest
 /// order of the pieces its function's support meets (in an interval; touching only where none
 /// does), a station's the highest of the pieces that hold it (the piece its jet is read from).
-fn open_fit_orders(knots: &[f64], degree: usize, pieces: &[([f64; 2], usize)]) -> FitOrders {
+fn open_fit_orders(knots: &[f64], degree: usize, pieces: &[PieceOrder]) -> FitOrders {
     let count = knots.len().saturating_sub(degree + 1);
     let columns = (0..count)
         .map(|a| {

@@ -502,9 +502,12 @@ fn a_corner_split_at_a_chain_vertex_meets_its_neighbours() {
 /// to the top's short left edge at Touch and then its front edge at Curvature (pinned to the
 /// front), side S0 down the back left edge at Tangent (pinned to the back), so the corner they
 /// share is Touch meeting Tangent and T0's order drops from G2 to G0 at (0, 0, 0), a third of the
-/// way along it, between two strips. Every seam holds G0 and its corner, and every two faces meet;
-/// the two strips at the vertex share their column bit for bit; the front edge's strip holds G2 to
-/// the front (its cross derivatives in the plane y = 0) from one cage span past the vertex on.
+/// way along it, between two strips. The cage's parameters are knot units: T0 runs over s in
+/// [0, 4], so the vertex is at s = 4 · 5/15 = 4/3, past the corner face [0, 1] (S0's first span
+/// across), and the ease covers the span that holds it, length 1, to s = 7/3. Every seam holds G0
+/// and its corner, and every two faces meet; the two strips at the vertex share their column bit
+/// for bit; the front edge's strip holds G2 to the front (its cross derivatives in the plane
+/// y = 0) from one cage span past the vertex on.
 #[test]
 fn a_side_of_touch_then_curvature_eases_at_the_vertex_and_holds_each_order() {
     let rec = make_box([0.0, -5.0, -10.0], [10.0, 5.0, 10.0])
@@ -554,14 +557,14 @@ fn a_side_of_touch_then_curvature_eases_at_the_vertex_and_holds_each_order() {
     let mut strips: Vec<&SheetFace> = out
         .faces
         .iter()
-        .filter(|f| f.rect[1][0] == 0.0 && f.rect[0][0] > 3.0)
+        .filter(|f| f.rect[1][0] == 0.0 && f.rect[0][0] > 0.5)
         .collect();
     strips.sort_by(|a, b| a.rect[0][0].total_cmp(&b.rect[0][0]));
     let rects: Vec<_> = out.faces.iter().map(|f| f.rect).collect();
     assert_eq!(strips.len(), 2, "{rects:?}");
     let (touch, curvature) = (strips[0], strips[1]);
     let v = curvature.rect[0][0];
-    assert!((v - 5.0).abs() < 1e-9, "the vertex at {v}");
+    assert!((v - 4.0 / 3.0).abs() < 1e-9, "the vertex at {v}");
     let p = curvature.surface.eval(v, 0.0).unwrap();
     assert!(Vec3::from(p).length() < 1e-9, "the vertex: {p:?}");
     let (a, b) = (&touch.surface, &curvature.surface);
@@ -574,10 +577,10 @@ fn a_side_of_touch_then_curvature_eases_at_the_vertex_and_holds_each_order() {
             "row {j} of the column at the vertex"
         );
     }
-    // G2 to the front past the ease (one cage span, 3.75, from the vertex)
+    // G2 to the front past the ease (one cage span, 1, from the vertex)
     let net = surface_from_nurbs(b).unwrap();
     let hi = curvature.rect[0][1];
-    for s in [9.0, 10.5, 12.0, 13.5, 15.0] {
+    for s in [2.5, 3.0, 3.5, 4.0] {
         let span = if s >= hi { Span::Right } else { Span::Left };
         let d = net.derivs(s, 0.0, span, Span::Left, false, 0, 2).unwrap();
         assert!(d[0][1].y.abs() < 1e-9, "S_t at {s}: {:?}", d[0][1]);

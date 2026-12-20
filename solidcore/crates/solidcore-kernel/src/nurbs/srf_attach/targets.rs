@@ -1148,20 +1148,19 @@ fn plan_with(
     if order > MAX_ORDER {
         return Err(invalid("an order above G2"));
     }
-    let orders: Vec<usize> = match orders {
-        None => vec![order; side.pieces.len()],
-        Some(list) => {
-            if list.len() != side.pieces.len() {
-                return Err(invalid("one order per piece is needed"));
-            }
-            if list.iter().any(|&k| k > MAX_ORDER) {
-                return Err(invalid("an order above G2"));
-            }
-            if list.iter().copied().max() != Some(order) {
-                return Err(invalid("a side's order other than its pieces' highest"));
-            }
-            list.to_vec()
+    let orders: Vec<usize> = if let Some(list) = orders {
+        if list.len() != side.pieces.len() {
+            return Err(invalid("one order per piece is needed"));
         }
+        if list.iter().any(|&k| k > MAX_ORDER) {
+            return Err(invalid("an order above G2"));
+        }
+        if list.iter().copied().max() != Some(order) {
+            return Err(invalid("a side's order other than its pieces' highest"));
+        }
+        list.to_vec()
+    } else {
+        vec![order; side.pieces.len()]
     };
     if side.pieces.is_empty() {
         return Err(invalid("a side with no piece"));

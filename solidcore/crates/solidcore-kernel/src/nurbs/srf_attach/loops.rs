@@ -159,9 +159,10 @@ fn closed_plan_with(
         fade: first_v.fade.min(last_v.fade),
         bisect: first_v.bisect,
     };
-    let mut plan = match orders {
-        None => side_plan(side, cancel)?,
-        Some(list) => side_plan_orders(side, list, cancel)?,
+    let mut plan = if let Some(list) = orders {
+        side_plan_orders(side, list, cancel)?
+    } else {
+        side_plan(side, cancel)?
     };
     let last = plan
         .rows

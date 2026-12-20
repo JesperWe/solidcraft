@@ -192,7 +192,8 @@ use solidcore::query::edge_turn::{angle_between_deg, directions_aligned};
 use solidcore::SolidError;
 use solidcore::Vec3;
 use solidcore_nurbs::tspline::attach::{
-    ChartPieces, Piece as CagePiece, RunFit, RunFitPieces, RunPart, RunPieces, SheetRun, Side, Stop,
+    ChartPieces, Piece as CagePiece, PieceOrder, RunFit, RunFitPieces, RunPart, RunPieces,
+    SheetRun, Side, Stop,
 };
 use solidcore_nurbs::tspline::sheet::{SideCut, Unkeyed};
 use solidcore_nurbs::tspline::{SplineError, TSpline};
@@ -546,7 +547,7 @@ pub fn attached_sheet_ordered(
     }
     // a side of one order is fitted as before; with an order per edge, each column to its depth
     let any_mixed = work.iter().any(mixed);
-    let run_pieces: Vec<Vec<([f64; 2], usize)>> = targets
+    let run_pieces: Vec<Vec<PieceOrder>> = targets
         .iter()
         .map(|t| t.pieces.iter().map(|p| (p.range, piece_order(p))).collect())
         .collect();

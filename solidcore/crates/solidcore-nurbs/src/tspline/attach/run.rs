@@ -118,7 +118,7 @@ use super::super::{
 use super::loops::{closed_fit_orders, closed_row_sum, closed_stations};
 use super::{
     bands, fit_rows, fit_rows_orders, one_order, open_fit_orders, padded, restrict, split_range,
-    stations, FitOrders, FitStrip, Piece, SideFit, View,
+    stations, FitOrders, FitStrip, Piece, PieceOrder, SideFit, View,
 };
 use crate::basis::{basis_derivatives, local_basis_array, Side as Limit};
 use cad_geom::bezier::HPoint;
@@ -268,11 +268,11 @@ pub type RunFit<'a> = (usize, Side, usize, &'a [[[f64; 3]; 3]]);
 /// One run's fit with an order per piece for [`TSpline::fit_sides_pieces_on`] (T-spline Surface,
 /// step 3 design §5.3): the chart and side of its name, its pieces `(interval of the run's
 /// parameter, order)`, and one Cartesian jet per station of [`TSpline::side_stations_on`].
-pub type RunFitPieces<'a> = (usize, Side, &'a [([f64; 2], usize)], &'a [[[f64; 3]; 3]]);
+pub type RunFitPieces<'a> = (usize, Side, &'a [PieceOrder], &'a [[[f64; 3]; 3]]);
 
 /// A run with an order per piece for [`TSpline::locked_pieces_on`]: the chart and side of its
 /// name and its pieces `(interval of the run's parameter, order)`.
-pub type RunPieces<'a> = (usize, Side, &'a [([f64; 2], usize)]);
+pub type RunPieces<'a> = (usize, Side, &'a [PieceOrder]);
 
 /// A run's strip (module notes, The fit).
 struct RunStrip {
@@ -1052,7 +1052,7 @@ impl TSpline {
                 ));
             }
         }
-        let top = |p: &[([f64; 2], usize)]| p.iter().map(|&(_, k)| k).max().unwrap_or(0);
+        let top = |p: &[PieceOrder]| p.iter().map(|&(_, k)| k).max().unwrap_or(0);
         let sides: Vec<(usize, Side, usize)> =
             fits.iter().map(|&(c, s, p, _)| (c, s, top(p))).collect();
         if self.atlas.is_none() {
@@ -1096,7 +1096,7 @@ impl TSpline {
     fn fit_run_pieces(
         &self,
         run: &SheetRun,
-        pieces: &[([f64; 2], usize)],
+        pieces: &[PieceOrder],
         jets: &[[[f64; 3]; 3]],
     ) -> SplineResult<TSpline> {
         let strip = self.run_strip(run)?;
@@ -1129,7 +1129,7 @@ impl TSpline {
     /// not keep it.
     pub fn locked_pieces_on(&self, sides: &[RunPieces<'_>]) -> SplineResult<Vec<bool>> {
         let mut base: Vec<(usize, Side, usize)> = Vec::new();
-        let mut deep: Vec<(usize, Side, &[([f64; 2], usize)])> = Vec::new();
+        let mut deep: Vec<RunPieces<'_>> = Vec::new();
         for &(chart, side, pieces) in sides {
             match one_order(pieces) {
                 Some(k) => base.push((chart, side, k)),
