@@ -32,7 +32,7 @@ fn arc(a0: f64, a1: f64, c: f64) -> Curve {
     Curve::new(pts, 2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap()
 }
 
-fn vertex(d: Vec3, bisect: bool) -> Vertex {
+fn vertex(d: Vec3, bisect: Option<Vec3>) -> Vertex {
     Vertex {
         d_free: d,
         fade: 0.25,
@@ -43,10 +43,10 @@ fn vertex(d: Vec3, bisect: bool) -> Vertex {
 /// F18: the unit circle in three arcs of 120°, the last reweighted so its end weight is 4: walked
 /// round from the anchor at angle 0, the last piece's rows there are `K = 4` times the first's. The
 /// plate outside the circle is the neighbour (a plane, on the side's right), the free row inward.
-/// At G1: `K` is 4; the anchor's common `T_1` is the first piece's start value and `K` times it the
-/// last piece's end value, bit for bit; the two pieces' Euclidean point and cross derivative there
-/// agree; one plane all round, so nothing is faded; and every row has the degree the same pieces
-/// have in an open run. The curve is one point at the anchor after `meet_at_wrap`. Then two faces
+/// At G1 and G2: `K` is 4; the anchor's common `T_1` (and `T_2`) is the first piece's start value
+/// and `K` times it the last piece's end value, bit for bit; the two pieces' Euclidean point and
+/// cross derivatives there agree; one plane all round, so nothing is faded; and every row has the
+/// degree the same pieces have in an open run. The curve is one point at the anchor after `meet_at_wrap`. Then two faces
 /// whose columns are one rational curve in scales `K` apart share it after the scaling, the
 /// difference measured as rounding, not as `|K − 1|` times the column.
 #[test]
@@ -57,73 +57,79 @@ fn a_closed_run_whose_weights_do_not_close_takes_k_at_its_anchor() {
         arc(third, 2.0 * third, 1.0),
         arc(2.0 * third, 3.0 * third, 2.0),
     ];
-    let fields: Vec<CrossField> = curves
-        .iter()
-        .map(|c| plane(c, Vec3::Z, Sense::Reversed, 1).unwrap())
-        .collect();
-    let pieces: Vec<Piece<'_>> = fields
-        .iter()
-        .enumerate()
-        .map(|(i, field)| Piece {
-            field,
-            range: [0.0, 1.0],
-            reversed: false,
-            side_range: [i as f64, i as f64 + 1.0],
-        })
-        .collect();
-    let inward = |a: f64| {
-        let (s, c) = det::sin_cos(a);
-        Vec3::new(-c, -s, 0.0) * 0.3
-    };
-    let vertices = [
-        vertex(inward(0.0), false),
-        vertex(inward(third), false),
-        vertex(inward(2.0 * third), false),
-        vertex(inward(0.0), false),
-    ];
-    let side = SideInput {
-        pieces: &pieces,
-        order: 1,
-        vertices: &vertices,
-        corners: [false, false],
-    };
-    let plan = closed_side_plan(&side, None).unwrap();
-    let k = plan.wrap().unwrap();
-    assert!((k - 4.0).abs() <= 1e-15, "K = {k}");
-    let mut made = side_rows(&plan, [None, None], None).unwrap();
-    assert!(!made.faded, "one plane round the loop: nothing fades");
-    meet_at_vertices(&mut made.pieces).unwrap();
-    meet_at_wrap(&mut made.pieces, k).unwrap();
-    let t = &made.pieces;
-    let first = *t[0].rows[1].cpts().first().unwrap();
-    let last = *t[2].rows[1].cpts().last().unwrap();
-    assert_eq!(
-        last,
-        times(first, k),
-        "T_1 at the anchor, each in its own scale"
-    );
-    let p_first = *t[0].rows[0].cpts().first().unwrap();
-    let p_last = *t[2].rows[0].cpts().last().unwrap();
-    assert_eq!(
-        p_first,
-        times(p_last, 1.0 / k),
-        "the curve one point at the anchor"
-    );
-    let [s0, d0, _] = euclidean_jet(&t[0].rows, 0.0).unwrap();
-    let [s1, d1, _] = euclidean_jet(&t[2].rows, 3.0).unwrap();
-    assert!((s0 - s1).length() <= 1e-14, "{s0:?} against {s1:?}");
-    assert!((d0 - d1).length() <= 1e-14, "{d0:?} against {d1:?}");
-    assert!(
-        d0.x < 0.0,
-        "the cross derivative leaves the plate inward: {d0:?}"
-    );
-    // the same pieces as an open side: the same degrees, the closed run adds none
-    let open = side_targets(&side, None).unwrap();
-    for (a, b) in open.pieces.iter().zip(t) {
-        for (ra, rb) in a.rows.iter().zip(&b.rows) {
-            assert_eq!(ra.degree(), rb.degree());
+    for order in [1, 2] {
+        let fields: Vec<CrossField> = curves
+            .iter()
+            .map(|c| plane(c, Vec3::Z, Sense::Reversed, order).unwrap())
+            .collect();
+        let pieces: Vec<Piece<'_>> = fields
+            .iter()
+            .enumerate()
+            .map(|(i, field)| Piece {
+                field,
+                range: [0.0, 1.0],
+                reversed: false,
+                side_range: [i as f64, i as f64 + 1.0],
+            })
+            .collect();
+        let inward = |a: f64| {
+            let (s, c) = det::sin_cos(a);
+            Vec3::new(-c, -s, 0.0) * 0.3
+        };
+        let vertices = [
+            vertex(inward(0.0), None),
+            vertex(inward(third), None),
+            vertex(inward(2.0 * third), None),
+            vertex(inward(0.0), None),
+        ];
+        let side = SideInput {
+            pieces: &pieces,
+            order,
+            vertices: &vertices,
+            corners: [false, false],
+        };
+        let plan = closed_side_plan(&side, None).unwrap();
+        let k = plan.wrap().unwrap();
+        assert!((k - 4.0).abs() <= 1e-15, "K = {k}");
+        let mut made = side_rows(&plan, [None, None], None).unwrap();
+        assert!(!made.faded, "one plane round the loop: nothing fades");
+        meet_at_vertices(&mut made.pieces).unwrap();
+        meet_at_wrap(&mut made.pieces, k).unwrap();
+        let t = &made.pieces;
+        for j in 1..=order {
+            let first = *t[0].rows[j].cpts().first().unwrap();
+            let last = *t[2].rows[j].cpts().last().unwrap();
+            assert_eq!(
+                last,
+                times(first, k),
+                "G{order}: T_{j} at the anchor, each in its own scale"
+            );
+        }
+        let p_first = *t[0].rows[0].cpts().first().unwrap();
+        let p_last = *t[2].rows[0].cpts().last().unwrap();
+        assert_eq!(
+            p_first,
+            times(p_last, 1.0 / k),
+            "the curve one point at the anchor"
+        );
+        let [s0, d0, e0] = euclidean_jet(&t[0].rows, 0.0).unwrap();
+        let [s1, d1, e1] = euclidean_jet(&t[2].rows, 3.0).unwrap();
+        assert!((s0 - s1).length() <= 1e-14, "{s0:?} against {s1:?}");
+        assert!((d0 - d1).length() <= 1e-14, "{d0:?} against {d1:?}");
+        assert!((e0 - e1).length() <= 1e-12, "{e0:?} against {e1:?}");
+        assert!(
+            d0.x < 0.0,
+            "the cross derivative leaves the plate inward: {d0:?}"
+        );
+        // the same pieces as an open side: the same degrees, the closed run adds none
+        let open = side_targets(&side, None).unwrap();
+        for (a, b) in open.pieces.iter().zip(t) {
+            for (ra, rb) in a.rows.iter().zip(&b.rows) {
+                assert_eq!(ra.degree(), rb.degree());
+            }
         }
     }
+    let k = 4.0;
     // the wrap pair: `before`'s last column is `k` times `after`'s first, which is off by rounding
     let col = [
         CPoint::new(1.0, 0.0, 0.0, 1.0),
@@ -197,12 +203,8 @@ fn a_kink_takes_the_bisector_at_g0_and_g1() {
         },
     ];
     let free = Vec3::new(-0.2, 1.0, 0.0);
-    let cross_at_vertex = |bisect: bool| {
-        let vertices = [
-            vertex(free, false),
-            vertex(free, bisect),
-            vertex(free, false),
-        ];
+    let cross_at_vertex = |bisect: Option<Vec3>| {
+        let vertices = [vertex(free, None), vertex(free, bisect), vertex(free, None)];
         let side = SideInput {
             pieces: &pieces,
             order: 1,
@@ -216,10 +218,10 @@ fn a_kink_takes_the_bisector_at_g0_and_g1() {
         ]
     };
     let want = Vec3::new(-r, r, 0.0) * free.length();
-    for d in cross_at_vertex(true) {
+    for d in cross_at_vertex(Some(Vec3::new(-r, r, 0.0))) {
         assert!((d - want).length() <= 1e-14, "{d:?} against {want:?}");
     }
-    for d in cross_at_vertex(false) {
+    for d in cross_at_vertex(None) {
         assert!(
             (d - want).length() > 0.1,
             "an ordinary vertex keeps the free row: {d:?}"

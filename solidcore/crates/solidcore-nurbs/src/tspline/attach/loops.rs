@@ -21,11 +21,23 @@
 //!
 //! **Stations: the `n` knots only.** One station per column; the span middles are not taken, since
 //! for an even `n` the uniform cubic's symbol there, `(1, 23, 23, 1)/48`, vanishes at `ω = −1`, while
-//! at the knots it is `(1, 4, 1)/6`, `(4 + 2 cos ω)/6 ≥ 1/3`, never 0. The collocation matrix is
-//! cyclic; its normal equations are solved densely ([`Normal::solve_columns`], one factorisation for
-//! every coordinate and order), the same solution as a cyclic banded solve with a rank-`p`
-//! correction. Then each column's rows are solved from the coefficients exactly as on an open run
-//! (the `attach` notes, The fit).
+//! at the knots it is `(1, 4, 1)/6`, `(4 + 2 cos ω)/6 ≥ 1/3`, never 0. That symbol covers uniform
+//! knots; for any spacing, a periodic spline of odd degree interpolating at its knots exists and is
+//! unique (Ahlberg, Nilson and Walsh, *The Theory of Splines and Their Applications*, 1967, the
+//! periodic splines of odd degree; Schoenberg's cardinal case at uniform knots), so the cyclic
+//! collocation matrix `M` is invertible and `MᵀM` positive definite.
+//!
+//! **The solve.** `MᵀM` couples two columns only where both functions live at one station, at most
+//! `p` apart round the loop. With the first `p` columns shared, no two other columns are coupled
+//! through the anchor, so they form one banded block: [`Normal::blocks`] eliminates it onto the
+//! `p` shared columns by its Schur complement (`p × p`, dense) and [`Normal::solve_columns`] solves
+//! every coordinate and order with one factorisation. That is the banded solve with a rank-`p`
+//! correction, linear in the columns. Like the open run's fit (the `attach` notes, The fit), it
+//! solves the normal equations, which square `M`'s condition number: a cage's knots round a ring
+//! are its charts' lines, one spacing per chart before refinement and halved by each refinement,
+//! so the spacings' ratios, and with them `M`'s condition, stay those of an open run's, which the
+//! same solver takes. A pivot that fails is refused as the open fit's is. Then each column's rows
+//! are solved from the coefficients exactly as on an open run.
 //!
 //! # Stops (design §5.4, §9.3)
 //!
@@ -44,17 +56,17 @@
 //! # Refusals
 //!
 //! A stop on a chart or corner the atlas lacks, off the run, or two stops out of order along it:
-//! `Invalid`, naming the stop. A closed run of even degree along (the cages here are odd), or with
-//! fewer columns than its degree and one (the ring rule makes at least `p + 2`). Nothing else for
-//! valid input.
+//! `Invalid`, naming the stop. `Unsupported`: a closed run of even degree along (every cage here is
+//! odd), or with fewer columns than its degree and one (the atlas's ring rule makes at least
+//! `p + 2`, so no valid cage reaches it). Nothing else for valid input.
 //!
 //! # Work
 //!
-//! Linear in the run's columns for the basis; the closed fit one dense factorisation of the
-//! columns' count, cubic in it, bounded by the ordered solve's `MAX_COORDINATES`.
+//! Linear in the run's columns: the basis, the banded block's factorisation (`O(n p²)`) and the
+//! `p × p` complement's, bounded by the ordered solve's `MAX_COORDINATES`; no loop depends on the
+//! data otherwise.
 //!
-//! Not upstream. Deviations: the cyclic system is solved densely rather than banded with a rank-`p`
-//! correction (the same solution; a ring has at most a few hundred columns).
+//! Not upstream. Deviations: none.
 
 use super::super::{grid_domain, invalid, Dir, Side, SplineError, SplineResult, TSpline};
 use super::run::SheetRun;
@@ -83,11 +95,13 @@ impl Periodic {
             )));
         }
         let n = knots.len().saturating_sub(1);
+        // (the atlas's ring rule makes at least `p + 2` squares round a ring: no valid cage has
+        // fewer columns here)
         if n < degree + 1 {
-            return invalid(format!(
-                "a closed run of {n} columns for degree {degree} (at least {})",
+            return Err(SplineError::Unsupported(format!(
+                "a closed run of {n} columns round a ring for degree {degree} (at least {})",
                 degree + 1
-            ));
+            )));
         }
         if knots
             .windows(2)
@@ -181,7 +195,12 @@ pub(super) fn interpolate_closed(
 ) -> SplineResult<Vec<Vec<Vec3>>> {
     let periodic = Periodic::new(strip.knots, strip.degree)?;
     let count = periodic.n;
-    let mut normal = Normal::new(count, count).map_err(solve_error)?;
+    // The cyclic normal matrix couples columns at most `p` apart round the loop: with the first
+    // `p` columns shared, the others are one banded patch (module notes).
+    let owner: Vec<Option<usize>> = (0..count)
+        .map(|a| if a < strip.degree { None } else { Some(0) })
+        .collect();
+    let mut normal = Normal::blocks(owner).map_err(solve_error)?;
     let mut sums: Vec<Vec<Vec3>> = (0..=order).map(|_| vec![Vec3::ZERO; count]).collect();
     for (&x, jet) in stations.iter().zip(jets) {
         let basis = periodic

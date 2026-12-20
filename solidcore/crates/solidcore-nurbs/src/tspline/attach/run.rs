@@ -443,9 +443,9 @@ impl TSpline {
                         ended = true;
                         break;
                     }
-                    return invalid(format!(
-                        "chart {chart}'s side {side:?} meets itself other than round a ring of charts"
-                    ));
+                    return Err(SplineError::Unsupported(format!(
+                        "chart {chart}'s side {side:?} meets itself other than round a ring of charts, which is not built"
+                    )));
                 }
                 let m2 = atlas.charts.get(next).ok_or_else(lost)?;
                 let along = along_range(&m2.grid, other);

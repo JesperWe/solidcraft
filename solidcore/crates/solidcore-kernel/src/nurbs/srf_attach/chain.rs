@@ -32,10 +32,14 @@
 //! parameters of the side and arc length is proportional between consecutive stops.
 //!
 //! **Which way a side runs round a closed chain** ([`runs_with_cycle`]; step 3 design §5.1): a
-//! closed chain has no ends to pair, its start being the side's anchor; the chain's points at a
-//! quarter and three quarters of each edge are paired with the side's points where the split puts
-//! them, once for each way round, and the way whose distances add up to less is taken, as
-//! [`runs_with_chain`] pairs ends.
+//! closed chain has no ends to pair, its start being the side's anchor; the chain's points at
+//! eighths of each edge are paired with the side's points where the split puts them, once for
+//! each way round, and the way whose distances add up to less is taken, as [`runs_with_chain`]
+//! pairs ends. Its check is the loops' turning ([`cycles_turn_alike`], design §2.3's vector area):
+//! the side's and the chain's sampled loops have vector areas `A = ½ Σ (p_i − p_0) × (p_(i+1) − p_0)`
+//! whose dot product is positive when they go round the same way. Either can be fooled by a side
+//! far from its loop or turned against it, in different ways, so the caller refuses where they
+//! disagree.
 //!
 //! Deviations: none (no upstream counterpart). Bounded: at most [`MAX_ARCS`] arcs.
 
@@ -308,6 +312,31 @@ pub fn runs_with_cycle(
     let sum =
         |a: &[Vec3], b: &[Vec3]| -> f64 { a.iter().zip(b).map(|(p, q)| (*p - *q).length()).sum() };
     sum(side_forward, chain_forward) <= sum(side_backward, chain_backward)
+}
+
+/// Whether two sampled closed loops go round the same way (module notes): the dot product of their
+/// polygons' vector areas, `Some(true)` positive, `Some(false)` negative, `None` when it is 0 or
+/// not finite (a loop with no area, such as a figure of eight, says nothing).
+#[must_use]
+pub fn cycles_turn_alike(side: &[Vec3], chain: &[Vec3]) -> Option<bool> {
+    let area = |p: &[Vec3]| -> Vec3 {
+        let Some(&o) = p.first() else {
+            return Vec3::ZERO;
+        };
+        let mut sum = Vec3::ZERO;
+        for w in p.windows(2) {
+            if let [a, b] = w {
+                sum += (*a - o).cross(*b - o);
+            }
+        }
+        sum * 0.5
+    };
+    let d = area(side).dot(area(chain));
+    if !d.is_finite() || d == 0.0 {
+        None
+    } else {
+        Some(d > 0.0)
+    }
 }
 
 #[cfg(test)]

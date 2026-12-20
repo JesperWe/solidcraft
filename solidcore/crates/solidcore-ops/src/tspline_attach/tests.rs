@@ -946,7 +946,7 @@ fn tube() -> (Brep, Vec<(usize, bool)>, usize) {
 /// T-spline Surface step 3, closed runs (design §5.1; Appendix C, item 1): a ring of four charts of
 /// two spans, three spans up from z = 40 over the tube's circle (each chart a quarter turn, from
 /// angle 0 at chart 0's start), its inner side, a closed run, attached at G0, G1 and G2 to the
-/// tube's top edge, a closed chain of one edge from the anchor's vertex. The way round is read from
+/// tube's top edge, a closed chain from the anchor's vertex, which a stop names. The way round is read from
 /// the chain (the side runs anticlockwise, whichever way the edge does): at the run's quarter,
 /// chart 1's start, the side is the circle's point at 90°. The order holds exactly; every join's
 /// columns agree to rounding before they are made one, the wrap pair's at the anchor included;
@@ -995,7 +995,18 @@ fn a_ring_s_closed_side_attaches_round_a_circle() {
             chain: top.clone(),
             pins: Vec::new(),
         };
-        let out = attached_sheet_on(&ts, &[(2, tie)]).unwrap();
+        // the anchor, chart 0's corner (s₀, t₀), pinned to the chain's first vertex
+        let anchor = TieLayout {
+            stops: vec![(
+                0,
+                Stop {
+                    chart: 0,
+                    pin: StopPin::Corner(0),
+                },
+            )],
+            bisect: Vec::new(),
+        };
+        let out = attached_sheet_with(&ts, &[(2, tie)], &[anchor]).unwrap();
         let seam = &out.seams[0];
         assert_eq!((seam.chart, seam.side), (0, Side::T0), "named by chart 0");
         assert!(seam.exact, "G{order}: {seam:?}");

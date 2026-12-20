@@ -458,10 +458,37 @@ fn a_side_of_a_polygon_is_two_chart_sides_through_a_join() {
     assert!(!run.closed && !run.meets_itself());
 }
 
-/// A ring of four charts of two spans round a hole, three spans deep, every point moved by a
+/// A ring of four charts round a hole, each on the lines `lines` along it (from 0 to 2) and three
+/// spans deep, its points on the square ring of `super::super::tests::ring`, every point moved by a
 /// seeded amount (up to 0.1 along x and y and ½ along z), weights 1.
-fn ring_cage(seed: u64) -> TSpline {
-    let ts = super::super::tests::ring(4, 2, &[-1.0, 0.0, 1.0, 2.0, 3.0, 4.0]);
+fn ring_cage(seed: u64, lines: &[f64]) -> TSpline {
+    let rows = [-1.0, 0.0, 1.0, 2.0, 3.0, 4.0];
+    let defs: Vec<crate::tspline::ChartDef> = (0..4).map(|_| tensor_def(lines, &rows)).collect();
+    let joins: Vec<crate::tspline::Join> = (0..4)
+        .map(|k| crate::tspline::Join {
+            a: (k, Side::S1),
+            b: ((k + 1) % 4, Side::S0),
+        })
+        .collect();
+    let points: Vec<Vec<HPoint>> = defs
+        .iter()
+        .enumerate()
+        .map(|(k, d)| {
+            grid_points(d, |s, t| {
+                // a point a join shares has one `a`, bit for bit (8 = 0 on the square's corner)
+                let a = (k as f64 * 2.0 + s) / 8.0;
+                let (x, y) = match (4.0 * a) as u32 {
+                    0 => (8.0 * a - 1.0, -1.0),
+                    1 => (1.0, 8.0 * (a - 0.25) - 1.0),
+                    2 => (1.0 - 8.0 * (a - 0.5), 1.0),
+                    _ => (-1.0, 1.0 - 8.0 * (a - 0.75)),
+                };
+                let r = 3.0 + t;
+                HPoint::weighted(Vec3::new(r * x, r * y, 0.5 * t * t), 1.0)
+            })
+        })
+        .collect();
+    let ts = TSpline::from_chart_points([3, 3], &defs, &joins, &points).unwrap();
     let mut rng = Lcg(seed);
     let ctrl: Vec<HPoint> = ts
         .homogeneous()
@@ -485,84 +512,94 @@ fn ring_cage(seed: u64) -> TSpline {
 /// joined sides. The rule adds nothing (the band holds on every part, the run closing on
 /// itself), and its stations are its eight knots, the anchor once. Fitted at G0, G1 and G2 to
 /// another ring's jets, it meets them at every station and at the anchor read on its last chart
-/// (u = 8), locking its eight columns' frame and edge rows (and first inner row at G2). Stops: chart
-/// 2's corner at the join (s₀, t₀) is u = 4, its line s = 1 is u = 5; a stop on a joined side, on a
-/// missing chart, or behind the one before is refused.
+/// (u = 8), locking its eight columns' frame and edge rows (and first inner row at G2), and its free
+/// row closes at the anchor. All of it on uniform knots and on knots of two spacings (each chart's
+/// lines at 0, ½ and 2), where the periodic interpolation is unique too (the `loops` notes). Stops:
+/// chart 2's corner at the join (s₀, t₀) is u = 4, its line 1 is u = 4 + its value; a stop on a
+/// joined side, on a missing chart, or behind the one before is refused.
 #[test]
 fn a_ring_s_side_is_a_closed_run_fitted_round_its_loop() {
-    let target = ring_cage(71);
-    let start = ring_cage(72);
-    let run = start.sheet_run(2, Side::T0).unwrap();
-    assert!(run.closed && !run.meets_itself());
-    assert_eq!((run.chart, run.side), (0, Side::T0));
-    let parts: Vec<usize> = run.parts.iter().map(|p| p.chart).collect();
-    assert_eq!(parts, [0, 1, 2, 3]);
-    assert!(run.parts.iter().all(|p| p.side == Side::T0 && !p.reversed));
-    assert_eq!(run.range(), [0.0, 8.0]);
-    assert_eq!(run.joins(), [2.0, 4.0, 6.0]);
-    assert_eq!(run.ends, [(0, Side::S0), (3, Side::S1)]);
-    let (ruled, report) = start.attach_rule_report(&[(1, Side::T0, 2)]).unwrap();
-    assert_eq!(ruled, start, "the band holds round the loop");
-    assert_eq!(report, crate::tspline::SplitReport::default());
-    let stations = start.side_stations_on(0, Side::T0).unwrap();
-    assert_eq!(stations, [0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0]);
-    let mut at: Vec<f64> = stations.clone();
-    at.push(8.0);
-    let jets: Vec<[[f64; 3]; 3]> = stations
-        .iter()
-        .map(|&u| run_jet(&target, &run, u).map(Into::into))
-        .collect();
-    let anchor = run_jet(&target, &run, 0.0);
-    for order in 0..=2 {
-        let fit = start.fit_sides_on(&[(0, Side::T0, order, &jets)]).unwrap();
-        assert_eq!(fit.weights(), start.weights());
-        for &u in &at {
-            let want = if u == 8.0 {
-                anchor
-            } else {
-                run_jet(&target, &run, u)
-            };
-            let got = run_jet(&fit, &run, u);
-            for (j, (g, w)) in got.iter().zip(&want).enumerate().take(order + 1) {
-                let off = g.dist(*w);
-                assert!(off < 1e-8, "G{order} at {u}: derivative {j} is {off} off");
+    for lines in [[0.0, 1.0, 2.0], [0.0, 0.5, 2.0]] {
+        let target = ring_cage(71, &lines);
+        let start = ring_cage(72, &lines);
+        let run = start.sheet_run(2, Side::T0).unwrap();
+        assert!(run.closed && !run.meets_itself());
+        assert_eq!((run.chart, run.side), (0, Side::T0));
+        let parts: Vec<usize> = run.parts.iter().map(|p| p.chart).collect();
+        assert_eq!(parts, [0, 1, 2, 3]);
+        assert!(run.parts.iter().all(|p| p.side == Side::T0 && !p.reversed));
+        assert_eq!(run.range(), [0.0, 8.0]);
+        assert_eq!(run.joins(), [2.0, 4.0, 6.0]);
+        assert_eq!(run.ends, [(0, Side::S0), (3, Side::S1)]);
+        let (ruled, report) = start.attach_rule_report(&[(1, Side::T0, 2)]).unwrap();
+        assert_eq!(ruled, start, "{lines:?}: the band holds round the loop");
+        assert_eq!(report, crate::tspline::SplitReport::default());
+        let stations = start.side_stations_on(0, Side::T0).unwrap();
+        let knots: Vec<f64> = (0..4)
+            .flat_map(|k| [2.0 * f64::from(k) + lines[0], 2.0 * f64::from(k) + lines[1]])
+            .collect();
+        assert_eq!(stations, knots, "{lines:?}: the knots, the anchor once");
+        let mut at: Vec<f64> = stations.clone();
+        at.push(8.0);
+        let jets: Vec<[[f64; 3]; 3]> = stations
+            .iter()
+            .map(|&u| run_jet(&target, &run, u).map(Into::into))
+            .collect();
+        let anchor = run_jet(&target, &run, 0.0);
+        for order in 0..=2 {
+            let fit = start.fit_sides_on(&[(0, Side::T0, order, &jets)]).unwrap();
+            assert_eq!(fit.weights(), start.weights());
+            for &u in &at {
+                let want = if u == 8.0 {
+                    anchor
+                } else {
+                    run_jet(&target, &run, u)
+                };
+                let got = run_jet(&fit, &run, u);
+                for (j, (g, w)) in got.iter().zip(&want).enumerate().take(order + 1) {
+                    let off = g.dist(*w);
+                    assert!(
+                        off < 1e-8,
+                        "{lines:?}, G{order} at {u}: derivative {j} is {off} off"
+                    );
+                }
             }
+            let rows = if order == 2 { 3 } else { 2 };
+            let locked = fit.locked_on(&[(3, Side::T0, order)]);
+            assert_eq!(locked.iter().filter(|&&f| f).count(), rows * 8, "G{order}");
+            let free = fit
+                .free_direction_on(0, Side::T0, order.max(1), 8.0)
+                .unwrap();
+            let again = fit
+                .free_direction_on(0, Side::T0, order.max(1), 0.0)
+                .unwrap();
+            let gap: f64 = free.iter().zip(&again).map(|(a, b)| (a - b).abs()).sum();
+            assert!(gap < 1e-9, "the free row closes at the anchor: {gap}");
         }
-        let rows = if order == 2 { 3 } else { 2 };
-        let locked = fit.locked_on(&[(3, Side::T0, order)]);
-        assert_eq!(locked.iter().filter(|&&f| f).count(), rows * 8, "G{order}");
-        let free = fit
-            .free_direction_on(0, Side::T0, order.max(1), 8.0)
-            .unwrap();
-        let again = fit
-            .free_direction_on(0, Side::T0, order.max(1), 0.0)
-            .unwrap();
-        let gap: f64 = free.iter().zip(&again).map(|(a, b)| (a - b).abs()).sum();
-        assert!(gap < 1e-9, "the free row closes at the anchor: {gap}");
-    }
-    let stop = |chart: usize, pin: StopPin| Stop { chart, pin };
-    assert_eq!(
-        start
-            .run_stops(
-                &run,
-                &[
-                    stop(2, StopPin::Corner(0)),
-                    stop(2, StopPin::Line(Side::T0, 1))
-                ]
-            )
-            .unwrap(),
-        [4.0, 5.0]
-    );
-    for bad in [
-        vec![stop(2, StopPin::Line(Side::S0, 1))],
-        vec![stop(7, StopPin::Corner(0))],
-        vec![stop(2, StopPin::Corner(4))],
-        vec![stop(3, StopPin::Corner(0)), stop(2, StopPin::Corner(0))],
-    ] {
-        assert!(
-            matches!(start.run_stops(&run, &bad), Err(SplineError::Invalid(_))),
-            "{bad:?}"
+        let stop = |chart: usize, pin: StopPin| Stop { chart, pin };
+        assert_eq!(
+            start
+                .run_stops(
+                    &run,
+                    &[
+                        stop(2, StopPin::Corner(0)),
+                        stop(2, StopPin::Line(Side::T0, 1))
+                    ]
+                )
+                .unwrap(),
+            [4.0, 4.0 + lines[1]]
         );
+        for bad in [
+            vec![stop(2, StopPin::Line(Side::S0, 1))],
+            vec![stop(7, StopPin::Corner(0))],
+            vec![stop(2, StopPin::Corner(4))],
+            vec![stop(3, StopPin::Corner(0)), stop(2, StopPin::Corner(0))],
+        ] {
+            assert!(
+                matches!(start.run_stops(&run, &bad), Err(SplineError::Invalid(_))),
+                "{bad:?}"
+            );
+        }
     }
 }
 

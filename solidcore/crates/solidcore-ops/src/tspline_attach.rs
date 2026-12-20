@@ -81,13 +81,17 @@
 //! charts) or meets itself at one corner (`SheetRun::meets_itself`, the corner ring's run from its
 //! corner round to it) takes a closed chain, and only such a tie does: an open run still refuses a
 //! closed chain (today's message), and a closed or self-meeting run refuses an open one, naming the
-//! side. A closed chain is given from its anchor: its first edge starts at the target vertex the
-//! run's anchor (or its corner) is pinned to; the rotation to it is the caller's, which reads the
-//! anchor's stop. It is read in two steps, with no geometry computed here:
+//! side. A closed chain is turned to start at the target vertex the run's anchor is pinned to: the
+//! vertex a stop at the anchor names (`TieLayout::stops`); a chain of one edge has only that vertex;
+//! a chain of several edges with no anchor stop is refused, naming the side, since starting it
+//! anywhere else would twist the strips round the loop. It is read in two steps, with no geometry
+//! computed here:
 //! - **pairing:** which way the side runs round the chain, by the kernel's `chain::runs_with_cycle`
-//!   (the chain's points at a quarter and three quarters of each edge against the side's points
-//!   where the split puts them, each way round); `chain::runs_with_chain`, which pairs two ends,
-//!   is not used;
+//!   (the chain's points at eighths of each edge against the side's points where the split puts
+//!   them, each way round), checked against the loops' turning (`chain::cycles_turn_alike`, the
+//!   vector areas of design §2.3); where the two disagree (a side far from its loop or turned
+//!   against it) the side is refused by name; `chain::runs_with_chain`, which pairs two ends, is not
+//!   used;
 //! - **split points:** `chain::split_points` (or `split_points_pinned` with stops) on the chain from
 //!   the anchor with `range = [u_anchor, u_anchor + period]`, its last value the anchor one period
 //!   on, arc length proportional between stops.
@@ -97,11 +101,13 @@
 //! made one point there by `loops::meet_at_wrap`. Its faces follow as for an open run, except that
 //! the wrap pair at the anchor (the last face, the first) shares its column by
 //! `share_column_scaled(last, first, K)`, its measured mismatch, after the scaling, joining
-//! [`SideSeam::join_mismatch`]. A self-meeting run's corner is solved with its one plan read at its
-//! two ends (`corner_solve` unchanged), its corner face's two versions made one by `corner_block`
-//! as any corner's. Per tie, a [`TieLayout`] may pin the run's join points or chart lines to chain
-//! vertices (stops, design §5.4) and name the chain's vertices that are kinks of the loop, where
-//! the cross direction is the bisector (design §5.5).
+//! [`SideSeam::join_mismatch`]. A self-meeting run's corner would be solved with its one plan read
+//! at its two ends (`corner_solve` unchanged), its corner face's two versions made one by
+//! `corner_block` as any corner's: that wiring is in place, but such a side is refused by name until
+//! its layout (Fill's corner ring) builds and tests it. Per tie, a [`TieLayout`] may pin the run's
+//! join points or chart lines to chain vertices (stops, design §5.4) and name the chain's vertices
+//! that are kinks of the loop, with the loop's G0 bisector there, which the G1/G2 cross direction
+//! follows (design §5.5).
 //!
 //! Not upstream. Deviations: none (no upstream counterpart). A rational pcurve is not read as
 //! an iso line (its edge is then classified by its surface kind). A converted conic's spline
@@ -183,8 +189,9 @@ pub struct TieLayout {
     /// line of the run), in order along the chain.
     pub stops: Vec<(usize, Stop)>,
     /// The vertices of the chain that are kinks of the loop (split points, passed reflex
-    /// vertices): there each piece's G1/G2 cross direction is the bisector of the interior angle.
-    pub bisect: Vec<usize>,
+    /// vertices), each with the loop's G0 bisector there (the kernel's `loops::kink_bisector`):
+    /// each piece's G1/G2 cross direction there is that bisector projected into its tangent plane.
+    pub bisect: Vec<(usize, [f64; 3])>,
 }
 
 /// How one attached side meets its chain.
@@ -437,6 +444,12 @@ enum Cause {
     Closed,
     /// Its chain is open, and its run goes round back to where it starts.
     Open,
+    /// Its run is closed, its chain has several edges, and no stop names the anchor's vertex.
+    Anchor,
+    /// The ways round its closed chain read by distances and by vector areas disagree.
+    Orientation,
+    /// Its run goes from a sheet corner round to the same corner (not built yet).
+    MeetsItself,
     /// Its order is above G2.
     Order,
     /// Its weights stay non-positive past the halving bound.
@@ -482,6 +495,42 @@ fn side_refusal(side: Side, cause: Cause) -> Error {
         }
         (Side::T1, Cause::Open) => {
             "side T1: it goes round the sheet back to where it starts, so its chain of edges must be a closed loop"
+        }
+        (Side::S0, Cause::Anchor) => {
+            "side S0: it goes round a loop, so its chain of edges must start at the side's anchor: give the anchor's stop, naming the vertex it starts at"
+        }
+        (Side::S1, Cause::Anchor) => {
+            "side S1: it goes round a loop, so its chain of edges must start at the side's anchor: give the anchor's stop, naming the vertex it starts at"
+        }
+        (Side::T0, Cause::Anchor) => {
+            "side T0: it goes round a loop, so its chain of edges must start at the side's anchor: give the anchor's stop, naming the vertex it starts at"
+        }
+        (Side::T1, Cause::Anchor) => {
+            "side T1: it goes round a loop, so its chain of edges must start at the side's anchor: give the anchor's stop, naming the vertex it starts at"
+        }
+        (Side::S0, Cause::Orientation) => {
+            "side S0: which way it runs round its loop of edges is unclear (the sheet's side is far from the loop or turned against it): bring the side close to the loop"
+        }
+        (Side::S1, Cause::Orientation) => {
+            "side S1: which way it runs round its loop of edges is unclear (the sheet's side is far from the loop or turned against it): bring the side close to the loop"
+        }
+        (Side::T0, Cause::Orientation) => {
+            "side T0: which way it runs round its loop of edges is unclear (the sheet's side is far from the loop or turned against it): bring the side close to the loop"
+        }
+        (Side::T1, Cause::Orientation) => {
+            "side T1: which way it runs round its loop of edges is unclear (the sheet's side is far from the loop or turned against it): bring the side close to the loop"
+        }
+        (Side::S0, Cause::MeetsItself) => {
+            "side S0: it goes from a corner of the sheet round to the same corner, which is not built yet"
+        }
+        (Side::S1, Cause::MeetsItself) => {
+            "side S1: it goes from a corner of the sheet round to the same corner, which is not built yet"
+        }
+        (Side::T0, Cause::MeetsItself) => {
+            "side T0: it goes from a corner of the sheet round to the same corner, which is not built yet"
+        }
+        (Side::T1, Cause::MeetsItself) => {
+            "side T1: it goes from a corner of the sheet round to the same corner, which is not built yet"
         }
         (Side::S0, Cause::Order) => "side S0: an order above G2 (G0 to G2)",
         (Side::S1, Cause::Order) => "side S1: an order above G2 (G0 to G2)",
@@ -640,9 +689,9 @@ struct SideWork {
     cuts: Vec<((usize, Side), Vec<f64>)>,
     /// Whether the sheet has several charts, so its refusals name the chart.
     atlas: bool,
-    /// Per vertex of the chain in the side's order (`splits`), whether it is a kink of the loop
-    /// whose cross direction is the bisector ([`TieLayout::bisect`]).
-    bisect: Vec<bool>,
+    /// Per vertex of the chain in the side's order (`splits`), the loop's G0 bisector where it is
+    /// a kink ([`TieLayout::bisect`]).
+    bisect: Vec<Option<Vec3>>,
     /// A closed run's `K` at its anchor, once its plan is made (module notes).
     wrap: Option<f64>,
 }
@@ -853,29 +902,88 @@ fn read_side(
     else {
         return Err(Error::Argument);
     };
-    let cycle = run.closed || run.meets_itself();
+    let atlas = ts.chart_count() > 1;
+    let refuse = |cause: Cause| charted(atlas.then_some(run.chart), side_refusal(tie.side, cause));
+    // a run from a corner round to it is wired (module notes) but not built until its layout is
+    if run.meets_itself() {
+        return Err(refuse(Cause::MeetsItself));
+    }
+    let cycle = run.closed;
     if (start == end) != cycle {
-        let atlas = ts.chart_count() > 1;
         let cause = if start == end {
             Cause::Closed
         } else {
             Cause::Open
         };
-        return Err(charted(
-            atlas.then_some(run.chart),
-            side_refusal(tie.side, cause),
-        ));
+        return Err(refuse(cause));
     }
     let [lo, hi] = run.range();
-    // a cycle's way round, from its edges' curves (module notes); an open side's ends paired with
-    // the chain's ends
-    let (with_chain, mut curves) = if cycle {
-        let mut curves = Vec::new();
-        for &(_, e, _, _, _) in &links {
-            let edge = target.edges.get(e).ok_or(Error::Argument)?;
-            curves.push(Some(edge_curve(edge)?));
+    let n = links.len();
+    // the layout's stops read on the run, and its kinks, by the chain's vertices as given
+    let mut stops: Vec<(usize, f64)> = Vec::new();
+    let mut kinks: Vec<(usize, Vec3)> = Vec::new();
+    if let Some(layout) = layout {
+        for &(i, stop) in &layout.stops {
+            if i > n {
+                return Err(Error::Argument);
+            }
+            let u = ts
+                .run_stops(&run, &[stop])
+                .map_err(|e| cage(&e))?
+                .first()
+                .copied()
+                .ok_or(Error::Argument)?;
+            stops.push((i, u));
         }
-        (cycle_runs_with_chain(ts, &run, &links, &curves)?, curves)
+        for &(i, b) in &layout.bisect {
+            if i > n {
+                return Err(Error::Argument);
+            }
+            kinks.push((i, Vec3::from(b)));
+        }
+    }
+    // a closed chain turned to start at the anchor's vertex, which a stop names (module notes); a
+    // chain of one edge has no other vertex to start at
+    if cycle {
+        let anchor = stops
+            .iter()
+            .find(|&&(_, u)| u == lo || u == hi)
+            .map(|&(i, _)| i);
+        let shift = match anchor {
+            Some(i) => i.checked_rem(n).ok_or(Error::Argument)?,
+            None if n == 1 => 0,
+            None => return Err(refuse(Cause::Anchor)),
+        };
+        if shift > 0 {
+            links = links
+                .iter()
+                .skip(shift)
+                .chain(links.iter().take(shift))
+                .copied()
+                .collect();
+            let moved = |i: usize| (i + n - shift).checked_rem(n).ok_or(Error::Argument);
+            for (i, _) in &mut stops {
+                *i = moved(*i)?;
+            }
+            for (i, _) in &mut kinks {
+                *i = moved(*i)?;
+            }
+        }
+    }
+    // a cycle's way round, from its edges' curves (module notes); an open side's ends paired with
+    // the chain's ends. `curves` are by the edges' places in the chain as the tie gives it.
+    let (with_chain, mut curves) = if cycle {
+        let mut curves: Vec<Option<(NurbsCurve, bool)>> = tie.chain.iter().map(|_| None).collect();
+        for &(k, e, _, _, _) in &links {
+            let edge = target.edges.get(e).ok_or(Error::Argument)?;
+            if let Some(slot) = curves.get_mut(k) {
+                *slot = Some(edge_curve(edge)?);
+            }
+        }
+        let Some(with_chain) = cycle_runs_with_chain(ts, &run, &links, &curves)? else {
+            return Err(refuse(Cause::Orientation));
+        };
+        (with_chain, curves)
     } else {
         let (p0, p1) = (side_point(ts, &run, lo)?, side_point(ts, &run, hi)?);
         let ((c0, _), (c1, _)) = (vertex(target, start)?, vertex(target, end)?);
@@ -926,43 +1034,29 @@ fn read_side(
     }
     // the layout's vertices in the side's order: the chain's vertex `i` is the side's `i`, or
     // `n - i` where the side runs against the chain
-    let n = links.len();
-    let in_side = |i: usize| -> Result<usize> {
-        if i > n {
-            return Err(Error::Argument);
+    let in_side = |i: usize| if with_chain { i } else { n - i };
+    let mut bisect: Vec<Option<Vec3>> = vec![None; n + 1];
+    for &(i, b) in &kinks {
+        let k = in_side(i);
+        if let Some(slot) = bisect.get_mut(k) {
+            *slot = Some(b);
         }
-        Ok(if with_chain { i } else { n - i })
-    };
-    let mut bisect = vec![false; n + 1];
-    let mut pins: Vec<(usize, f64)> = Vec::new();
-    if let Some(layout) = layout {
-        for &i in &layout.bisect {
-            let k = in_side(i)?;
-            if let Some(flag) = bisect.get_mut(k) {
-                *flag = true;
-            }
-            // a cycle's anchor is the side's start and its end
-            if cycle && (k == 0 || k == n) {
-                if let Some(flag) = bisect.get_mut(n - k) {
-                    *flag = true;
-                }
+        // a cycle's anchor is the side's start and its end
+        if cycle && (k == 0 || k == n) {
+            if let Some(slot) = bisect.get_mut(n - k) {
+                *slot = Some(b);
             }
         }
-        for &(i, stop) in &layout.stops {
-            let k = in_side(i)?;
-            let u = ts
-                .run_stops(&run, &[stop])
-                .map_err(|e| cage(&e))?
-                .first()
-                .copied()
-                .ok_or(Error::Argument)?;
-            // on a cycle the anchor's stop is the side's start (or, read at its end, its end)
-            let k = if cycle && k == n && u == lo { 0 } else { k };
-            let k = if cycle && k == 0 && u == hi { n } else { k };
-            pins.push((k, u));
-        }
-        pins.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
     }
+    let mut pins: Vec<(usize, f64)> = Vec::new();
+    for &(i, u) in &stops {
+        let k = in_side(i);
+        // on a cycle the anchor's stop is the side's start (or, read at its end, its end)
+        let k = if cycle && k == n && u == lo { 0 } else { k };
+        let k = if cycle && k == 0 && u == hi { n } else { k };
+        pins.push((k, u));
+    }
+    pins.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
     let curves: Vec<&NurbsCurve> = edges.iter().map(|e| &e.curve).collect();
     let placed = chain::split_points_pinned(&curves, [lo, hi], &pins).map_err(status)?;
     let (splits, cuts) = cut_at(&run, &placed);
@@ -982,22 +1076,30 @@ fn read_side(
 }
 
 /// The fractions of each edge a cycle's way round is read at (module notes).
-const QUARTERS: [f64; 2] = [0.25, 0.75];
+const EIGHTHS: [f64; 8] = [0.0, 0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875];
 
-/// Whether a closed chain runs with its cycle side (module notes): the chain's points at
-/// [`QUARTERS`] of each edge, in the chain's order and the other way round, against the side's
-/// points where the split puts them each way, compared by the kernel's `runs_with_cycle`.
-/// `links` are `(place, edge, runs, from, to)` in the chain's order; `curves` their curves.
+/// Which way a closed chain runs round its cycle side (module notes): the chain's points at
+/// [`EIGHTHS`] of each edge, in the chain's order and the other way round, against the side's
+/// points where the split puts them each way, compared by the kernel's `runs_with_cycle`, and
+/// the two loops' turning, compared by `cycles_turn_alike`. `None` when the two disagree.
+/// `links` are `(place, edge, runs, from, to)` in the chain's order from its anchor; `curves`
+/// their curves by place.
 fn cycle_runs_with_chain(
     ts: &TSpline,
     run: &SheetRun,
     links: &[(usize, usize, bool, usize, usize)],
     curves: &[Option<(NurbsCurve, bool)>],
-) -> Result<bool> {
+) -> Result<Option<bool>> {
     let [lo, hi] = run.range();
-    let list: Vec<&NurbsCurve> = curves
+    let list: Vec<&NurbsCurve> = links
         .iter()
-        .map(|c| c.as_ref().map(|(c, _)| c).ok_or(Error::Argument))
+        .map(|&(k, ..)| {
+            curves
+                .get(k)
+                .and_then(|c| c.as_ref())
+                .map(|(c, _)| c)
+                .ok_or(Error::Argument)
+        })
         .collect::<Result<_>>()?;
     let back: Vec<&NurbsCurve> = list.iter().rev().copied().collect();
     let placed = [
@@ -1017,7 +1119,7 @@ fn cycle_runs_with_chain(
             };
             let along = runs == (way == 0);
             let (a, b) = curve.param_bounds();
-            for q in QUARTERS {
+            for q in EIGHTHS {
                 let t = if along {
                     params::lerp(a, b, q)
                 } else {
@@ -1031,7 +1133,11 @@ fn cycle_runs_with_chain(
         }
     }
     let [(sf, cf), (sb, cb)] = &points;
-    Ok(chain::runs_with_cycle(sf, cf, sb, cb))
+    let by_distance = chain::runs_with_cycle(sf, cf, sb, cb);
+    Ok(match chain::cycles_turn_alike(sf, cf) {
+        Some(by_area) if by_area != by_distance => None,
+        _ => Some(by_distance),
+    })
 }
 
 /// Split points per part of a run, keyed by `(chart, side)`, in that chart's own values.
@@ -1705,7 +1811,7 @@ fn plan_of(
             .splits
             .iter()
             .zip(&w.bisect)
-            .any(|(&x, &flag)| flag && x == u);
+            .find_map(|(&x, &b)| if x == u { b } else { None });
         vertices.push(Vertex {
             d_free,
             fade,
