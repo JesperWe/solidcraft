@@ -2254,6 +2254,22 @@ impl Surface {
             .and_then(|net| net.piece_points(uv_domain)))
     }
 
+    /// Whether the surface is of a kind [`Surface::certified_net`] gives a net for (made when
+    /// missing): a B-spline, cone, sphere, torus, surface of revolution or of extrusion. Read
+    /// by its kind alone, so nothing is made: a caller asks first, before work that only a
+    /// certified net turns into an answer (not upstream).
+    pub(crate) fn has_certified_net(&self) -> bool {
+        matches!(
+            self.kind(),
+            SurfaceKind::BSpline(_)
+                | SurfaceKind::Cone(_)
+                | SurfaceKind::Sphere(_)
+                | SurfaceKind::Torus(_)
+                | SurfaceKind::SurfOfRevolution(_)
+                | SurfaceKind::SurfOfExtrusion(_)
+        )
+    }
+
     /// The net the surface is evaluated on, for the kinds whose net is the surface: a
     /// B-spline's own, or the NURB of a cone, sphere, torus, surface of revolution or
     /// surface of extrusion, made when missing; `None` for every other kind (not upstream;
@@ -2267,6 +2283,9 @@ impl Surface {
     ///
     /// Those of making a missing NURB.
     pub(crate) fn certified_net(&self, k: &Kernel) -> Result<Option<Cow<'_, BSplineSurface>>> {
+        if !self.has_certified_net() {
+            return Ok(None);
+        }
         Ok(match self.kind() {
             SurfaceKind::BSpline(s) => Some(Cow::Borrowed(s)),
             SurfaceKind::Cone(_)

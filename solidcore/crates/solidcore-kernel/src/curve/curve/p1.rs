@@ -334,6 +334,10 @@ pub struct SpanAccuracy {
     pub max_dist: f64,
 }
 
+/// How many of the fitted interval's length a span is at the shortest that
+/// [`test_span_accuracy`] tests: a shorter one passes untested (upstream's `1500.0`).
+const FIT_MIN_STEP: f64 = 1500.0;
+
 /// `sm_TestSpanAccuracy`: whether the Hermite span between `last` and `curr`
 /// (position, first derivative at the parameters `last_t`, `curr_t`) lies within
 /// `approx_tol` of `curve` at 3 samples (7 when the span is forced to pass: shorter
@@ -372,7 +376,7 @@ pub fn test_span_accuracy(
     let mut force_pass = false;
     let this_span = curr_t - last_t;
     let t_scale = 1.0 + curr_t.abs();
-    let min_step = 1500.0;
+    let min_step = FIT_MIN_STEP;
     let mut num_test_points: u32 = 3;
 
     // when span is getting very small - just pass it
@@ -592,6 +596,21 @@ impl Curve {
                 achieved_tol: None,
             });
         }
+
+        // (not upstream) A span between two breaks whose whole image lies within a hundredth
+        // of the tolerance of its start (the test the lift makes of a degenerate segment) is
+        // no span the fit can tell from a point: its break is dropped and the span merged into
+        // its neighbour (at the curve's end, the break before the end), whose accuracy is
+        // tested as any span's. Kept, its Hermite piece had a triple knot at each end and four
+        // coincident control points: a face domain 3.3e-12 past its surface's end gave an iso
+        // curve's fit a break that far before the end (the owner's pipe-e2e.sc, 2026-12-20).
+        let merged = if self.dim() == 3 {
+            let range = (last - first).abs();
+            resolvable_breaks(k, self, breaks, approx_tol_3d / 100.0, range / FIT_MIN_STEP)?
+        } else {
+            breaks.to_vec()
+        };
+        let breaks = merged.as_slice();
 
         // the length of the range the breaks cover (first to last, for breaks in
         // order): test_span_accuracy's shortest tested span is relative to it
@@ -2701,6 +2720,64 @@ impl Curve {
     }
 }
 
+/// `breaks` (in order) less those that bound a span the fit cannot resolve: a span all ten
+/// of whose sample points lie within `floor` of its start (the lift's test of a degenerate
+/// segment, `Surface::lift_curve`), and which is shorter than `shortest` (the shortest span the
+/// fit tests, [`FIT_MIN_STEP`] of the fitted range, below which it passes spans untested),
+/// loses its end break, or, as the last span, the break before the end, so the curve's ends
+/// stay. Every other break is kept as given, bit for bit. A `floor` or `shortest` that is not
+/// positive, or two breaks, keep them all. For a 3D curve only (`floor` is a 3D distance).
+/// Not upstream.
+///
+/// # Errors
+///
+/// Those of the evaluations.
+fn resolvable_breaks(
+    k: &Kernel,
+    curve: &Curve,
+    breaks: &[f64],
+    floor: f64,
+    shortest: f64,
+) -> Result<Vec<f64>> {
+    if floor.is_nan() || floor <= 0.0 || shortest.is_nan() || shortest <= 0.0 || breaks.len() <= 2 {
+        return Ok(breaks.to_vec());
+    }
+    // whether the span [a, b] is a point to the fit: shorter than the shortest span it tests,
+    // and its whole image within `floor` of its start
+    let unresolved = |a: f64, b: f64| -> Result<bool> {
+        if (b - a).abs() >= shortest {
+            return Ok(false);
+        }
+        let start = curve.evaluate_point(k, a)?;
+        for ii in 1..=10_u32 {
+            let t = a + (b - a) * f64::from(ii) / 10.0;
+            if curve.evaluate_point(k, t)?.distance(start) > floor {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    };
+    let mut out: Vec<f64> = Vec::with_capacity(breaks.len());
+    let last_at = breaks.len() - 1;
+    for (i, &b) in breaks.iter().enumerate() {
+        let Some(&prev) = out.last() else {
+            out.push(b);
+            continue;
+        };
+        if !unresolved(prev, b)? {
+            out.push(b);
+        } else if i == last_at && out.len() > 1 {
+            // the last span: the curve ends at its end, so the break before it goes
+            out.pop();
+            out.push(b);
+        } else if i == last_at {
+            // nothing but the first break before it: the two ends stay
+            out.push(b);
+        }
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2824,6 +2901,39 @@ mod tests {
             format!("{:?}", enormous.curve),
             format!("{:?}", natural.curve)
         );
+    }
+
+    /// A break a rounding hair (3e-12) beside the curve's end or start, as a face domain 3.3e-12
+    /// past its surface's end put at the end of an iso curve's breaks (the owner's pipe-e2e.sc,
+    /// 2026-12-20): the fit's pieces are cubic Hermite spans with a triple knot at each break,
+    /// so kept, that break made a span 3e-12 wide whose four control points coincide (the
+    /// check's cusp and repeated control points). Its span lies within a hundredth of the
+    /// tolerance of its start, so the break goes: the fit spans the curve's own ends, its
+    /// narrowest span far wider than the hair, and its ends where they were.
+    #[test]
+    fn a_break_a_hair_beside_an_end_makes_no_sliver_span() {
+        let k = Kernel::default();
+        let c = Curve::from(
+            BSplineCurve::create_line_segment(3, Vec3::ZERO, Vec3::new(10.0, 0.0, 0.0)).unwrap(),
+        );
+        let opts = ApproximateCurveOptions {
+            create_analytics: false,
+            match_parameterization: true,
+            just_copy_bsplines: false,
+        };
+        for breaks in [[0.0, 1.0 - 3e-12, 1.0], [0.0, 3e-12, 1.0]] {
+            let fit = c.approximate_curve_base(&k, &breaks, 1e-5, &opts).unwrap();
+            let (knots, _) = fit.curve.knots(&k, None).unwrap();
+            let narrowest = knots
+                .windows(2)
+                .map(|w| w[1] - w[0])
+                .fold(f64::INFINITY, f64::min);
+            assert!(narrowest > 1e-6, "breaks {breaks:?}: knots {knots:?}");
+            assert_eq!(
+                fit.curve.natural_interval(),
+                Extent1d::from_min_max(0.0, 1.0)
+            );
+        }
     }
 
     #[test]

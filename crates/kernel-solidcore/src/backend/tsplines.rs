@@ -19,6 +19,15 @@
 //! to `solidcore_ops::tspline_attach::attached_sheet_ordered` by its place in the chain; one that
 //! names no edge of the chain is refused. With no such edge every side is built as before.
 //!
+//! A fill (`tspline_fill`, step 3 design §2–§6) is solidcore-ops' `tspline_fill::fill_on` once:
+//! the picks' edges made one loop there (`rim_loop`), laid out, started, attached and, with Join,
+//! sewn with its history. Its refusals keep solidcore's words. The offsets a design saves are taken
+//! from the start on the cage's own grid (`fill_start_on`, at unit weights: a weight is the user's
+//! shaping), per free point. A saved fill rebuilds as that start plus its offsets, given to
+//! `fill_on`, which refits the locked rows and sews it in as a new fill; a cage split, merged or
+//! reweighted is rebased (`tspline_fill_rebase`): closed under its sides' attach rule, its start
+//! solved, its offsets the absolute points less the start, so its shape does not move.
+//!
 //! A cage point's weight changes through `TSpline::weighted_by`, its safe factors through
 //! `TSpline::weight_range`: the hidden frame points take their share, so the sheet's edge follows its
 //! edge points.
@@ -29,12 +38,16 @@
 //! calls take any part of a run and name it so in what they give back. On a cage of one chart every
 //! side is chart 0's, and the calls are step 1's.
 
+use solidcore_nurbs::layout::Family;
 use solidcore_nurbs::tspline::attach::Side;
+use solidcore_nurbs::tspline::start::{self as fill_start, Role};
 use solidcore_nurbs::tspline::{AddedLine, ChartDef, Dir, Join, RowCut, Segment, SplineError, TMesh, TSpline, WeightChange, weighted_points};
-use solidcore_ops::tspline_attach::{self as attach, AttachedSheet, ChainBreak, CurveTie, EdgeOrders, Tie, Tied};
+use solidcore_ops::tspline_attach::{self as attach, AttachedSheet, ChainBreak, CurveTie, EdgeOrders, SideSeam, Tie, Tied};
+use solidcore_ops::tspline_fill::{self as fill_ops, FillBody, FillRim, FillStart};
 use solidcraft_kernel_api::tspline::{
-    CageSquare, TAddedLine, TAttached, TChain, TChart, TCurve, TDir, TFlip, TJoin, TNet, TReweighted, TRowCut, TRuled, TRun, TSeam, TSheetSide,
-    TSide, TSplineDef, TSplineError, TSplit, TStar, TTie, TWeightChange, TWeightRange, sentence,
+    CageSquare, FILL_SPANS, TAddedLine, TAttached, TChain, TChart, TCurve, TDir, TFill, TFillFamily, TFillLayout, TFillRebased, TFilled, TFlip,
+    TJoin, TNet, TReweighted, TRowCut, TRuled, TRun, TSeam, TSheetSide, TSide, TSplineDef, TSplineError, TSplit, TStar, TTie, TWeightChange,
+    TWeightRange, sentence,
 };
 use solidcraft_kernel_api::{Construction, Continuity, TSplines, Vec3};
 
@@ -300,31 +313,30 @@ fn curve_tie(side: Side, order: usize, curves: &[TCurve]) -> Result<CurveTie> {
     Ok(tie)
 }
 
+/// How an attached side meets its chain, in the interface's terms. Two charts' strips that differed
+/// at a join past the body's tolerance before one was copied onto the other moved the sheet there:
+/// solidcore measures it without a counted floor, so it is judged here by the tolerance the sheet's
+/// edges are made with.
+fn seam(m: SideSeam) -> TSeam {
+    let parted = m.join_mismatch > PATCH_TOLERANCE;
+    TSeam {
+        chart: m.chart,
+        side: plain_side(m.side),
+        exact: m.exact && !parted,
+        gap: m.gap,
+        angle: m.angle,
+        curvature: m.curvature,
+        join_mismatch: if parted { m.join_mismatch } else { 0.0 },
+        ease_angle: m.ease_angle,
+        ease_curvature: m.ease_curvature,
+    }
+}
+
 /// What `attach::attached_sheet_ordered` made, in the interface's terms, its faces assembled into a body.
 fn attached(sheet: AttachedSheet) -> Result<TAttached<Body>> {
     let form = crate::tspline::sheet_body(&sheet.faces)?;
     let point = |p: [f64; 3]| Vec3::new(p[0], p[1], p[2]);
-    let seams = sheet
-        .seams
-        .into_iter()
-        .map(|m| {
-            // Two charts' strips that differed at a join past the body's tolerance before one was
-            // copied onto the other moved the sheet there: solidcore measures it without a counted
-            // floor, so it is judged here by the tolerance the sheet's edges are made with.
-            let parted = m.join_mismatch > PATCH_TOLERANCE;
-            TSeam {
-                chart: m.chart,
-                side: plain_side(m.side),
-                exact: m.exact && !parted,
-                gap: m.gap,
-                angle: m.angle,
-                curvature: m.curvature,
-                join_mismatch: if parted { m.join_mismatch } else { 0.0 },
-                ease_angle: m.ease_angle,
-                ease_curvature: m.ease_curvature,
-            }
-        })
-        .collect();
+    let seams = sheet.seams.into_iter().map(seam).collect();
     let flips = sheet
         .flips
         .into_iter()
@@ -338,6 +350,169 @@ fn attached(sheet: AttachedSheet) -> Result<TAttached<Body>> {
         })
         .collect();
     Ok(TAttached { form, cage: plain(&sheet.cage), locked: sheet.locked, seams, flips })
+}
+
+/// A refusal of a fill: the user's rim or sizes declined keeps solidcore's words (each names its
+/// cause and a way out), as invalid input; anything else as `ops_failure` words it.
+fn fill_err(e: solidcore_ops::Error) -> KernelError {
+    match e {
+        solidcore_ops::Error::Declined { words, .. } => KernelError::Invalid(words),
+        // A saved or edited cage that is not of the layout the rim gives now (the only refusal of
+        // this kind a fill makes): solidcore's reason, with what most likely caused it and the way out.
+        solidcore_ops::Error::Refused { reason, .. } => KernelError::Invalid(format!(
+            "the saved cage no longer fits the layout its rim gives ({reason}): the rim's corners likely changed upstream. Tip: fill the opening again."
+        )),
+        e => crate::body::ops_failure("filling an opening", e),
+    }
+}
+
+/// A defect of the fill's own pieces, never the user's input.
+fn fill_defect(what: impl std::fmt::Display) -> KernelError {
+    KernelError::Internal(format!("filling an opening: {what}"))
+}
+
+/// A layout's family in the interface's terms.
+fn family(f: Family) -> TFillFamily {
+    match f {
+        Family::OGrid => TFillFamily::OGrid,
+        Family::CornerRing => TFillFamily::CornerRing,
+        Family::Lens => TFillFamily::Lens,
+        Family::Fan(n) => TFillFamily::Fan(n),
+        Family::OneChart => TFillFamily::OneChart,
+        Family::Cut(n) => TFillFamily::Cut(n),
+    }
+}
+
+/// The layout of a fill whose loop is `chain` (record edges of `start.record`, loop vertex `k` the
+/// start of link `k`), with the star points of `sheet`'s cage and the corners its seams report in
+/// the degenerate band. Points are read from the record and the cage, never computed.
+fn fill_layout(start: &FillStart, chain: &[(usize, bool)], sheet: &AttachedSheet) -> TFillLayout {
+    let record = &start.record;
+    let at = |k: usize| -> Option<Vec3> {
+        let &(e, along) = chain.get(k)?;
+        let [first, last] = record.edges.get(e)?.vertices;
+        let v = if along { first } else { last };
+        record.vertices.get(v as usize).map(|x| Vec3::new(x.point[0], x.point[1], x.point[2]))
+    };
+    let layout = start.layout();
+    let points = sheet.cage.points();
+    let stars = sheet.cage.star_points().into_iter().filter_map(|s| points.get(s.point).map(|p| (*p, s.valence))).collect();
+    let mut degenerate_corners = Vec::new();
+    for (side, m) in start.sides.iter().zip(&sheet.seams) {
+        let run = start.plan.runs.iter().find(|r| r.chart == side.chart && r.side == side.side);
+        for (end, hold) in m.corners.iter().enumerate() {
+            let Some(hold) = hold.as_ref().filter(|h| h.degenerate) else { continue };
+            let vertex = if end == 0 { Some(side.from) } else { run.map(|r| r.to) };
+            if let (Some(p), Some(g)) = (vertex.and_then(at), Continuity::from_order(hold.at_point)) {
+                degenerate_corners.push((p, g));
+            }
+        }
+    }
+    TFillLayout {
+        family: family(layout.family),
+        charts: start.plan.charts.len(),
+        stars,
+        corners: layout.corners.iter().filter_map(|&k| at(k)).collect(),
+        split_vertices: layout.splits.iter().filter_map(|s| s.vertex.and_then(at)).collect(),
+        splits: layout.splits.len(),
+        passed_reflex: layout.passed.iter().filter_map(|p| at(p.vertex)).collect(),
+        degenerate_corners,
+    }
+}
+
+/// The body a fill made, in the interface's terms: joined, with its history over the target (the
+/// target's faces kept, the fill's generated, each rim piece from its edge); else the fill alone.
+fn fill_form(body: &solidcore_ops::Body, history: solidcore_ops::history::History, joined: bool, target: &Body) -> Result<Body> {
+    let (record, _) = body.to_record().map_err(fill_err)?;
+    if joined {
+        crate::record::body_from_ops_edit(record, history, &std::collections::BTreeSet::new(), target)
+    } else {
+        crate::surfaces::surface_body(&record)
+    }
+}
+
+/// A fill's rim as its call names it, read once: the target's kernel form, the picks' edges made one
+/// loop (ops' `rim_loop`, which refuses an open chain, a branch and several openings in its own
+/// words), each own order by its place in the loop, and the rim's order.
+struct RimPicks {
+    form: crate::body::OpsForm,
+    chain: Vec<(usize, bool)>,
+    orders: Vec<(usize, usize)>,
+    order: usize,
+}
+
+impl RimPicks {
+    /// The rim in solidcore's terms, with `fill`'s spans and degree.
+    fn rim(&self, fill: &TFill<'_, Body>) -> FillRim<'_> {
+        FillRim {
+            body: &self.form.0,
+            chain: self.chain.clone(),
+            order: self.order,
+            orders: self.orders.clone(),
+            pins: Vec::new(),
+            classes: Vec::new(),
+            spans: fill.spans,
+            degree: fill.degree,
+        }
+    }
+}
+
+/// `fill`'s rim read and checked ([`RimPicks`]): each pick's edge found as Patch and the attachment
+/// find theirs.
+fn rim_picks(fill: &TFill<'_, Body>) -> Result<RimPicks> {
+    let target: &Body = fill.target;
+    target.require_brep("filling an opening")?;
+    if fill.edges.is_empty() || fill.edges.len() > 10_000 || fill.edges.iter().any(|p| !p.is_finite()) {
+        return Err(KernelError::Invalid("pick 1 to 10000 points on the edges round the opening".into()));
+    }
+    if !FILL_SPANS.contains(&fill.spans) {
+        return Err(KernelError::Invalid(format!("a fill takes {} to {} spans, not {}", FILL_SPANS.start(), FILL_SPANS.end(), fill.spans)));
+    }
+    if !matches!(fill.degree, 1 | 3) {
+        return Err(KernelError::Invalid(format!("a fill's cage is cubic (3) or linear (1), not degree {}", fill.degree)));
+    }
+    let mut picked: Vec<usize> = Vec::with_capacity(fill.edges.len());
+    for p in &fill.edges {
+        picked.push(
+            crate::surfaces::edge_near(target, *p)
+                .ok_or_else(|| KernelError::Invalid("a picked point of the rim is on no edge of the body".into()))?,
+        );
+    }
+    let form = target.ops_body_result("filling an opening", || KernelError::Invalid("a mesh body has no exact edges to fill".into()))?;
+    // The ops record is the body's own, in canonical order: the picks' edge indices are its.
+    let (record, _) = form.0.to_record().map_err(fill_err)?;
+    if record.edges.len() != target.record().edges.len() {
+        return Err(fill_defect("the body's record and its kernel form number their edges differently"));
+    }
+    let chain = fill_ops::rim_loop(&record, &picked).map_err(fill_err)?;
+    let mut orders: Vec<(usize, usize)> = Vec::with_capacity(fill.orders.len());
+    for &(k, g) in &fill.orders {
+        let edge = picked.get(k).ok_or_else(|| KernelError::Invalid(format!("an edge's own order names pick {k} of {} picks", picked.len())))?;
+        let place = chain
+            .iter()
+            .position(|&(c, _)| c == *edge)
+            .ok_or_else(|| KernelError::Invalid(format!("an edge's own order (pick {k}) is on no edge of the rim")))?;
+        if orders.iter().any(|&(p, _)| p == place) {
+            return Err(KernelError::Invalid(format!("two orders on one edge of the rim (pick {k})")));
+        }
+        orders.push((place, derivatives_of(g)?));
+    }
+    Ok(RimPicks { form, chain, orders, order: derivatives_of(fill.order)? })
+}
+
+/// The start on `cage`'s grid (ops' `fill_start_on`, design §4.3): one point per cage point, with
+/// their roles. The start is solved at unit weights: a cage point's weight is the user's shaping,
+/// as its offset is, and the start's points are read from the grid alone.
+fn start_on(rim: &FillRim<'_>, cage: &TSpline) -> Result<(Vec<Vec3>, Vec<Role>)> {
+    let mut def = plain(cage);
+    def.weights = vec![1.0; def.weights.len()];
+    let unit = spline(&def).map_err(fill_defect)?;
+    let (start, roles) = fill_ops::fill_start_on(rim, &unit).map_err(fill_err)?;
+    let start = start.points();
+    if start.len() != roles.len() || start.len() != def.points.len() {
+        return Err(fill_defect("the start and the cage have different grids"));
+    }
+    Ok((start, roles))
 }
 
 impl TSplines for Solidcore {
@@ -504,6 +679,85 @@ impl TSplines for Solidcore {
         let spline = spline(ts).map_err(|e| KernelError::Invalid(format!("T-spline: {e}")))?;
         let form = if one_face { crate::tspline_sheet(&spline.as_one_tensor())? } else { crate::tspline_sheet(&spline)? };
         Ok((form, spline.star_notes()))
+    }
+
+    fn tspline_fill(&self, fill: &TFill<'_, Body>) -> Result<TFilled<Body>> {
+        let target: &Body = fill.target;
+        let picks = rim_picks(fill)?;
+        let rim = picks.rim(fill);
+        // A saved fill: the start on its own grid (which may be split, merged or refined since the
+        // layout made it), each free point the start plus its offset, every other point as saved;
+        // ops refits the locked rows. A new fill is the layout's own start.
+        let mut known: Option<(Vec<Vec3>, Vec<Role>)> = None;
+        let shaped = match fill.saved {
+            None => None,
+            Some(saved) => {
+                let given = spline(saved.cage).map_err(|e| KernelError::Invalid(format!("the saved fill's cage: {e}")))?;
+                let (start, roles) = start_on(&rim, &given)?;
+                let free_count = roles.iter().filter(|r| **r == Role::Free).count();
+                if saved.offsets.len() != free_count || saved.offsets.iter().any(|o| !o.is_finite()) {
+                    return Err(KernelError::Invalid(format!(
+                        "the saved fill is malformed: it has {} offsets for the {free_count} free points of its start",
+                        saved.offsets.len()
+                    )));
+                }
+                let mut def = saved.cage.clone();
+                def.points = fill_start::rebuilt(&start, saved.offsets, &roles).map_err(fill_defect)?;
+                known = Some((start, roles));
+                Some(spline(&def).map_err(fill_defect)?)
+            }
+        };
+        let FillBody { filled, join: joined, body, history, closed, pieces, .. } =
+            fill_ops::fill_on(&rim, fill.join, shaped.as_ref()).map_err(fill_err)?;
+        let sheet = &filled.sheet;
+        let absolute = sheet.cage.points();
+        // The start of the cage as built: the given one's, or the new cage's own.
+        let (start, roles) = match known.filter(|(start, _)| start.len() == absolute.len()) {
+            Some(known) => known,
+            None => start_on(&rim, &sheet.cage)?,
+        };
+        if sheet.locked.len() != absolute.len() || start.len() != absolute.len() {
+            return Err(fill_defect("the fitted cage and its start have different grids"));
+        }
+        let free: Vec<bool> = roles.iter().map(|r| *r == Role::Free).collect();
+        // Taken from the cage as built, so they always match `free`: a saved fill's are its saved
+        // offsets to rounding, a new fill's zero to rounding.
+        let offsets = fill_start::offsets(&start, &absolute, &roles).map_err(fill_defect)?;
+        Ok(TFilled {
+            form: fill_form(&body, history, joined, target)?,
+            joined,
+            closed,
+            cage: plain(&sheet.cage),
+            start,
+            free,
+            offsets,
+            locked: sheet.locked.clone(),
+            seams: sheet.seams.iter().cloned().map(seam).collect(),
+            pieces,
+            layout: fill_layout(&filled.start, &picks.chain, sheet),
+        })
+    }
+
+    fn tspline_fill_rebase(&self, fill: &TFill<'_, Body>, cage: &TSplineDef) -> Result<TFillRebased> {
+        let picks = rim_picks(fill)?;
+        let rim = picks.rim(fill);
+        // The sides at their orders, as the layout ties them: the edited cage is closed under their
+        // rule first, as an attachment closes its cage, then the start is solved on it.
+        let laid = fill_ops::fill_start(&rim).map_err(fill_err)?;
+        let sides: Vec<(usize, Side, usize)> = laid.sides.iter().map(|s| (s.chart, s.side, s.order)).collect();
+        let edited = spline(cage).map_err(|e| KernelError::Invalid(format!("T-spline: {e}")))?;
+        let (ruled, report) = edited.attach_rule_report(&sides).map_err(|e| KernelError::Invalid(e.to_string()))?;
+        let (start, roles) = start_on(&rim, &ruled)?;
+        let absolute = ruled.points();
+        let offsets = fill_start::offsets(&start, &absolute, &roles).map_err(fill_defect)?;
+        Ok(TFillRebased {
+            cage: plain(&ruled),
+            free: roles.iter().map(|r| *r == Role::Free).collect(),
+            start,
+            offsets,
+            closed: report.closed.iter().map(added).collect(),
+            round_star: report.round_star,
+        })
     }
 }
 

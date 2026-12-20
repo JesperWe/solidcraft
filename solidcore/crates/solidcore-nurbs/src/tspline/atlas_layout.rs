@@ -99,6 +99,36 @@ pub fn runs_with_loop(side: Side) -> bool {
     matches!(side, Side::T0 | Side::S1)
 }
 
+/// The parameter at the fraction `f` of an edge's interval `[a, b]`, walked from `a`
+/// (`from_start`) or from `b`: the affine map each loop edge's places take ([`LoopPos::at`],
+/// [`FillPlan::boundary_at`]), its ends exact (`a` and `b` themselves at `f` = 0 and 1).
+#[must_use]
+pub fn interval_at([a, b]: [f64; 2], f: f64, from_start: bool) -> f64 {
+    let to_end = if from_start { f } else { 1.0 - f };
+    if to_end == 0.0 {
+        a
+    } else if to_end == 1.0 {
+        b
+    } else if from_start {
+        a + f * (b - a)
+    } else {
+        b - f * (b - a)
+    }
+}
+
+/// `u`'s fraction of `[a, b]` (`a < b`): the inverse of [`interval_at`] from `a`, exactly 0 at `a`
+/// and 1 at `b`. Places a station of a run between two of its chain's vertices.
+#[must_use]
+pub fn fraction_in(u: f64, [a, b]: [f64; 2]) -> f64 {
+    if u == a {
+        0.0
+    } else if u == b {
+        1.0
+    } else {
+        (u - a) / (b - a)
+    }
+}
+
 /// A run of the loop on the plan's cage (module notes).
 #[derive(Clone, Debug, PartialEq)]
 pub struct FillRun {

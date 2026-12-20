@@ -1,20 +1,29 @@
-//! Fill's layout and start (T-spline Surface, step 3 design §2–§4; milestone F1a): a picked rim,
-//! one closed loop of edges round an opening with no hole, made into a T-spline atlas laid out for
-//! it, its starting shape, and the ties that attach its sides to the rim.
+//! Fill (T-spline Surface, step 3 design §2–§6; milestones F1a and F1b): a picked rim, one closed
+//! loop of edges round an opening with no hole, made into a T-spline atlas laid out for it, its
+//! starting shape, the ties that attach its sides to the rim, and the filled sheet as a body of its
+//! own or sewn into the rim's body.
 //!
 //! Sequencing only: every point, direction and length comes from a kernel call
-//! (docs/layers.md §4); the parameter bookkeeping left is affine maps of intervals.
+//! (docs/layers.md §4), and the affine maps of an edge's interval from `atlas_layout`'s
+//! `interval_at` and `fraction_in`.
 //!
 //! **The sequence** ([`fill_start`], [`filled_sheet`]):
 //! 1. **The loop** (§2.1): the chain's edges from the body's record, each its curve as an exact
-//!    homogeneous spline on its interval (a circle or ellipse with no NURBS form converted
-//!    exactly, `chain::conic_nurbs`), the chain closed (each edge's end the next one's start). Loop
-//!    vertex `k` is the start of link `k`.
-//! 2. **Each vertex's turn** (§2.3): the kernel's `rim_turn` from the two edges' tangents there
-//!    and the loop's vector area (`rim_turn::loop_area`), against Fill's corner band (135°, D14).
-//!    A cusp or a slit is refused naming the vertex (D2). A fold is refused naming the vertex unless
-//!    its class is given ([`FillRim::classes`]): its unfolded material angle is not measured yet.
-//!    A class given for any other vertex is taken as given.
+//!    homogeneous spline on its interval, read as the attachment reads it
+//!    (`tspline_attach::edge_curve`: a circle or ellipse with no NURBS form converted exactly,
+//!    `chain::conic_nurbs`, its spline's parameter the record's angle only at its knots), the
+//!    chain closed (each edge's end the next one's start). Loop vertex `k` is the start of link
+//!    `k`. A place on a link is the affine image of its fraction in the spline's parameter; a cut
+//!    on the record edge there is asked at the record's parameter of that point (a converted
+//!    conic's angle, `chain::conic_angle`), so the cut and the cage's place are one point.
+//! 2. **Each vertex's turn** (§2.3): where the two edges bound one face of the body, the kernel's
+//!    `rim_turn_on_face`, measured in that face's tangent plane at the vertex (its partials read
+//!    on the outgoing edge's pcurve there): never a fold. Elsewhere the kernel's `rim_turn` from
+//!    the two edges' tangents and the loop's vector area (`rim_turn::loop_area`). Both against
+//!    Fill's corner band (135°, D14). A cusp, a slit or a fold (the rim passing from one face to
+//!    another across an edge of the body, where its unfolded angle is not measured yet) is refused
+//!    naming the vertex (D2). A class given for a corner or a straight point
+//!    ([`FillRim::classes`]) is taken as given.
 //! 3. **The layout** (§3): `solidcore_nurbs::layout::quad_layout` on the classes, turns and the
 //!    kernel's arc lengths (`chain::ARC_TOL`, as the attachment's split points measure them), its
 //!    largest fan 8; a split point it asks about is a cut on the record edge at the affine image of
@@ -40,53 +49,68 @@
 //!    the start is solved again with those held (`locked_roles`), and the attachment made on it;
 //!    at G0 everywhere the attachment is made on pass 1's start. The body is not changed.
 //! 8. **The result** ([`fill`], milestone F1b; design §6): the sheet's faces made one record
-//!    ([`sheet_record`]); with Join off that record is the result, a body of its own. With Join
-//!    on, the target's rim edges are split at the sheet's boundary vertices (`trim::split_edges`),
-//!    the split target and the sheet put side by side in one record and sewn (`stitch::stitch`,
-//!    which glues a lid on a solid's pocket rim and fills the pocket, `close_onto_shared_edges`)
-//!    under `history::recorded_into`, every rim piece checked glued to a sheet edge (R9), and the
+//!    ([`crate::tspline_sheet::sheet_record`]); with Join off that record is the result, a body of
+//!    its own. With Join on, the target's rim edges are split where the sheet's sides along them
+//!    break (`trim::split_edges`), the split target and the sheet put side by side in one record
+//!    and sewn (`stitch::stitch`, which glues a lid on a solid's pocket rim and fills the pocket,
+//!    `close_onto_shared_edges`) under `history::recorded_into`, the rim and the sheet checked glued
+//!    to each other along every edge (R9), and the
 //!    history composed with the split's. The `join` module notes say how.
 //!
 //! The picked edges are made one loop first by [`rim_loop`], which refuses an open chain, a
 //! branch and several openings (R10); [`rim_on_one_body`] refuses a rim over several bodies (D13).
 //!
+//! **A cage the user shaped or edited** (design §4.3): [`fill_on`] attaches such a cage with the
+//! fill's own ties (its locked points fitted to the rim again, its free points kept) and makes the
+//! result as [`fill`] does; [`fill_start_on`] solves the start on its T-mesh and atlas, so the app
+//! measures its offsets (absolute − start) on the cage as it now is. Either refuses a cage whose
+//! charts or sides are not the rim's layout's.
+//!
 //! Every step polls the current cancel token ([`crate::cancel`]).
 //!
-//! Not upstream. Deviations: the record's edge is read as a spline here as the attachment reads
-//! it (`tspline_attach`'s `record_curve`, private while that file is under review: one of the two
-//! goes when F1b shares it); a fold vertex needs its class given (above). A loop with one corner
-//! (the corner ring, design F14) is refused when it is laid out, with the owner's tip (add a split
-//! point, or make a second corner): step 2's atlas does not build rings that turn round their
-//! hole yet, and the run that meets itself is not wired in the attachment.
+//! Not upstream. Deviations: a fold is refused even with a class given (above). A loop with one
+//! corner (the corner ring, design F14) is refused when it is laid out, with the owner's tip (add
+//! a split point, or make a second corner): step 2's atlas does not build rings that turn round
+//! their hole yet, and the run that meets itself is not wired in the attachment. A layout the rim's
+//! lengths cannot take names the loop's vertices by number, which the refusal lists with their
+//! points.
+
+use std::collections::BTreeSet;
 
 use solidcore::nurbs::crv_basic::Curve as NurbsCurve;
 use solidcore::nurbs::crv_geom::ToleranceKind;
 use solidcore::nurbs::knots::Side as Span;
-use solidcore::nurbs::math::CPoint;
 use solidcore::nurbs::srf_attach::chain;
 use solidcore::nurbs::srf_attach::loops::kink_bisector;
-use solidcore::query::rim_turn::{loop_area, rim_turn, RimTurn, CORNER_BAND_DEG};
+use solidcore::query::rim_turn::{
+    along_loop, loop_area, rim_turn, rim_turn_on_face, RimTurn, CORNER_BAND_DEG,
+};
 use solidcore::Vec3;
-use solidcore_nurbs::layout::{quad_layout, Class, Family, Lands, Layout, LoopPos, LoopVertex};
-use solidcore_nurbs::tspline::atlas_layout::{fill_plan, runs_with_loop, FillPlan};
+use solidcore_nurbs::layout::{
+    quad_layout, Class, Family, Lands, Layout, LoopPos, LoopVertex, MAX_LOOP_VERTICES,
+};
+use solidcore_nurbs::tspline::atlas_layout::{
+    fill_plan, fraction_in, interval_at, runs_with_loop, FillPlan, MAX_SPANS,
+};
 use solidcore_nurbs::tspline::attach::Side;
 use solidcore_nurbs::tspline::start::{KinkColumn, Role};
 use solidcore_nurbs::tspline::{SplineError, TSpline};
-use solidcore_record::brep::{Brep, Curve, Edge, Frame as RecordFrame};
+use solidcore_record::brep::{Brep, Loop};
 use solidcore_record::Vec3 as PlainVec3;
 
 use crate::body::Body;
 use crate::error::status;
-use crate::eval_curve::ExactCurve;
+use crate::eval_surface::ExactSurface;
+use crate::pcurve;
 use crate::trim::{edge_cut_lands, Lands as CutLands};
 use crate::tspline_attach::{
-    attached_sheet_ordered, AttachedSheet, EdgeOrders, Tie, TieLayout, Tied,
+    attached_sheet_ordered, edge_curve, AttachedSheet, EdgeOrders, Tie, TieLayout, Tied,
 };
 use crate::{Error, Result};
 
 mod join;
 
-pub use join::{fill, rim_loop, rim_on_one_body, sheet_record, FillBody, Glued};
+pub use join::{fill, fill_on, rim_loop, rim_on_one_body, FillBody, Glued};
 
 /// The kind Fill's refusals are declined with.
 const KIND: &str = "tspline_fill";
@@ -107,7 +131,8 @@ pub struct FillRim<'a> {
     pub orders: Vec<(usize, usize)>,
     /// Pinned neighbour faces, as [`Tie::pins`].
     pub pins: Vec<(usize, usize)>,
-    /// Classes the user gives loop vertices (vertex `k`, the start of link `k`): taken as given.
+    /// Classes the user gives loop vertices (vertex `k`, the start of link `k`): taken as given at
+    /// a corner or a straight point; a cusp, a slit or a fold is refused whatever is given.
     pub classes: Vec<(usize, Class)>,
     /// The spans per region side: 2 to 16 (1 to 16 for a linear cage).
     pub spans: usize,
@@ -161,21 +186,7 @@ impl FillStart {
     /// The ties for `attached_sheet_ordered`, one per side, each named by its chart.
     #[must_use]
     pub fn ties(&self) -> Vec<(usize, Tied<'_>)> {
-        self.sides
-            .iter()
-            .map(|s| {
-                (
-                    s.chart,
-                    Tied::Edges(Tie {
-                        side: s.side,
-                        order: s.order,
-                        target: &self.record,
-                        chain: s.chain.clone(),
-                        pins: s.pins.clone(),
-                    }),
-                )
-            })
-            .collect()
+        ties_of(&self.record, &self.sides)
     }
 
     /// The ties' layouts, one per side.
@@ -207,8 +218,14 @@ fn declined(words: String) -> Error {
     Error::Declined { kind: KIND, words }
 }
 
+/// The cage's or the layout's answer: a refusal of the user's rim or sizes (`Unsupported`,
+/// `TooLarge`) declined in its words, a defect (`Invalid`: the input the layout or the cage was
+/// given is malformed, which Fill's own checks exclude) an internal error.
 fn cage_err(e: &SplineError) -> Error {
-    declined(e.to_string())
+    match e {
+        SplineError::Unsupported(m) | SplineError::TooLarge(m) => declined(m.clone()),
+        SplineError::Invalid(m) => Error::Internal(format!("tspline_fill: {m}")),
+    }
 }
 
 fn cancelled() -> Result<()> {
@@ -224,91 +241,15 @@ fn wrap(a: usize, b: usize, n: usize) -> usize {
     (a + b).checked_rem(n).unwrap_or(0)
 }
 
-/// A record edge's curve on its interval as an exact homogeneous spline in its own direction (as
-/// the attachment reads it, module notes).
-fn edge_spline(edge: &Edge) -> Result<NurbsCurve> {
-    let [a, b] = edge.interval;
-    let spline = |knots: &[f64], pts: Vec<CPoint>| -> Result<NurbsCurve> {
-        let p = knots
-            .len()
-            .checked_sub(pts.len() + 1)
-            .ok_or(Error::Argument)?;
-        NurbsCurve::new(pts, p, knots.to_vec()).map_err(status)
-    };
-    let conic = |frame: &RecordFrame, radii: [f64; 2]| -> Result<NurbsCurve> {
-        chain::conic_nurbs(
-            Vec3::from(frame.origin),
-            Vec3::from(frame.x_axis),
-            Vec3::from(frame.y_axis),
-            radii,
-            [a, b],
-        )
-        .map_err(status)
-    };
-    let whole = match edge.parameters() {
-        Curve::Spline { knots, points } => spline(
-            knots.as_slice(),
-            points
-                .iter()
-                .map(|&[x, y, z]| CPoint::new(x, y, z, 1.0))
-                .collect(),
-        )?,
-        Curve::RationalSpline { knots, homogeneous } => spline(
-            knots.as_slice(),
-            homogeneous
-                .iter()
-                .map(|&[x, y, z, w]| CPoint::new(x, y, z, w))
-                .collect(),
-        )?,
-        Curve::Polyline { points } => {
-            let mut knots = vec![0.0];
-            for i in 0..points.len() {
-                knots.push(i as f64);
-            }
-            knots.push(points.len().saturating_sub(1) as f64);
-            spline(
-                knots.as_slice(),
-                points
-                    .iter()
-                    .map(|&[x, y, z]| CPoint::new(x, y, z, 1.0))
-                    .collect(),
-            )?
-        }
-        line @ Curve::Line { .. } => {
-            let exact = ExactCurve::new(line)?;
-            let (p, _) = exact.at([a, b], 0.0).ok_or(Error::Degenerate)?;
-            let (q, _) = exact.at([a, b], 1.0).ok_or(Error::Degenerate)?;
-            return NurbsCurve::new(
-                vec![
-                    CPoint::new(p.x, p.y, p.z, 1.0),
-                    CPoint::new(q.x, q.y, q.z, 1.0),
-                ],
-                1,
-                vec![a, a, b, b],
-            )
-            .map_err(status);
-        }
-        Curve::Circle { frame, radius } => return conic(frame, [*radius, *radius]),
-        Curve::Ellipse { frame, radii } => return conic(frame, *radii),
-        Curve::SurfaceIntersection { .. } => {
-            return Err(declined(
-                "a rim edge lies on a traced intersection curve, which has no exact spline form (design D10): pick edges with an exact curve".into(),
-            ))
-        }
-    };
-    if whole.param_bounds() == (a, b) {
-        Ok(whole)
-    } else {
-        whole.extract_seg(a, b).map_err(status)
-    }
-}
-
-/// One link of the loop: its record edge, its direction, its spline and its interval.
+/// One link of the loop: its record edge, its direction, its spline and its interval, and whether
+/// the spline is a converted conic (its parameter then the record's only at its knots,
+/// `chain::conic_angle`; as the attachment reads it, `tspline_attach::edge_curve`).
 struct Link {
     edge: usize,
     along: bool,
     start: u32,
     curve: NurbsCurve,
+    conic: bool,
     range: [f64; 2],
 }
 
@@ -316,11 +257,19 @@ impl Link {
     /// The curve's parameter at the fraction `f` of the link, measured along the loop
     /// (`along_loop`) or against it: an affine map of its interval.
     fn param(&self, f: f64, along_loop: bool) -> f64 {
-        let [a, b] = self.range;
-        if self.along == along_loop {
-            params::lerp(a, b, f)
+        interval_at(self.range, f, self.along == along_loop)
+    }
+
+    /// The record's parameter of the curve's point at the fraction `f` along the loop: the
+    /// spline's own ([`Link::param`]), or a converted conic's angle there, as the attachment maps
+    /// it. A cut on the record edge goes here, so it falls where the cage's place is.
+    fn record_param(&self, f: f64) -> Result<f64> {
+        let s = self.param(f, true);
+        if self.conic {
+            let [t, _, _] = chain::conic_angle(&self.curve, s).map_err(status)?;
+            Ok(t)
         } else {
-            params::lerp_back(a, b, f)
+            Ok(s)
         }
     }
 
@@ -345,7 +294,7 @@ impl Link {
         let t = self.param(f, true);
         let d = self.curve.derivs(t, self.span_at(t), 1).map_err(status)?;
         let v = d.get(1).copied().ok_or(Error::Degenerate)?;
-        Ok(if self.along { v } else { -v })
+        Ok(along_loop(v, self.along))
     }
 }
 
@@ -361,11 +310,18 @@ fn read_loop(record: &Brep, chain: &[(usize, bool)]) -> Result<Vec<Link>> {
         let [v0, v1] = edge.vertices;
         let (start, end) = if along { (v0, v1) } else { (v1, v0) };
         ends.push((start, end));
+        let (curve, conic) = edge_curve(edge).map_err(|e| match e {
+            Error::Unsupported(_) => declined(
+                "a rim edge lies on a traced intersection curve, which has no exact form to fill to: pick edges with an exact curve".into(),
+            ),
+            other => other,
+        })?;
         links.push(Link {
             edge: e,
             along,
             start,
-            curve: edge_spline(edge)?,
+            curve,
+            conic,
             range: edge.interval,
         });
     }
@@ -389,16 +345,189 @@ fn vertex_point(record: &Brep, link: &Link) -> [f64; 3] {
         .map_or([f64::NAN; 3], |v| v.point)
 }
 
+/// The face both rim edges `before` and `after` bound, where they bound one (the lowest such),
+/// with its partial derivatives at their shared vertex (`after`'s start along the loop), read on
+/// `after`'s pcurve there: what the vertex's turn is measured on (module notes, step 2; the
+/// kernel's `rim_turn_on_face`). `None` where the two bound no face together.
+fn on_face(record: &Brep, before: &Link, after: &Link) -> Result<Option<(Vec3, Vec3)>> {
+    let faces_of = |e: usize| -> BTreeSet<u32> {
+        record
+            .edges
+            .get(e)
+            .map(|x| x.uses.iter().map(|u| u.face).collect())
+            .unwrap_or_default()
+    };
+    let Some(f) = faces_of(before.edge)
+        .intersection(&faces_of(after.edge))
+        .next()
+        .copied()
+    else {
+        return Ok(None);
+    };
+    let edge = record.edges.get(after.edge).ok_or(Error::Argument)?;
+    let used = edge
+        .uses
+        .iter()
+        .find(|u| u.face == f)
+        .ok_or(Error::Argument)?;
+    let face = record.faces.get(f as usize).ok_or(Error::Argument)?;
+    let oriented = face
+        .loops
+        .get(used.r#loop as usize)
+        .and_then(|l| match l {
+            Loop::Edges { edges } => edges.get(used.position as usize),
+            Loop::Vertex { .. } => None,
+        })
+        .ok_or(Error::Argument)?;
+    let [a, b] = edge.interval;
+    let [u, v] =
+        pcurve::eval(&oriented.pcurve, if after.along { a } else { b }).ok_or(Error::Degenerate)?;
+    let surface = ExactSurface::new(face.parameters()).map_err(|e| Error::Record(e.to_string()))?;
+    let (_, su, sv) = surface.derivs(u, v).ok_or(Error::Degenerate)?;
+    Ok(Some((su.into(), sv.into())))
+}
+
 /// The layout, atlas, start and ties of a rim (module notes, steps 1–6).
 ///
 /// # Errors
-/// [`Error::Argument`] for no edge, an index past its list, an order above G2; declined, naming
-/// it: edges that do not close one loop, a traced intersection edge (D10), a cusp, a slit or a fold
-/// whose class is not given (naming the vertex), a size past the cage's limits (naming it), a cage
-/// the attach rule would change at G0; the kernel's and the cage's errors.
-#[allow(clippy::too_many_lines)]
+/// [`Error::Argument`] for no edge, an index past its list, an order above G2, a degree other than
+/// 3 or 1, spans outside 2 (1 for a linear cage) to `atlas_layout::MAX_SPANS`; declined, naming
+/// it: edges that do not close one loop, a traced intersection edge, a cusp, a slit or a fold
+/// (naming the vertex), a rim with one corner, a size past the cage's limits (naming it), a cage
+/// the attach rule would change at G0, a layout the rim's lengths cannot take (naming the loop's
+/// vertices); [`Error::Internal`] for a defect the layout or the cage reports; the kernel's.
 pub fn fill_start(rim: &FillRim<'_>) -> Result<FillStart> {
+    let laid = laid_out(rim)?;
+    let (cage, roles) = pass_one(&laid.cage, &laid)?;
+    Ok(FillStart {
+        record: laid.record,
+        plan: laid.plan,
+        cage,
+        roles,
+        sides: laid.sides,
+    })
+}
+
+/// The start on `cage`, a cage of the rim's layout as the user has edited it (design §4.3, the
+/// rebase): the same charts and sides, its T-mesh as a split, a split in two, a merge or the attach
+/// rule's refinement or closure left it. The §4.2 start is solved on that T-mesh and atlas from the
+/// rim, as [`fill_start`] solves it on the layout's own cage, with pass 2 where an edge asks G1 or
+/// G2 (as [`filled_sheet`]): the start the app's offsets are measured from (offset = absolute −
+/// start), one point per point of `cage`, with the points' roles. The positions of `cage`'s points
+/// enter only where the start holds a point where it is (a hidden frame point no side claims, the
+/// start's `Role::Fixed` at its place); every other point is the rim fit's or the solve's.
+/// Deterministic.
+///
+/// # Errors
+/// [`fill_start`]'s, the start's size checks among them; [`Error::Refused`] for a cage that is not
+/// of the rim's layout (another degree, other charts, a side of the layout that is no side of the
+/// cage or runs through other parts) or that its sides' attach rule would still refine (apply the
+/// rule first, as the attachment does); `attached_sheet_ordered`'s for pass 2.
+pub fn fill_start_on(rim: &FillRim<'_>, cage: &TSpline) -> Result<(TSpline, Vec<Role>)> {
+    let laid = laid_out(rim)?;
+    same_atlas(&laid.cage, &laid.sides, cage)?;
+    let ordered: Vec<(usize, Side, usize)> = laid
+        .sides
+        .iter()
+        .map(|s| (s.chart, s.side, s.order))
+        .collect();
+    let (ruled, _) = cage
+        .attach_rule_report(&ordered)
+        .map_err(|e| cage_err(&e))?;
+    if ruled != *cage {
+        return Err(Error::Refused {
+            operation: ON_CAGE,
+            reason: "a cage its sides' attach rule would still refine: apply the rule to it first",
+        });
+    }
+    let (start, roles) = pass_one(cage, &laid)?;
+    if laid.sides.iter().all(|s| s.order == 0) {
+        return Ok((start, roles));
+    }
+    let ties = ties_of(&laid.record, &laid.sides);
+    let layouts: Vec<TieLayout> = laid.sides.iter().map(|s| s.layout.clone()).collect();
+    let orders: Vec<EdgeOrders> = laid.sides.iter().map(|s| s.orders.clone()).collect();
+    let (solved, roles, _) = pass_two(&start, &ties, &layouts, &orders)?;
+    if solved.points().len() != cage.points().len() {
+        return Err(Error::Internal(
+            "tspline_fill: the attachment refined a cage its rule had closed".into(),
+        ));
+    }
+    Ok((solved, roles))
+}
+
+/// The operation's name in refusals of a given cage.
+const ON_CAGE: &str = "tspline_fill: a given cage";
+
+/// Whether `cage` is of the rim's layout (`plan`, the layout's own cage, and its sides): the same
+/// degree and charts, and each of the layout's sides a side of `cage` named the same and running
+/// through as many chart sides. Its T-mesh may differ (splits, merges, the attach rule's lines).
+fn same_atlas(plan: &TSpline, sides: &[FillSide], cage: &TSpline) -> Result<()> {
+    let refused = |reason: &'static str| {
+        Err(Error::Refused {
+            operation: ON_CAGE,
+            reason,
+        })
+    };
+    if cage.degree() != plan.degree() {
+        return refused("a cage of another degree than the rim's layout's");
+    }
+    if cage.chart_count() != plan.chart_count() {
+        return refused("a cage whose charts are not the rim's layout's");
+    }
+    for s in sides {
+        let ours = plan.sheet_run(s.chart, s.side).map_err(|e| cage_err(&e))?;
+        match cage.sheet_run(s.chart, s.side) {
+            Ok(run)
+                if run.chart == s.chart
+                    && run.side == s.side
+                    && run.parts.len() == ours.parts.len()
+                    && run.closed == ours.closed => {}
+            _ => return refused("a cage whose sides are not the rim's layout's"),
+        }
+    }
+    Ok(())
+}
+
+/// The ties for `attached_sheet_ordered` of `sides` on `record`, one per side, each named by its
+/// chart.
+fn ties_of<'a>(record: &'a Brep, sides: &[FillSide]) -> Vec<(usize, Tied<'a>)> {
+    sides
+        .iter()
+        .map(|s| {
+            (
+                s.chart,
+                Tied::Edges(Tie {
+                    side: s.side,
+                    order: s.order,
+                    target: record,
+                    chain: s.chain.clone(),
+                    pins: s.pins.clone(),
+                }),
+            )
+        })
+        .collect()
+}
+
+/// A rim laid out (module notes, steps 1–5): the record, the plan, the plan's cage (before its
+/// start), the sides, the loop's links and the kinks' columns with their bisectors.
+struct Laid {
+    record: Brep,
+    plan: FillPlan,
+    cage: TSpline,
+    sides: Vec<FillSide>,
+    links: Vec<Link>,
+    kinks: Vec<KinkColumn>,
+}
+
+/// Steps 1–5 of [`fill_start`] (module notes).
+#[allow(clippy::too_many_lines)]
+fn laid_out(rim: &FillRim<'_>) -> Result<Laid> {
     cancelled()?;
+    let least_spans = if rim.degree == 1 { 1 } else { 2 };
+    if !matches!(rim.degree, 1 | 3) || !(least_spans..=MAX_SPANS).contains(&rim.spans) {
+        return Err(Error::Argument);
+    }
     if rim.order > 2
         || rim
             .orders
@@ -416,6 +545,11 @@ pub fn fill_start(rim: &FillRim<'_>) -> Result<FillStart> {
     let (record, rorder) = rim.body.to_record()?;
     let links = read_loop(&record, &rim.chain)?;
     let n = links.len();
+    if n > MAX_LOOP_VERTICES {
+        return Err(declined(format!(
+            "the rim has {n} edges, more than Fill lays out ({MAX_LOOP_VERTICES}): fill it in parts"
+        )));
+    }
     // 2. lengths, tangents, the vector area and each vertex's turn
     let mut lengths = Vec::new();
     let mut t_start = Vec::new();
@@ -440,36 +574,43 @@ pub fn fill_start(rim: &FillRim<'_>) -> Result<FillStart> {
     for (k, l) in links.iter().enumerate() {
         cancelled()?;
         let (t_in, t_out) = tangents(k).ok_or(Error::Argument)?;
-        let turn = rim_turn(t_in, t_out, area, CORNER_BAND_DEG).map_err(status)?;
+        let before = links.get(wrap(k, n - 1, n)).ok_or(Error::Argument)?;
+        let turn = match on_face(&record, before, l)? {
+            Some((su, sv)) => rim_turn_on_face(t_in, t_out, su, sv, area, CORNER_BAND_DEG),
+            None => rim_turn(t_in, t_out, area, CORNER_BAND_DEG),
+        }
+        .map_err(status)?;
         let given = rim.classes.iter().find(|c| c.0 == k).map(|c| c.1);
         let at = vertex_point(&record, l);
         let (class, theta) = match (turn, given) {
             (RimTurn::Pinched { reflex, .. }, _) => {
                 return Err(declined(format!(
-                    "the rim turns straight back at {at:?}: its two edges meet within 0.5° of parallel ({}), which no surface fills: open the {} there (design D2)",
+                    "the rim turns straight back at {at:?}: its two edges meet within 0.5° of parallel ({}), which no surface fills: {}",
                     if reflex { "a slit" } else { "a cusp" },
-                    if reflex { "slit" } else { "point" }
+                    if reflex {
+                        "widen the slit so its sides meet at an angle"
+                    } else {
+                        "round or cut off the sharp point so its edges meet at an angle"
+                    }
                 )))
             }
             (RimTurn::Slit { theta }, _) => {
                 return Err(declined(format!(
-                    "the rim turns back at {at:?} by {theta:.2}°, so the two regions there would meet flat: a slit, which no surface fills: open the notch wider (design D2)"
+                    "the rim turns back at {at:?} by {theta:.2}°, so the two regions there would meet flat: a slit, which no surface fills: open the notch wider"
                 )))
             }
-            (RimTurn::Fold { .. }, None) => {
+            (RimTurn::Fold { .. }, _) => {
                 return Err(declined(format!(
-                    "the rim folds over an edge of the body at {at:?}, where its turn is the unfolded material angle, which Fill does not measure yet: make that vertex a corner or a straight point"
+                    "at {at:?} the rim passes from one face of the body to another across an edge of the body, where Fill does not measure its turn yet: split the rim's edges so a corner of the opening lies on one face, or fill the opening in two parts"
                 )))
             }
-            (RimTurn::Fold { .. }, Some(Class::Corner)) => (Class::Corner, 90.0),
-            (RimTurn::Fold { .. }, Some(Class::Straight)) => (Class::Straight, 180.0),
             (RimTurn::Corner { theta }, g) => (g.unwrap_or(Class::Corner), theta),
             (RimTurn::Straight { theta }, g) => (g.unwrap_or(Class::Straight), theta),
         };
         vertices.push(LoopVertex {
             class,
             turn: theta,
-            length: lengths.get(k).copied().unwrap_or(0.0),
+            length: lengths.get(k).copied().ok_or(Error::Argument)?,
         });
     }
     // 3. the layout, asking where a cut falls
@@ -478,7 +619,10 @@ pub fn fill_start(rim: &FillRim<'_>) -> Result<FillStart> {
         let l = links
             .get(pos.edge)
             .ok_or_else(|| SplineError::Invalid("a place on no edge of the loop".into()))?;
-        let landed = edge_cut_lands(body, &rorder, l.edge, l.param(pos.at, true))
+        let t = l
+            .record_param(pos.at)
+            .map_err(|e| SplineError::Invalid(format!("a place on the rim: {e}")))?;
+        let landed = edge_cut_lands(body, &rorder, l.edge, t)
             .map_err(|e| SplineError::Invalid(format!("where a cut falls on the rim: {e}")))?;
         Ok(match (landed, l.along) {
             (CutLands::Inside, _) => Lands::Inside,
@@ -486,7 +630,21 @@ pub fn fill_start(rim: &FillRim<'_>) -> Result<FillStart> {
             (CutLands::AtEnd(_), true) | (CutLands::AtStart(_), false) => Lands::AtEnd,
         })
     };
-    let layout = quad_layout(&vertices, LARGEST_FAN, &mut lands).map_err(|e| cage_err(&e))?;
+    let layout = quad_layout(&vertices, LARGEST_FAN, &mut lands).map_err(|e| match &e {
+        // the layout names loop vertices by number: list them with their points
+        SplineError::Unsupported(m) => {
+            let listed: Vec<String> = links
+                .iter()
+                .enumerate()
+                .map(|(k, l)| format!("{k} at {:?}", vertex_point(&record, l)))
+                .collect();
+            declined(format!(
+                "{m} (the rim's vertices in loop order: {})",
+                listed.join(", ")
+            ))
+        }
+        _ => cage_err(&e),
+    })?;
     if layout.family == Family::CornerRing {
         let at = layout
             .corners
@@ -568,26 +726,6 @@ pub fn fill_start(rim: &FillRim<'_>) -> Result<FillStart> {
             pins,
         });
     }
-    // 6. pass 1: the edge rows at G0 on the rim, then the start
-    cancelled()?;
-    let g0: Vec<(usize, Side, usize)> = sides.iter().map(|s| (s.chart, s.side, 0)).collect();
-    let (ruled, _) = cage.attach_rule_report(&g0).map_err(|e| cage_err(&e))?;
-    if ruled != cage {
-        return Err(declined(
-            "the fill's cage needs refining before its sides attach, which its start does not take yet: use more spans".into(),
-        ));
-    }
-    let mut jets_per_side = Vec::new();
-    for s in &sides {
-        cancelled()?;
-        jets_per_side.push(rim_jets(&cage, s, &links)?);
-    }
-    let fits: Vec<(usize, Side, usize, &[[[f64; 3]; 3]])> = sides
-        .iter()
-        .zip(&jets_per_side)
-        .map(|(s, j)| (s.chart, s.side, 0, j.as_slice()))
-        .collect();
-    let fitted = cage.fit_sides_on(&fits).map_err(|e| cage_err(&e))?;
     let mut kinks = Vec::new();
     for k in &plan.kinks {
         kinks.push(KinkColumn {
@@ -598,19 +736,66 @@ pub fn fill_start(rim: &FillRim<'_>) -> Result<FillStart> {
             bisector: bisector_at(k.at)?.into(),
         });
     }
+    Ok(Laid {
+        record,
+        plan,
+        cage,
+        sides,
+        links,
+        kinks,
+    })
+}
+
+/// Pass 1 of the start (module notes, step 6) on `cage`, a cage of `laid`'s layout: the edge rows
+/// at G0 on the rim, then the start's roles and solve.
+fn pass_one(cage: &TSpline, laid: &Laid) -> Result<(TSpline, Vec<Role>)> {
+    cancelled()?;
+    let sides = &laid.sides;
+    let g0: Vec<(usize, Side, usize)> = sides.iter().map(|s| (s.chart, s.side, 0)).collect();
+    let (ruled, _) = cage.attach_rule_report(&g0).map_err(|e| cage_err(&e))?;
+    if ruled != *cage {
+        return Err(declined(
+            "the fill's cage needs refining before its sides attach, which its start does not take yet: use more spans".into(),
+        ));
+    }
+    let mut jets_per_side = Vec::new();
+    for s in sides {
+        cancelled()?;
+        jets_per_side.push(rim_jets(cage, s, &laid.links)?);
+    }
+    let fits: Vec<(usize, Side, usize, &[[[f64; 3]; 3]])> = sides
+        .iter()
+        .zip(&jets_per_side)
+        .map(|(s, j)| (s.chart, s.side, 0, j.as_slice()))
+        .collect();
+    let fitted = cage.fit_sides_on(&fits).map_err(|e| cage_err(&e))?;
     let runs: Vec<(usize, Side)> = sides.iter().map(|s| (s.chart, s.side)).collect();
     let roles = fitted
-        .start_roles(&runs, &kinks)
+        .start_roles(&runs, &laid.kinks)
         .map_err(|e| cage_err(&e))?;
     cancelled()?;
     let start = fitted.start_solve(&roles).map_err(|e| cage_err(&e))?;
-    Ok(FillStart {
-        record,
-        plan,
-        cage: start,
-        roles,
-        sides,
-    })
+    Ok((start, roles))
+}
+
+/// Pass 2 of the start (module notes, step 7) from pass 1's `start`: the attachment at the asked
+/// orders locks and fits its rows, and the start is solved again with those held. The solved cage,
+/// its roles and the attachment it was locked by.
+fn pass_two(
+    start: &TSpline,
+    ties: &[(usize, Tied<'_>)],
+    layouts: &[TieLayout],
+    orders: &[EdgeOrders],
+) -> Result<(TSpline, Vec<Role>, AttachedSheet)> {
+    let first = attached_sheet_ordered(start, ties, layouts, orders)?;
+    cancelled()?;
+    let roles = first
+        .cage
+        .locked_roles(&first.locked)
+        .map_err(|e| cage_err(&e))?;
+    let cage = first.cage.start_solve(&roles).map_err(|e| cage_err(&e))?;
+    cancelled()?;
+    Ok((cage, roles, first))
 }
 
 /// The rim's points at a side's stations (module notes, step 6), as G0 jets: the chain's vertices
@@ -668,7 +853,7 @@ fn rim_jets(cage: &TSpline, side: &FillSide, links: &[Link]) -> Result<Vec<[[f64
         };
         let l = links.get(li).ok_or(Error::Argument)?;
         let f = if u1 > u0 {
-            params::fraction(u, u0, u1)
+            fraction_in(u, [u0, u1])
         } else {
             0.0
         };
@@ -691,14 +876,7 @@ pub fn filled_sheet(rim: &FillRim<'_>) -> Result<Filled> {
     let above_g0 = start.sides.iter().any(|s| s.order > 0);
     let ties = start.ties();
     let (cage, sheet) = if above_g0 {
-        let first = attached_sheet_ordered(&start.cage, &ties, &layouts, &orders)?;
-        cancelled()?;
-        let roles = first
-            .cage
-            .locked_roles(&first.locked)
-            .map_err(|e| cage_err(&e))?;
-        let cage = first.cage.start_solve(&roles).map_err(|e| cage_err(&e))?;
-        cancelled()?;
+        let (cage, _, _) = pass_two(&start.cage, &ties, &layouts, &orders)?;
         let sheet = attached_sheet_ordered(&cage, &ties, &layouts, &orders)?;
         (cage, sheet)
     } else {
@@ -709,40 +887,26 @@ pub fn filled_sheet(rim: &FillRim<'_>) -> Result<Filled> {
     Ok(Filled { start, cage, sheet })
 }
 
-/// The parameter bookkeeping left in ops (module notes): affine maps of an edge's interval.
-mod params {
-    #![allow(
-        clippy::float_arithmetic,
-        reason = "affine maps of parameters along an edge or a run, not geometric quantities (docs/layers.md)"
-    )]
-
-    /// `a` at `f = 0`, `b` at `f = 1`, exactly, and the affine value between.
-    pub(super) fn lerp(a: f64, b: f64, f: f64) -> f64 {
-        if f == 0.0 {
-            a
-        } else if f == 1.0 {
-            b
-        } else {
-            a + f * (b - a)
-        }
-    }
-
-    /// `[a, b]` walked from `b`: `b` at `f = 0`, `a` at `f = 1`, exactly, and the affine value
-    /// between.
-    pub(super) fn lerp_back(a: f64, b: f64, f: f64) -> f64 {
-        if f == 0.0 {
-            b
-        } else if f == 1.0 {
-            a
-        } else {
-            b - f * (b - a)
-        }
-    }
-
-    /// `u`'s fraction of `[a, b]` (`a < b`).
-    pub(super) fn fraction(u: f64, a: f64, b: f64) -> f64 {
-        (u - a) / (b - a)
-    }
+/// A rim filled on `cage`, a cage of the rim's layout as the user has shaped and edited it (its
+/// free points moved, its T-mesh split or merged): the start is laid out and solved as
+/// [`filled_sheet`]'s, for its ties, and the attachment is made on `cage` with them, so its locked
+/// points are fitted to the rim again (step 1) and its free points kept. Deterministic.
+///
+/// # Errors
+/// [`fill_start`]'s; [`Error::Refused`] for a cage not of the rim's layout (as
+/// [`fill_start_on`]); `attached_sheet_ordered`'s.
+fn filled_sheet_on(rim: &FillRim<'_>, cage: &TSpline) -> Result<Filled> {
+    let start = fill_start(rim)?;
+    same_atlas(&start.cage, &start.sides, cage)?;
+    let sheet = {
+        let ties = start.ties();
+        attached_sheet_ordered(cage, &ties, &start.tie_layouts(), &start.edge_orders())?
+    };
+    Ok(Filled {
+        start,
+        cage: cage.clone(),
+        sheet,
+    })
 }
 
 #[cfg(test)]

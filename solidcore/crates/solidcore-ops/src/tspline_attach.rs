@@ -382,6 +382,22 @@ pub struct AttachedSheet {
     pub seams: Vec<SideSeam>,
     /// One per attached edge with two faces, at G1 and up.
     pub flips: Vec<Flip>,
+    /// Each face side that lies along a tied edge, with that edge (T-spline Surface, step 3 design
+    /// §6.2: Fill splits the edge at the side's breaks). A corner face has one per tied side.
+    pub on_edges: Vec<OnEdge>,
+}
+
+/// A side of a sheet face that lies along an edge of a tie's chain ([`AttachedSheet::on_edges`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OnEdge {
+    /// The tie, by its place in the ties given.
+    pub tie: usize,
+    /// The face (index into [`AttachedSheet::faces`]).
+    pub face: usize,
+    /// Its side, numbered as [`SheetFace::sides`]: 0 `v = v₀`, 1 `u = u₁`, 2 `v = v₁`, 3 `u = u₀`.
+    pub side: usize,
+    /// The edge (index into the tie's target's edges).
+    pub edge: usize,
 }
 
 /// The operation's name in its refusals.
@@ -612,13 +628,55 @@ pub fn attached_sheet_ordered(
     } else {
         fitted.try_locked_on(&sides)
     };
+    let on_edges = on_edges_of(&work, &along)?;
     Ok(AttachedSheet {
         locked: locked.map_err(|e| cage(&e))?,
         cage: fitted,
         faces,
         seams,
         flips,
+        on_edges,
     })
+}
+
+/// Each face side along a side tied to edges, with its edge ([`AttachedSheet::on_edges`]): the
+/// link of the side's chain whose stretch between its vertices (`SideWork::splits`) holds the
+/// face's interval of the run's parameter, and the face's side the run's part on its chart. Every
+/// face along a side lies on one link: the side's breaks include the chain's vertices.
+fn on_edges_of(work: &[SideWork], along: &[Vec<Along>]) -> Result<Vec<OnEdge>> {
+    let mut out = Vec::new();
+    for (tie, (w, on)) in work.iter().zip(along).enumerate() {
+        for &(face, part, [r0, r1]) in on {
+            let (lo, hi) = (r0.min(r1), r0.max(r1));
+            let link = w
+                .splits
+                .windows(2)
+                .position(|s| matches!(s, [a, b] if a.min(*b) <= lo && hi <= a.max(*b)))
+                .ok_or_else(|| {
+                    Error::Internal(format!(
+                        "{OP}: a face along side {:?} on no link of its chain",
+                        w.side
+                    ))
+                })?;
+            let Some(Link::Edge(edge)) = w.edges.get(link).map(|e| e.link) else {
+                continue;
+            };
+            let p = w.run.parts.get(part).ok_or(Error::Argument)?;
+            let side = match p.side {
+                Side::T0 => 0,
+                Side::S1 => 1,
+                Side::T1 => 2,
+                Side::S0 => 3,
+            };
+            out.push(OnEdge {
+                tie,
+                face,
+                side,
+                edge,
+            });
+        }
+    }
+    Ok(out)
 }
 
 // ---- errors ---------------------------------------------------------------------------------
@@ -1156,8 +1214,9 @@ const TRACED_EDGE: &str =
 const TRACED_CURVE: &str =
     "an attached curve that is a traced intersection curve, which has no exact spline form";
 
-/// The edge's curve on its interval ([`record_curve`]).
-fn edge_curve(edge: &Edge) -> Result<(NurbsCurve, bool)> {
+/// The edge's curve on its interval ([`record_curve`]): the one reading of a record edge as an
+/// exact spline, which Fill's loop shares (`tspline_fill`).
+pub(crate) fn edge_curve(edge: &Edge) -> Result<(NurbsCurve, bool)> {
     record_curve(edge.parameters(), edge.interval, TRACED_EDGE)
 }
 

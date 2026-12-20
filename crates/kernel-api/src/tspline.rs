@@ -405,6 +405,138 @@ pub enum TRowCut {
     Crosswise,
 }
 
+/// The spans per region side a Fill takes ([`TFill::spans`]): the kernel may raise them where its
+/// layout needs more (an O-grid or a lens takes 3 for a cubic).
+pub const FILL_SPANS: std::ops::RangeInclusive<usize> = 2..=16;
+
+/// An opening to fill ([`TSplines::tspline_fill`], T-spline Surface step 3 design §2–§6): one closed
+/// loop of a body's edges, picked by points on them, laid out as a cage, started smooth inside and
+/// met at its edges.
+#[derive(Clone, Debug)]
+pub struct TFill<'a, F> {
+    /// The body the rim's edges are on.
+    pub target: &'a F,
+    /// Points on the rim's edges, one or more per edge, in any order: each picks the edge nearest it.
+    /// The edges must make one closed loop round one opening.
+    pub edges: Vec<Vec3>,
+    /// How the fill meets the faces beside every edge not in `orders`: G0, G1 or G2.
+    pub order: Continuity,
+    /// Edges with their own order: an index into `edges`, the pick whose edge it is, and the order.
+    /// An index past `edges`, an edge given two orders, and an edge off the rim are refused.
+    pub orders: Vec<(usize, Continuity)>,
+    /// The spans per region side, in [`FILL_SPANS`].
+    pub spans: usize,
+    /// The cage's degree: 3, or 1 (G0 only).
+    pub degree: usize,
+    /// Sew the fill into `target` (true) or keep it as a body of its own.
+    pub join: bool,
+    /// A saved fill to build again: its cage and its offsets from the start. `None` for a new fill.
+    pub saved: Option<TFillSaved<'a>>,
+}
+
+/// A saved fill ([`TFill::saved`], design §4.3): the cage as saved, in the targets' coordinates,
+/// and one offset per free point of the start on its grid, in point order. Each free point is
+/// rebuilt as the start plus its offset, every other point and every weight kept; the locked points
+/// are fitted to the rim again.
+#[derive(Clone, Copy, Debug)]
+pub struct TFillSaved<'a> {
+    /// The cage as saved: of the rim's layout (its charts and sides), its grid as the layout made
+    /// it or as edits and their rebase ([`TSplines::tspline_fill_rebase`]) left it.
+    pub cage: &'a TSplineDef,
+    /// One displacement per free point of the start ([`TFilled::free`]), in point order.
+    pub offsets: &'a [Vec3],
+}
+
+/// The kind of layout a Fill made ([`TFillLayout::family`], design §3.3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TFillFamily {
+    /// No corner: a square in the middle with four round it.
+    OGrid,
+    /// One corner.
+    CornerRing,
+    /// Two corners.
+    Lens,
+    /// So many corners round one star point.
+    Fan(usize),
+    /// Four corners: one chart.
+    OneChart,
+    /// Cut into so many pieces, each a fan.
+    Cut(usize),
+}
+
+/// How a Fill laid its cage out ([`TFilled::layout`]), for its reply and the canvas's markers.
+/// Points are in the targets' coordinates.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TFillLayout {
+    /// The kind of layout.
+    pub family: TFillFamily,
+    /// The cage's charts, one per region.
+    pub charts: usize,
+    /// The star points: each control point's place and its valence.
+    pub stars: Vec<(Vec3, usize)>,
+    /// The rim's corners, in loop order.
+    pub corners: Vec<Vec3>,
+    /// The split points that lie on a vertex of the rim, in loop order. Split points inside an edge
+    /// are counted in `splits` only: the kernel does not give their places.
+    pub split_vertices: Vec<Vec3>,
+    /// The number of split points.
+    pub splits: usize,
+    /// The reflex vertices of the rim passed inside a region's side.
+    pub passed_reflex: Vec<Vec3>,
+    /// The corners where the walls lean so the fill only touches right at the corner, with the
+    /// order it holds there.
+    pub degenerate_corners: Vec<(Vec3, Continuity)>,
+}
+
+/// A filled opening ([`TSplines::tspline_fill`]).
+#[derive(Clone, Debug)]
+pub struct TFilled<F> {
+    /// With [`TFill::join`], the target with the fill sewn in, its history over the target (the
+    /// target's faces kept, the fill's generated, each split rim edge's pieces from it); else the
+    /// fill alone, a body of its own.
+    pub form: F,
+    /// Whether the fill was sewn into the target.
+    pub joined: bool,
+    /// Whether `form` is a closed solid.
+    pub closed: bool,
+    /// The cage as fitted: the start (or the saved fill rebuilt) with its locked points on the rim.
+    pub cage: TSplineDef,
+    /// The start's point for each of `cage`'s points: what the offsets are taken from.
+    pub start: Vec<Vec3>,
+    /// Whether each of `cage`'s points is free: its offset is saved. The rest are locked by the rim
+    /// or hidden frame points.
+    pub free: Vec<bool>,
+    /// One offset per free point, in point order: zero for a new fill.
+    pub offsets: Vec<Vec3>,
+    /// Whether each of `cage`'s points is locked by the rim.
+    pub locked: Vec<bool>,
+    /// How each side of the sheet meets the rim, one per run of the layout.
+    pub seams: Vec<TSeam>,
+    /// With [`TFill::join`], each rim edge the fill split (the target's edge index) with its pieces'
+    /// edge indices in `form`, in increasing parameter along the edge.
+    pub pieces: Vec<(usize, Vec<usize>)>,
+    /// The layout.
+    pub layout: TFillLayout,
+}
+
+/// A fill's cage after an edit of its grid, rebased ([`TSplines::tspline_fill_rebase`], design
+/// §4.3): the absolute points kept, the start solved on the new grid, the offsets taken from it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TFillRebased {
+    /// The edited cage closed under its sides' attach rule: the cage to save.
+    pub cage: TSplineDef,
+    /// The start's point for each of `cage`'s points.
+    pub start: Vec<Vec3>,
+    /// Whether each of `cage`'s points is free.
+    pub free: Vec<bool>,
+    /// One offset per free point, in point order: its absolute point less the start's.
+    pub offsets: Vec<Vec3>,
+    /// The lines the rule added first to close the cage to analysis-suitability.
+    pub closed: Vec<TAddedLine>,
+    /// The star points whose rings the closure split first.
+    pub round_star: Vec<usize>,
+}
+
 /// Why a kernel does not answer a T-spline call.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum TSplineError {
@@ -611,4 +743,27 @@ pub trait TSplines: Backend {
     ///
     /// As [`TSplines::tspline_sheet`].
     fn tspline_sheet_noted(&self, ts: &TSplineDef, one_face: bool) -> Result<(Self::Form, Vec<String>), Self::Error>;
+    /// The opening `fill` names filled with a T-spline sheet (step 3 design §2–§6): its rim read as
+    /// one loop, laid out as a cage, started smooth inside, met at each edge at its order, and,
+    /// with [`TFill::join`], sewn into the target. A saved fill ([`TFill::saved`]) is built again
+    /// from the start the rim gives now plus its offsets, so the inside follows the rim.
+    ///
+    /// # Errors
+    ///
+    /// The kernel's refusal, in its words, naming its cause and a way out: edges that do not close
+    /// one loop, several openings, a cusp, a slit or a fold, a rim with one corner, a layout or
+    /// sizes it cannot take, a corner the fill cannot leave smoothly, and with Join, a rim edge the
+    /// fill could not be sewn along. For a saved fill also: a cage not of the rim's layout (its
+    /// corners changed upstream), an offset count other than the free points'.
+    fn tspline_fill(&self, fill: &TFill<'_, Self::Form>) -> Result<TFilled<Self::Form>, Self::Error>;
+    /// `cage`, the cage of the fill `fill` names (its `saved` not read) after an edit of its grid (a
+    /// split, a split in two, a merge, a weight change), rebased (design §4.3): closed under its
+    /// sides' attach rule at their orders, the start solved on it, and each free point's offset its
+    /// absolute point less the start's, so the shape does not move at the edit.
+    ///
+    /// # Errors
+    ///
+    /// As [`TSplines::tspline_fill`]'s rim; a cage not of the rim's layout (another degree, other
+    /// charts, a side of the layout it has not), in the kernel's words.
+    fn tspline_fill_rebase(&self, fill: &TFill<'_, Self::Form>, cage: &TSplineDef) -> Result<TFillRebased, Self::Error>;
 }

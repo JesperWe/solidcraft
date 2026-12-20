@@ -31,6 +31,14 @@
 //! sheet is a run of chart sides between two corners of the sheet (a polygon's side is two kites'
 //! sides): an attachment ties the whole run, and is saved named by the run's lowest chart
 //! ([`Definition::sheet_run`], design §7), so each side of the sheet has one name.
+//!
+//! A cage may start as a fill of an opening ([`Start`], step 3 design §4.3, §9.3): the kernel lays
+//! a cage out for one closed loop of a body's edges (its rim, [`Rim`]), starts it smooth inside
+//! and meets the rim at each edge's order, and with Join ([`Sewn`]) sews the sheet into that body,
+//! which it then stands in for under its name. What is saved is the absolute cage, as for any
+//! T-spline, beside one offset per free point from the start the rim gives: every rebuild works
+//! the start out again, so the inside follows the rim when it moves upstream and keeps the user's
+//! shaping. A fill saves no attached sides: its sides follow the rim.
 
 use serde::{Deserialize, Serialize};
 use solidcraft_kernel::api::Vec3;
@@ -268,6 +276,88 @@ impl<'de> Deserialize<'de> for AttachTo {
 pub struct AttachedCurve {
     pub sketch: SketchId,
     pub curve: String,
+}
+
+/// How a T-spline Surface's cage started, when not as a flat grid or polygon ([`Start`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StartKind {
+    /// A fill of an opening (step 3 design §2–§6): a cage laid out for one closed loop of a
+    /// body's edges, started smooth inside it and met at its edges.
+    Fill,
+}
+
+/// The opening a fill covers ([`Start::rim`]): one closed loop of `body`'s edges, round one
+/// opening. The edges are found on every rebuild by their persistent names (`edge_names`, one per
+/// pick), as an attached chain's are; the picks, in the feature's frame, are where each name is
+/// looked for first, never a stand-in for a lost name.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, solidcraft_derive::Walk)]
+#[serde(deny_unknown_fields)]
+pub struct Rim {
+    pub body: BodyName,
+    pub edges: Vec<Position>,
+    /// The persistent name of the edge at each pick in `edges`.
+    #[serde(default)]
+    pub edge_names: Vec<String>,
+    /// How the fill meets the faces beside every edge without its own order.
+    pub order: Continuity,
+    /// Edges that meet their faces at their own order, by name, as an attached side's
+    /// ([`EdgeOrder`]); none saved where every edge takes `order`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub edge_orders: Vec<EdgeOrder>,
+}
+
+impl Rim {
+    /// Its names with features renumbered by `features` and bodies renamed by `bodies`, as a copy
+    /// renames the names it holds.
+    pub fn remap_names(&mut self, features: &std::collections::BTreeMap<u64, u64>, bodies: &std::collections::BTreeMap<String, String>) {
+        for n in self.edge_names.iter_mut().chain(self.edge_orders.iter_mut().map(|e| &mut e.edge_name)) {
+            if !n.is_empty() {
+                *n = crate::remap_topology(n, features, bodies);
+            }
+        }
+    }
+}
+
+/// How a T-spline Surface's cage started (design §4.3, §9.3): for a fill, its rim, the spans it
+/// was laid out with, and one offset per free point of the start, in point order. The start is
+/// the kernel's, worked out again from the rim on every rebuild; each free point is rebuilt as the
+/// start plus its offset, and the locked points are fitted to the rim again. `points` in the
+/// definition stay the absolute cage, as for any T-spline. The offsets are in the definition's own
+/// frame, as its points are.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Start {
+    pub kind: StartKind,
+    pub rim: Rim,
+    /// The spans per region side the layout was asked for ([`kt::FILL_SPANS`]).
+    pub spans: usize,
+    pub offsets: Vec<Vec3>,
+}
+
+// The offsets are displacements in the definition's own frame, which a move of the feature carries
+// with its placement: only the rim's picks and names are walked.
+impl crate::walk::Walk for Start {
+    fn walk_refs<'a>(&'a self, f: &mut dyn FnMut(crate::walk::RefItem<'a>)) {
+        crate::walk::Walk::walk_refs(&self.rim, f);
+    }
+    fn walk_refs_mut<'a>(&'a mut self, f: &mut dyn FnMut(crate::walk::RefItemMut<'a>)) {
+        crate::walk::Walk::walk_refs_mut(&mut self.rim, f);
+    }
+    fn walk_geometry<'a>(&'a self, f: &mut dyn FnMut(crate::walk::GeoItem<'a>)) {
+        crate::walk::Walk::walk_geometry(&self.rim, f);
+    }
+    fn walk_geometry_mut<'a>(&'a mut self, f: &mut dyn FnMut(crate::walk::GeoItemMut<'a>)) {
+        crate::walk::Walk::walk_geometry_mut(&mut self.rim, f);
+    }
+}
+
+/// A fill sewn into a body (Join, design §6, §9.3): the body of its rim, which the sewn body takes
+/// the place of, under its name.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, solidcraft_derive::Walk)]
+#[serde(deny_unknown_fields)]
+pub struct Sewn {
+    pub body: BodyName,
 }
 
 /// Whether a chart is chart 0, which an attachment does not save.
@@ -673,6 +763,256 @@ pub fn build_attached(
         });
     }
     definition.attached_sheet(&attached, chains)
+}
+
+/// How a message names a fill's rim.
+const RIM: &str = "the fill's rim";
+
+/// What a fill is told when the model before it has no body `body` for its rim: the body may be
+/// made after the fill now, which is all the document can tell; it never moves a feature itself.
+fn rim_not_before(body: &BodyName) -> DocError {
+    DocError::Unknown(format!(
+        "body `{body}` for the fill's rim: it isn't in the model before this T-spline (it may now be made later in the timeline). Tip: move the T-spline after the feature that makes `{body}` in the timeline, or fill the opening again"
+    ))
+}
+
+/// What a rim whose edge names are missing or lost is told.
+const PICK_RIM_AGAIN: &str = "pick the edges round the opening again (surface.tspline.fill)";
+
+/// Refuse a fill's saved start before anything is built: the picks' and names' counts and
+/// bounds, the spans, a linear cage at Tangent or Curvature, an edge given two orders, offsets
+/// that are not finite or more than the cage has points, and a sewn body that is not the rim's.
+/// `feature` names the feature in a refusal of malformed saved data.
+fn check_start(feature: &str, definition: &Definition, start: &Start, sewn: Option<&Sewn>) -> Result<()> {
+    let rim = &start.rim;
+    if rim.edges.is_empty() || rim.edges.len() > MAX_CHAIN_PICKS {
+        return Err(invalid(format!("{feature}: {RIM} must be picked by 1 to {MAX_CHAIN_PICKS} points on its edges")));
+    }
+    if rim.edges.iter().chain(rim.edge_orders.iter().map(|e| &e.edge)).any(|p| !p.is_finite()) {
+        return Err(invalid(format!("{feature}: {RIM}'s picks must be finite points")));
+    }
+    if rim.edge_names.len() > rim.edges.len() || rim.edge_orders.len() > rim.edges.len() {
+        return Err(invalid(format!("{feature}: {RIM} has more names or orders than picks")));
+    }
+    if let Some(e) =
+        rim.edge_orders.iter().enumerate().find_map(|(k, e)| rim.edge_orders.iter().take(k).any(|d| d.edge_name == e.edge_name).then_some(e))
+    {
+        // An order not named yet is told by its point.
+        let edge = if e.edge_name.is_empty() { format!("at {:?}", e.edge.0) } else { e.edge_name.clone() };
+        return Err(invalid(format!("{feature}: {RIM} gives edge {edge} two orders: give each edge one")));
+    }
+    if !kt::FILL_SPANS.contains(&start.spans) {
+        return Err(invalid(format!(
+            "{feature}: a fill is laid out with {} to {} spans, not {}",
+            kt::FILL_SPANS.start(),
+            kt::FILL_SPANS.end(),
+            start.spans
+        )));
+    }
+    if definition.degree[0] != definition.degree[1] {
+        return Err(invalid(format!("{feature}: a fill's cage has one degree both ways, not {:?}", definition.degree)));
+    }
+    let top = rim.edge_orders.iter().map(|e| e.order).fold(rim.order, Continuity::max);
+    if top > Continuity::G0 && definition.degree[0] == 1 {
+        return Err(invalid(format!("{feature}: a linear fill meets its rim at Touch (g0) only; a cubic one also at Tangent and Curvature")));
+    }
+    for order in std::iter::once(rim.order).chain(rim.edge_orders.iter().map(|e| e.order)) {
+        solidcraft_kernel::built_by(order, Construction::TsplineAttach)
+            .map_err(|solidcraft_kernel::api::NotBuilt(why)| invalid(format!("{feature}: {RIM}: {why}")))?;
+    }
+    // One offset per free point: the kernel checks the exact count against its start; more than
+    // the cage has points is malformed whatever the start.
+    if start.offsets.len() > definition.points.len() || start.offsets.iter().any(|o| !o.is_finite()) {
+        return Err(invalid(format!(
+            "{feature}: the saved fill is malformed: {} offsets for a cage of {} points",
+            start.offsets.len(),
+            definition.points.len()
+        )));
+    }
+    if let Some(s) = sewn
+        && s.body != rim.body
+    {
+        return Err(invalid(format!("{feature}: the fill is sewn into `{}`, but its rim is on `{}`", s.body, rim.body)));
+    }
+    Ok(())
+}
+
+/// `rim` with every name it lacks given, from its body as the feature's component sees it in
+/// `shown`: each pick's edge name and each own order's, the orders tied to the rim's own names for their
+/// edges (an order on no edge of the rim, or at the rim's order, is dropped), as [`named`] names an
+/// attached chain.
+fn named_rim(shown: &crate::ModelState, rim: &Rim) -> Result<Rim> {
+    let b = shown.body(&rim.body).ok_or_else(|| DocError::Unknown(format!("body `{}`", rim.body)))?;
+    let mut out = rim.clone();
+    if out.edge_names.len() != out.edges.len() || out.edge_names.iter().any(String::is_empty) {
+        out.edge_names = crate::edge_names_for(shown, &Some(rim.body.clone()), &crate::plain(out.edges.as_slice()));
+    }
+    if out.edge_names.len() != out.edges.len() || out.edge_names.iter().any(String::is_empty) {
+        return Err(invalid(format!("a point of {RIM} is on no edge of body `{}`", rim.body)));
+    }
+    let chain = chain_edge_indices(b, &out.edges, &out.edge_names);
+    let mut kept: Vec<EdgeOrder> = Vec::with_capacity(out.edge_orders.len());
+    for own in out.edge_orders.iter().filter(|e| e.order != rim.order) {
+        let found = if own.edge_name.is_empty() { None } else { crate::naming::locate_edge(b, &own.edge_name, own.edge.0).ok().map(|h| h.edge) };
+        let Some(k) = found.or_else(|| edge_at(b, own.edge.0)).and_then(|i| chain.iter().position(|c| *c == Some(i))) else { continue };
+        let Some(name) = out.edge_names.get(k) else { continue };
+        kept.retain(|e| e.edge_name != *name);
+        kept.push(EdgeOrder { edge_name: name.clone(), ..own.clone() });
+    }
+    out.edge_orders = kept;
+    Ok(out)
+}
+
+/// The kernel's fill call for `rim` on its body `b` (as the feature's component sees it): the picks
+/// where their names find their edges now, each own order on the pick whose edge it names, and
+/// `saved` the cage and offsets to build again (none for a new fill). A name that finds no edge
+/// asks for the rim to be picked again.
+fn rim_fill<'a>(
+    b: &'a crate::ModelBody,
+    rim: &Rim,
+    spans: usize,
+    degree: usize,
+    join: bool,
+    saved: Option<kt::TFillSaved<'a>>,
+) -> Result<kt::TFill<'a, Body>> {
+    if rim.edge_names.len() != rim.edges.len() {
+        return Err(invalid(format!("{RIM} has {} edge names for {} picks: {PICK_RIM_AGAIN}", rim.edge_names.len(), rim.edges.len())));
+    }
+    let mut edges: Vec<Vec3> = Vec::with_capacity(rim.edges.len());
+    for (p, name) in rim.edges.iter().zip(&rim.edge_names) {
+        if name.is_empty() {
+            return Err(invalid(format!("{RIM}'s edges have no names: {PICK_RIM_AGAIN}")));
+        }
+        let hit = crate::naming::locate_edge(b, name, p.0).map_err(|_| DocError::reselect(format!("{RIM}'s edge {name}")))?;
+        edges.push(hit.point);
+    }
+    let mut orders: Vec<(usize, Continuity)> = Vec::with_capacity(rim.edge_orders.len());
+    for own in &rim.edge_orders {
+        let Some(k) = rim.edge_names.iter().position(|n| *n == own.edge_name) else { continue };
+        orders.push((k, own.order));
+    }
+    Ok(kt::TFill { target: &b.body, edges, order: rim.order, orders, spans, degree, join, saved })
+}
+
+/// The kernel's fill of `rim` in `shown` (the model as the feature's component sees it), as
+/// [`rim_fill`] names it.
+fn kernel_fill(
+    shown: &crate::ModelState,
+    rim: &Rim,
+    spans: usize,
+    degree: usize,
+    join: bool,
+    saved: Option<kt::TFillSaved<'_>>,
+) -> Result<kt::TFilled<Body>> {
+    let b = shown.body(&rim.body).ok_or_else(|| rim_not_before(&rim.body))?;
+    kt::fill(&rim_fill(b, rim, spans, degree, join, saved)?).map_err(DocError::from)
+}
+
+/// A new fill of `rim` (its body and picks in the feature's frame, `rim.order` and its own
+/// orders), in `st` (the model just before the feature) as component `component` sees it: the
+/// definition (the kernel's cage, in the feature's frame), the start to save (the rim named, every
+/// offset zero) and what the kernel made, for the command's reply.
+pub fn fill_new(
+    doc: &crate::Document,
+    st: &crate::ModelState,
+    component: u64,
+    rim: &Rim,
+    spans: usize,
+    degree: usize,
+    join: bool,
+) -> Result<(Definition, Start, kt::TFilled<Body>)> {
+    let shown = crate::state_in_frame(doc, st, component)?;
+    if shown.body(&rim.body).is_none() {
+        return Err(rim_not_before(&rim.body));
+    }
+    let rim = named_rim(&shown, rim)?;
+    let made = kernel_fill(&shown, &rim, spans, degree, join, None)?;
+    let definition = Definition::from_local(Placement::default(), made.cage.clone())?;
+    let start = Start { kind: StartKind::Fill, rim, spans, offsets: made.offsets.clone() };
+    check_start("the new fill", &definition, &start, None)?;
+    Ok((definition, start, made))
+}
+
+/// A saved fill built again in `st` (the model just before the feature) as component `component`
+/// sees it: its rim's edges found by their names, the start the rim gives now, each free point the
+/// start plus its saved offset, the locked points fitted to the rim, and, with `sewn`, the fill
+/// sewn into the rim's body. A malformed saved fill (counts, bounds, a sewn body not the rim's) is
+/// refused naming `feature`; the kernel's refusals keep its words, those of the saved data naming
+/// `feature` too.
+pub fn build_fill(
+    doc: &crate::Document,
+    st: &crate::ModelState,
+    component: u64,
+    feature: &str,
+    definition: &Definition,
+    start: &Start,
+    sewn: Option<&Sewn>,
+) -> Result<kt::TFilled<Body>> {
+    check_start(feature, definition, start, sewn)?;
+    let shown = crate::state_in_frame(doc, st, component)?;
+    let placed = definition.placed_spline()?;
+    let offsets: Vec<Vec3> = start.offsets.iter().map(|o| definition.placement.vector(*o)).collect();
+    let saved = kt::TFillSaved { cage: &placed, offsets: &offsets };
+    kernel_fill(&shown, &start.rim, start.spans, definition.degree[0], sewn.is_some(), Some(saved)).map_err(|e| named_refusal(feature, e))
+}
+
+/// A refusal of a saved fill's rebuild or rebase, named by its feature so the timeline says which:
+/// the kernel's refusals of the input (each with its tip, the saved cage's among them) keep their
+/// words after the name; anything else as it is.
+fn named_refusal(feature: &str, e: DocError) -> DocError {
+    match e {
+        DocError::Kernel(solidcraft_kernel::KernelError::Invalid(m)) => invalid(format!("{feature}: {m}")),
+        e => e,
+    }
+}
+
+/// A fill's cage after an edit of its grid (`edited`: a split, a split in two, a merge or a weight
+/// change, in the definition's frame), rebased in `st` (the model just before the feature) as
+/// component `component` sees it (design §4.3): closed under its sides' attach rule, the start
+/// solved on the new grid, and each free point's offset its absolute point less the start's, so the
+/// shape does not move at the edit. Gives the definition and start to save, and the kernel's
+/// answer (the closure's lines, for the reply). Refusals as [`build_fill`]'s.
+pub fn rebase_fill(
+    doc: &crate::Document,
+    st: &crate::ModelState,
+    component: u64,
+    feature: &str,
+    edited: &Definition,
+    start: &Start,
+    sewn: Option<&Sewn>,
+) -> Result<(Definition, Start, kt::TFillRebased)> {
+    // The old offsets are of the old grid: only the rest of the start is checked.
+    check_start(feature, edited, &Start { offsets: Vec::new(), ..start.clone() }, sewn)?;
+    let shown = crate::state_in_frame(doc, st, component)?;
+    let b = shown.body(&start.rim.body).ok_or_else(|| rim_not_before(&start.rim.body))?;
+    let placed = edited.placed_spline()?;
+    let fill = rim_fill(b, &start.rim, start.spans, edited.degree[0], sewn.is_some(), None)?;
+    let rebased = kt::fill_rebase(&fill, &placed).map_err(|e| named_refusal(feature, DocError::from(e)))?;
+    let definition = edited.fitted(rebased.cage.clone())?;
+    let offsets = rebased.offsets.iter().map(|o| edited.placement.local_vector(*o)).collect();
+    Ok((definition, Start { offsets, ..start.clone() }, rebased))
+}
+
+/// A fill's saved `offsets` after `moves` (each `(point, move)`, the move in the feature's frame,
+/// as [`Definition::moved`] takes them) of its free points, which `made` (its last build) says
+/// (design §4.3: a move changes a point's offset by the move, and nothing else). `definition` is
+/// the fill's, whose frame the offsets are saved in. A point that is not free is refused.
+pub fn fill_offsets(definition: &Definition, offsets: &[Vec3], made: &kt::TFilled<Body>, moves: &[(usize, Vec3)]) -> Result<Vec<Vec3>> {
+    let free = made.free.iter().filter(|f| **f).count();
+    if offsets.len() != free {
+        return Err(invalid(format!("the saved fill is malformed: {} offsets for the {free} free points of its start", offsets.len())));
+    }
+    let mut out = offsets.to_vec();
+    for &(k, by) in moves {
+        if !made.free.get(k).copied().unwrap_or(false) {
+            return Err(invalid(format!("cage point {k} follows the fill's rim")));
+        }
+        let at = made.free.iter().take(k).filter(|f| **f).count();
+        if let Some(o) = out.get_mut(at) {
+            *o += definition.placement.local_vector(by);
+        }
+    }
+    Ok(out)
 }
 
 /// What an attached side's chain is read from, one per attachment ([`Definition::attached_sheet`]):
@@ -1670,11 +2010,11 @@ mod tests {
         assert_eq!(copied.pins[0].edge_name, "F7:side:y0|F7:top", "{copied:?}");
         assert!(copied.pins[0].face_name.is_empty(), "an empty name stays empty");
 
-        let plain = crate::FeatureKind::SurfaceTspline { definition: Box::new(flat([2, 2])), attached: Vec::new() };
+        let plain = crate::FeatureKind::SurfaceTspline { definition: Box::new(flat([2, 2])), attached: Vec::new(), sewn: None, start: None };
         let v = serde_json::to_value(&plain).unwrap();
         assert!(v.get("attached").is_none(), "a sheet without attachments saves as before: {v}");
         assert_eq!(serde_json::from_value::<crate::FeatureKind>(v).unwrap(), plain);
-        let tied = crate::FeatureKind::SurfaceTspline { definition: Box::new(flat([2, 2])), attached: vec![a.clone()] };
+        let tied = crate::FeatureKind::SurfaceTspline { definition: Box::new(flat([2, 2])), attached: vec![a.clone()], sewn: None, start: None };
         let v = serde_json::to_value(&tied).unwrap();
         assert_eq!(v["attached"][0]["side"], "t0", "{v}");
         assert_eq!(serde_json::from_value::<crate::FeatureKind>(v).unwrap(), tied);
@@ -1713,7 +2053,7 @@ mod tests {
         assert!(refused(Attachment { to: AttachTo::Curves { curves: vec![rail("w1"), rail("w1")] }, ..along.clone() }).contains("twice"));
         assert!(refused(Attachment { to: AttachTo::Curves { curves: Vec::new() }, ..along.clone() }).contains("1 to"));
         let mut doc = crate::Document::new("Curves");
-        let kind = crate::FeatureKind::SurfaceTspline { definition: Box::new(flat([2, 2])), attached: vec![along.clone()] };
+        let kind = crate::FeatureKind::SurfaceTspline { definition: Box::new(flat([2, 2])), attached: vec![along.clone()], sewn: None, start: None };
         assert_eq!(kind.input_sketches(), vec![3], "the sheet is built from the curve's sketch");
         let id = doc.add_feature(kind, None).unwrap();
         let mut copied = doc.feature(id).unwrap().clone();
@@ -1907,12 +2247,12 @@ mod tests {
         assert_eq!(json["chart"], 1, "{json}");
         assert_eq!(serde_json::from_value::<Attachment>(json).unwrap(), a);
         let mut doc = crate::Document::new("Copy");
-        let kind = crate::FeatureKind::SurfaceTspline { definition: Box::new(two_charts()), attached: vec![a.clone()] };
+        let kind = crate::FeatureKind::SurfaceTspline { definition: Box::new(two_charts()), attached: vec![a.clone()], sewn: None, start: None };
         let id = doc.add_feature(kind.clone(), None).unwrap();
         let mut copied = doc.feature(id).unwrap().clone();
         let none = std::collections::BTreeMap::new();
         copied.remap_clone(&[(1, 7)].into_iter().collect(), &none, &none, &none, None).unwrap();
-        let crate::FeatureKind::SurfaceTspline { definition, attached } = &copied.kind else { panic!("a T-spline Surface") };
+        let crate::FeatureKind::SurfaceTspline { definition, attached, .. } = &copied.kind else { panic!("a T-spline Surface") };
         assert_eq!(**definition, two_charts(), "the charts and joins are copied as they are");
         assert_eq!(attached.len(), 1);
         assert_eq!((attached[0].side, attached[0].chart), (Side::S1, 1), "{attached:?}");

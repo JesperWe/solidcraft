@@ -18,11 +18,18 @@
 //! between two corners of the sheet: attach, detach and continue take any of them by `chart` and
 //! `side`, and name it as it is saved, by the run's lowest chart (the reply's `side`, a net side's
 //! `run`).
+//!
+//! `surface.tspline.fill` fills an opening (T-spline Surface step 3): a cage laid out for one
+//! closed loop of a body's edges, started smooth inside it and met at each edge, by default sewn
+//! into the body. It returns `add_feature`'s reply with the layout and how each side meets the rim
+//! ([`TsplineFillResult`]). `surface.tspline.join` sews a fill into its body or takes it out
+//! again, and returns a [`TsplineEdited`].
 
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::{Deserialize, Serialize};
 use solidcraft_doc::tspline_surface::{MAX_CHAIN_PICKS, MAX_PICKS, MAX_POINTS};
 
+use super::features::FeatureResult;
 use super::types::{FeatureCommon, IdOrName, Move3, PlaneParam, Point3, feature_common};
 
 /// A new T-spline Surface: a flat grid of control points on a plane.
@@ -502,4 +509,130 @@ pub struct TsplineClosedLine {
     pub at: f64,
     /// Where it runs, `[from, to]` along it.
     pub range: [f64; 2],
+}
+
+/// An edge of a fill's rim with its own continuity.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FillEdgeOrder {
+    /// A world point on the edge (mm): one of the rim's edges.
+    pub edge: Point3,
+    /// How the fill meets the faces beside that edge alone.
+    #[schemars(schema_with = "order_schema")]
+    pub order: String,
+}
+
+/// Fill an opening with a T-spline Surface.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct FillParams {
+    /// World points on the edges round the opening, one or more per edge, in any order: each picks
+    /// the edge it lies on, kept by its persistent name. The edges must close one loop round one
+    /// opening of one body: open edges of a sheet, or a solid's edges round a pocket or a hole.
+    #[schemars(length(min = 1, max = MAX_CHAIN_PICKS))]
+    pub edges: Vec<Point3>,
+    /// The body whose edges they are (default: the body with an edge at the points).
+    #[serde(default)]
+    pub body: Option<String>,
+    /// How the fill meets the faces beside the rim (default g1, tangent; g0 for a linear cage).
+    #[serde(default)]
+    #[schemars(schema_with = "order_schema")]
+    pub order: Option<String>,
+    /// Edges of the rim with their own continuity; the fill eases from one to the next over about
+    /// one cage square.
+    #[serde(default)]
+    #[schemars(length(max = MAX_CHAIN_PICKS))]
+    pub orders: Option<Vec<FillEdgeOrder>>,
+    /// The cage squares along each side of a region, 2 to 16 (default 2): more follow the rim
+    /// more closely and give more points to shape. The layout may raise it where it needs more.
+    #[serde(default)]
+    #[schemars(range(min = 2, max = 16))]
+    pub spans: Option<usize>,
+    /// The cage's degree: 3 (default, smooth) or 1 (flat squares, touch only).
+    #[serde(default)]
+    pub degree: Option<usize>,
+    /// Sew the fill into the body (default true): a lid on a solid's pocket fills the pocket. False
+    /// keeps the fill a body of its own.
+    #[serde(default)]
+    pub join: Option<bool>,
+    #[serde(flatten, deserialize_with = "feature_common")]
+    pub common: FeatureCommon,
+}
+
+/// Sew a fill into its body, or take it out again.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct JoinParams {
+    /// The T-spline Surface feature, by id or name: a fill.
+    pub feature: IdOrName,
+    /// True sews the fill into the body of its rim; false keeps it a body of its own.
+    pub join: bool,
+}
+
+/// A star point of a fill's cage.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct TsplineFillStar {
+    /// The control point's place, in world coordinates (mm).
+    pub at: [f64; 3],
+    /// The number of regions round it.
+    pub valence: usize,
+}
+
+/// A corner of the rim where the walls lean so the fill only touches right at the corner.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct TsplineFillHold {
+    /// The corner, in world coordinates (mm).
+    pub at: [f64; 3],
+    /// What holds at the corner point itself: g0, g1 or g2. The fill's order holds from the
+    /// corner's cage square on.
+    pub holds: String,
+}
+
+/// How a fill laid its cage out.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct TsplineFillLayout {
+    /// The kind of layout: `o_grid` (no corner), `corner_ring` (one), `lens` (two), `one_chart`
+    /// (four), `fan` (so many corners round one star point) or `cut` (cut into pieces).
+    pub family: String,
+    /// The cage's regions (charts).
+    pub charts: usize,
+    /// The star points, where 3, or 5 and more, regions meet.
+    pub stars: Vec<TsplineFillStar>,
+    /// The rim's corners, in world coordinates (mm), in loop order.
+    pub corners: Vec<[f64; 3]>,
+    /// The number of split points: where two regions meet on the rim.
+    pub splits: usize,
+    /// The split points that lie on a vertex of the rim, in world coordinates (mm).
+    pub split_vertices: Vec<[f64; 3]>,
+    /// The rim's reflex vertices passed inside a region's side, in world coordinates (mm).
+    pub passed_reflex: Vec<[f64; 3]>,
+    /// The corners where the fill only touches right at the corner.
+    pub degenerate_corners: Vec<TsplineFillHold>,
+}
+
+/// How a side of a fill meets the rim.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct TsplineFillSeam {
+    /// The chart of the side's name.
+    pub chart: usize,
+    /// The side, of that chart: s0, s1, t0 or t1.
+    pub side: String,
+    /// Whether every edge is met exactly at its order; otherwise the values below are measured.
+    pub exact: bool,
+    /// The largest gap measured between the fill and the rim (mm).
+    pub gap: f64,
+    /// The largest angle measured between the normals across the rim, in degrees.
+    pub angle_deg: f64,
+}
+
+/// What `surface.tspline.fill` returns: [`FeatureResult`]'s fields, plus the layout and how each
+/// side meets the rim.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct TsplineFillResult {
+    #[serde(flatten)]
+    pub feature: FeatureResult,
+    /// How the cage was laid out.
+    pub layout: TsplineFillLayout,
+    /// How each side of the fill meets the rim.
+    pub seams: Vec<TsplineFillSeam>,
 }

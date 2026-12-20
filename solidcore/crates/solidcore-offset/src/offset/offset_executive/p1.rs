@@ -1404,6 +1404,18 @@ impl OffsetExecutive {
                 "the margin is negative or not finite",
             ));
         }
+        // (not upstream) A reach below the offset's approximation tolerance is no reach: the
+        // neighbours' offsets meet this one within the tolerance its construction holds to,
+        // at its boundary (across a tangent edge the reach is rounding, about 1e-6 mm). Such
+        // a margin made an extension thinner than the face's own snapping, whose joint a face
+        // then strayed past by rounding: the shell of the offset sheet, whose offset of that
+        // face drops the extension, met a face domain 3.3e-12 past its surface's end, and its
+        // edge curves came out with spans that thin (the owner's pipe-e2e.sc, 2026-12-20).
+        let margin = if margin < self.approximation_tol_3d {
+            0.0
+        } else {
+            margin
+        };
         match self.extended_surfaces.entry(base_key) {
             std::collections::btree_map::Entry::Occupied(entry) => Ok(entry.into_mut()),
             std::collections::btree_map::Entry::Vacant(entry) => {
@@ -1482,7 +1494,8 @@ impl OffsetExecutive {
     /// (not upstream) [`Self::replace_implicit_offsets`] on a finished body: only its implicit
     /// offset faces change, and only where each one's net is made. No surface is shrunk to its
     /// face first (that would trim the body's other surfaces and drop their trims), so each net
-    /// is certified over its offset's whole domain and the face keeps its trims on it; a face
+    /// is certified over its offset's whole domain but for sliver sides cut off at a knot
+    /// (`cut_net_slivers`), and the face keeps its trims on it; a face
     /// whose net is refused (its base has no B-spline form, a pole, no certificate within
     /// `approximation_tol_3d` in the construction's budget, a crease inside it) keeps its
     /// implicit offset, as it came, for a writer to stand in for as it can. For a body whose
@@ -1518,12 +1531,27 @@ impl OffsetExecutive {
         crate::profile::profile_scope!(kernel, "offset::replace_implicit_offsets");
         // remove curve and surface portions not used by edges and faces (status
         // ignored upstream)
+        // (not upstream: with no span left thinner than the snapping tolerance for a net to
+        // carry, `shrink_geometry_for_nets`)
         if !finished {
-            shrink_geometry(kernel, brep)?;
+            crate::topology::brep::p4::shrink_geometry_for_nets(kernel, brep)?;
+        } else {
+            // a finished body is not shrunk (its other faces and trims stay), but the sliver
+            // sides of its implicit offsets' surfaces are cut off before their nets are made
+            // (`cut_net_slivers`): the symmetric thicken's back skin, whose cap faces kept an
+            // extension of rounding size and gave a net a span 1.19e-6 wide (pipe-e2e.sc)
+            let mut implicit = Vec::new();
+            for f in bp1::faces(brep, None)? {
+                if matches!(
+                    brep.face(f)?.surface.as_ref().map(Surface::kind),
+                    Some(SurfaceKind::OffsetSurface(_))
+                ) {
+                    implicit.push(f);
+                }
+            }
+            crate::topology::brep::p4::cut_net_slivers(kernel, brep, &implicit)?;
         }
 
-        // (each step's scope runs to the end: its own time is the step)
-        crate::profile::profile_scope!(kernel, "offset::replace::certify_nets");
         // for every face on an SmOffsetSurface (the others skipped), in face order
         let mut fix = Vec::new();
         {
@@ -1577,7 +1605,6 @@ impl OffsetExecutive {
             }
         }
 
-        crate::profile::profile_scope!(kernel, "offset::replace::swap_and_trims");
         // for every face that had an approximate surface built for an exact offset
         // surface
         let mut replaced = Vec::new();
@@ -1663,7 +1690,6 @@ impl OffsetExecutive {
 
         raise_kept_trims_by_net_bounds(brep, &kept_edges, &kept_vertices)?;
 
-        crate::profile::profile_scope!(kernel, "offset::replace::seams");
         // not upstream: each replaced face's seams onto its net's seam
         for f in replaced {
             kernel.check_cancelled(OP)?;

@@ -1,6 +1,6 @@
 use super::{
-    AttachParams, ContinueParams, DetachParams, EdgeOrderParams, MovePointsParams, NetParams, SquaresParams, TsplineEdited, TsplineParams,
-    TsplineSheetSide,
+    AttachParams, ContinueParams, DetachParams, EdgeOrderParams, FillParams, JoinParams, MovePointsParams, NetParams, SquaresParams, TsplineEdited,
+    TsplineParams, TsplineSheetSide,
 };
 use crate::schema::input_schema_for;
 use crate::schema::tests::assert_keys;
@@ -18,6 +18,28 @@ fn schemas_and_the_key_check_agree() {
     assert_keys(input_schema_for::<DetachParams>(), &["chart", "feature", "side"]);
     assert_keys(input_schema_for::<ContinueParams>(), &["chart", "edge", "face", "feature", "side"]);
     assert_keys(input_schema_for::<EdgeOrderParams>(), &["chart", "edge", "feature", "order", "side"]);
+    assert_keys(
+        input_schema_for::<FillParams>(),
+        &["body", "body_name", "body_names", "degree", "edges", "join", "name", "order", "orders", "participants", "spans"],
+    );
+    assert_keys(input_schema_for::<JoinParams>(), &["feature", "join"]);
+}
+
+/// A fill's `spans` offer 2 to 16, the kernel's own range (the schema's attribute is a literal, so
+/// this keeps the two together); its order offers the attachment's words; an edge's order with
+/// another key is refused.
+#[test]
+fn a_fills_spans_and_orders_are_the_kernels() {
+    let schema = input_schema_for::<FillParams>();
+    let v = schema.as_value();
+    let range = solidcraft_kernel::tspline::FILL_SPANS;
+    let want = (u64::try_from(*range.start()).ok(), u64::try_from(*range.end()).ok());
+    assert_eq!((v["properties"]["spans"]["minimum"].as_u64(), v["properties"]["spans"]["maximum"].as_u64()), want, "{v}");
+    assert_eq!(v["properties"]["order"]["enum"], serde_json::json!(["g0", "g1", "g2"]), "{v}");
+    let read = |p: serde_json::Value| serde_json::from_value::<FillParams>(p);
+    let q = read(serde_json::json!({"edges": [[0, 0, 0]], "orders": [{"edge": [1, 0, 0], "order": "g0"}]})).unwrap();
+    assert_eq!((q.spans, q.join, q.orders.map(|o| o.len())), (None, None, Some(1)));
+    assert!(read(serde_json::json!({"edges": [[0, 0, 0]], "orders": [{"edge": [1, 0, 0], "order": "g0", "g": "g1"}]})).is_err());
 }
 
 /// A square is `[s, t]` (chart 0) or `{chart, at: [s, t]}`, and both read as the same pick; a

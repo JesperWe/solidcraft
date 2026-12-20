@@ -2298,6 +2298,103 @@ const SLIVER_STRAY: f64 = 1e-3;
 /// Those of the curve trims; [`SolidError::Unported`] while the B-rep and face
 /// queries it uses are not ported.
 pub fn shrink_geometry(k: &Kernel, b: &mut Brep) -> Result<()> {
+    shrink(k, b, false)
+}
+
+/// (not upstream) [`shrink_geometry`] before a replacement of implicit offset surfaces by their
+/// certified nets (`OffsetExecutive::replace_implicit_offsets`): each face on an implicit
+/// offset surface whose bound lies within the snapping tolerance short of a knot of its surface
+/// runs on past it, or stops at it, so that no span thinner than that tolerance is left for the
+/// net to carry (the rule in the body of [`shrink`]). Only there: a shrink before a merge
+/// leaves the offset faces' domains as upstream's does.
+///
+/// # Errors
+///
+/// As [`shrink_geometry`].
+pub fn shrink_geometry_for_nets(k: &Kernel, b: &mut Brep) -> Result<()> {
+    shrink(k, b, true)
+}
+
+/// (not upstream) For a finished body, whose faces are not shrunk to their trims, each face of
+/// `faces` on an implicit offset surface cut off its surface's sliver sides before that surface
+/// is replaced by its certified net: a side past the first (or last) interior knot of the
+/// surface thinner than the shrink's snapping tolerance (an extension made by a margin of
+/// rounding size), onto which the face strays by rounding at most ([`SLIVER_STRAY`] of that
+/// tolerance), is cut off at the knot, so the net has no span as thin as it. The surface is
+/// trimmed there in its own parameters and the face's domain set to it; its trims are kept, as
+/// on a face snapped to its surface's ends. The other faces, and every other side, are left as
+/// they are. Returns how many faces were cut.
+///
+/// # Errors
+///
+/// Those of the surface's domain, knots and trim.
+pub fn cut_net_slivers(k: &Kernel, b: &mut Brep, faces: &[FaceId]) -> Result<usize> {
+    let mut cut = 0;
+    for &f in faces {
+        if !matches!(
+            face2::surface(b, f)?.map(crate::surface::surface::Surface::kind),
+            Some(SurfaceKind::OffsetSurface(_))
+        ) {
+            continue;
+        }
+        let Some(face_domain) = ignored(face_calculate_uv_domain(k, b, f))? else {
+            continue;
+        };
+        let tol = face_domain.size().length() / 1000.0;
+        let surface = deref(face2::surface(b, f)?, OP_SHRINK)?;
+        let surf_domain = surface.natural_uv_domain_with_nurb(k)?;
+        let (mut lo, mut hi) = (surf_domain.min(), surf_domain.max());
+        for (param, s_lo, s_hi, f_lo, f_hi) in [
+            (
+                SurfParamType::U,
+                surf_domain.min().x,
+                surf_domain.max().x,
+                face_domain.min().x,
+                face_domain.max().x,
+            ),
+            (
+                SurfParamType::V,
+                surf_domain.min().y,
+                surf_domain.max().y,
+                face_domain.min().y,
+                face_domain.max().y,
+            ),
+        ] {
+            let Some((knots, _)) = ignored(surface.knots_with_nurb(k, param, None))? else {
+                continue;
+            };
+            let first = knots.iter().copied().find(|&t| t > s_lo && t < s_hi);
+            let last = knots.iter().copied().rev().find(|&t| t > s_lo && t < s_hi);
+            let (low, high) = match param {
+                SurfParamType::U => (&mut lo.x, &mut hi.x),
+                _ => (&mut lo.y, &mut hi.y),
+            };
+            if let Some(t) = first {
+                if t - s_lo < tol && t - f_lo <= SLIVER_STRAY * tol {
+                    *low = t;
+                }
+            }
+            if let Some(t) = last {
+                if s_hi - t < tol && f_hi - t <= SLIVER_STRAY * tol {
+                    *high = t;
+                }
+            }
+        }
+        if lo == surf_domain.min() && hi == surf_domain.max() {
+            continue;
+        }
+        let mut domain = Extent2d::from_points(lo, hi);
+        if let Some(s) = b.face_mut(f)?.surface.as_mut() {
+            s.trim_with_domain(k, &mut domain)?;
+        }
+        face2::set_uv_domain(b, f, &domain)?;
+        cut += 1;
+    }
+    Ok(cut)
+}
+
+/// [`shrink_geometry`], or (`nets`) [`shrink_geometry_for_nets`].
+fn shrink(k: &Kernel, b: &mut Brep, nets: bool) -> Result<()> {
     // (not upstream) the offset faces stopped at a knot and otherwise left at their surfaces'
     // ends: their trims are kept (below)
     let mut stopped_at_knot: Vec<FaceId> = Vec::new();
@@ -2377,7 +2474,7 @@ pub fn shrink_geometry(k: &Kernel, b: &mut Brep) -> Result<()> {
             // that: the extension itself a sliver) stops at the knot, leaving the trims as far
             // outside the domain as a face snapped to its surface's ends leaves them (only for
             // a stray of rounding size, [`SLIVER_STRAY`] of the snapping tolerance).
-            let net_later = matches!(surface.kind(), SurfaceKind::OffsetSurface(_));
+            let net_later = nets && matches!(surface.kind(), SurfaceKind::OffsetSurface(_));
             // the surface trimmed as it would be, with one bound at the face's (the others
             // the surface's own) or with all of them, tested
             let poled = |domain: Extent2d| -> Result<bool> {

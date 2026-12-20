@@ -5,14 +5,15 @@
 //!
 //! solidcore lays every T-spline sheet out as faces with their sides keyed sheet-wide
 //! (`solidcore_nurbs::tspline::sheet`: a plain sheet's tensor face or Bézier elements, an attached
-//! sheet's rectangles of its (s, t) domain, each with its exact clamped surface), and this module
-//! assembles any such list one way ([`sheet_body`], T-spline Surface step 2 design §4.4):
-//! vertices by point key, edges by their two point keys and their line, each edge's curve cut
-//! from the first face that meets it as that face says (a whole side's boundary row, a Bézier
-//! segment of the side's control points, or an iso-curve segment), and its pcurve on each face
-//! it bounds a straight line in that face's own parameters. Walking the faces, their sides and
-//! the pieces of each side in order and making vertices at first sight gives the vertex and
-//! edge order the tensor, Bézier and rectangle assemblies it replaces gave.
+//! sheet's rectangles of its (s, t) domain, each with its exact clamped surface), and assembles any
+//! such list into one record one way (`solidcore_ops::tspline_sheet::sheet_record`, T-spline Surface
+//! step 2 design §4.4, shared with Fill): vertices by point key, edges by their two point keys and
+//! their line, each edge's curve cut from the first face that meets it as that face says (a whole
+//! side's boundary row, a Bézier segment of the side's control points, or an iso-curve segment),
+//! and its pcurve on each face it bounds a straight line in that face's own parameters. Walking
+//! the faces, their sides and the pieces of each side in order and making vertices at first sight
+//! gives the vertex and edge order the tensor, Bézier and rectangle assemblies it replaces gave.
+//! This module makes the record a body ([`sheet_body`]).
 //!
 //! Tolerances: the sheet carries the kernel's working tolerance at any size, as a planar patch
 //! does (its faces and edges are exact to rounding), and each edge its rounding floor from
@@ -21,12 +22,12 @@
 //! derived gap.
 
 use cad_geom::det::DetMath;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 
 use solidcore_nurbs::tspline::TSpline;
 use solidcore_nurbs::tspline::sheet::SheetFace;
 use solidcore_record::brep as b;
-use solidcraft_geom::bspline::{HPoint, NurbsSurface, SplineError};
+use solidcraft_geom::bspline::{NurbsSurface, SplineError};
 
 use crate::body::Body;
 use crate::surfaces::{PATCH_TOLERANCE, Parts, spline_curve, spline_surface, surface_body, uv_line};
@@ -208,99 +209,15 @@ fn key(s: f64, t: f64) -> Key {
 
 /// A sheet's keyed faces (`solidcore_nurbs::tspline::sheet`) as one sewn open sheet with no
 /// history: a plain T-spline's, or an attached one's core, strips and corners
-/// (`solidcore_ops::tspline_attach`).
+/// (`solidcore_ops::tspline_attach`). The record is solidcore's one assembly of a T-spline sheet
+/// (`solidcore_ops::tspline_sheet::sheet_record`, which Fill sews too), at the sheet's working
+/// tolerance.
 pub(crate) fn sheet_body(faces: &[SheetFace]) -> Result<Body> {
-    surface_body(&keyed_faces(faces)?.canonical()?.brep)
+    let record = solidcore_ops::tspline_sheet::sheet_record(faces, PATCH_TOLERANCE).map_err(fail)?;
+    surface_body(&record)
 }
 
-/// The one assembly of a T-spline sheet (module notes). The faces share their edges and vertices
-/// exactly: a side that meets several faces is broken at the T-points between them, each piece
-/// an edge both faces use. Each edge's curve is cut by the face that first meets it; a neighbour
-/// of another degree holds the same curve, which the record allows.
-fn keyed_faces(faces: &[SheetFace]) -> Result<Parts> {
-    if faces.is_empty() {
-        return Err(fail("no faces"));
-    }
-    for f in faces {
-        let d = f.surface.domain();
-        let inside = f.rect.into_iter().zip(d).all(|([a, z], [lo, hi])| a.is_finite() && z.is_finite() && lo <= a && a < z && z <= hi);
-        if !inside {
-            return Err(fail("a face's rectangle is not inside its surface's domain"));
-        }
-    }
-    let mut parts = Parts { tolerance: PATCH_TOLERANCE, ..Parts::default() };
-    let mut verts: BTreeMap<u32, u32> = BTreeMap::new();
-    // Each edge by its ends' keys and its line, in the direction it was made, and its floor.
-    let mut edges: BTreeMap<(u32, u32, u32), u32> = BTreeMap::new();
-    let mut floors: Vec<Option<f64>> = Vec::new();
-    let mut corners: Vec<[f64; 3]> = Vec::new();
-    for f in faces {
-        let mut uses: Vec<b::OrientedEdge> = Vec::new();
-        // Side 0: v = v0, 1: u = u1, 2: v = v1, 3: u = u0; each runs with its parameter rising,
-        // sides 2 and 3 are walked backwards.
-        for (side, (on, &line)) in f.sides.iter().zip(&f.lines).enumerate() {
-            let mut pieces = Vec::new();
-            for (piece, w) in on.windows(2).enumerate() {
-                let [a, z] = w else { continue };
-                let (ka, kb) = (a.key, z.key);
-                // The edge as made (a to b with its parameter rising), and whether this side runs
-                // along it.
-                let (edge, forward) = match (edges.get(&(ka, kb, line)), edges.get(&(kb, ka, line))) {
-                    (Some(e), _) => (*e, true),
-                    (None, Some(e)) => (*e, false),
-                    (None, None) => {
-                        let (knots, seg) = f.piece_curve(side, piece).map_err(spline_err)?;
-                        let (Some(&first), Some(&last)) = (seg.first(), seg.last()) else { return Err(fail("an empty side")) };
-                        let mut corner = |k: u32, h: HPoint| -> Result<u32> {
-                            if let Some(v) = verts.get(&k) {
-                                return Ok(*v);
-                            }
-                            let q = h.project().ok_or_else(|| fail("a corner has no position"))?;
-                            let v = index(corners.len())?;
-                            corners.push([q.x, q.y, q.z]);
-                            verts.insert(k, v);
-                            Ok(v)
-                        };
-                        let vertices = [corner(ka, first)?, corner(kb, last)?];
-                        let (curve, interval) = spline_curve(&seg, knots)?;
-                        let e = index(parts.edges.len())?;
-                        parts.edges.push(b::Edge { nurbs: None, curve, interval, vertices, tolerance: 0.0, uses: Vec::new() });
-                        floors.push(f.tolerance.get(side).and_then(|t| t.get(piece)).copied().flatten());
-                        edges.insert((ka, kb, line), e);
-                        (e, true)
-                    }
-                };
-                let interval = parts.edges.get(edge as usize).map(|e| e.interval).ok_or_else(|| fail("an edge reference"))?;
-                let (from, to) = if forward { (a.at, z.at) } else { (z.at, a.at) };
-                let pcurve = uv_line(f.uv(side, from), f.uv(side, to), interval);
-                pieces.push(b::OrientedEdge { edge, forward, pcurve });
-            }
-            if side >= 2 {
-                pieces.reverse();
-                pieces.iter_mut().for_each(|u| u.forward = !u.forward);
-            }
-            uses.extend(pieces);
-        }
-        let face = b::Face { nurbs: None, surface: spline_surface(&f.surface), domain: f.rect, loops: vec![b::Loop::Edges { edges: uses }] };
-        parts.faces.push((face, true));
-    }
-    // Each edge its floor raised to the sheet's tolerance (none counted: the sheet's), each vertex
-    // the largest of its edges'.
-    let body = parts.tolerance;
-    let mut at_vertex = vec![body; corners.len()];
-    for (e, floor) in parts.edges.iter_mut().zip(&floors) {
-        e.tolerance = floor.map_or(body, |x| x.max(body));
-        for v in e.vertices {
-            if let Some(t) = at_vertex.get_mut(v as usize) {
-                *t = t.max(e.tolerance);
-            }
-        }
-    }
-    parts.vertices = corners.into_iter().zip(at_vertex).map(|(point, tolerance)| b::Vertex { point, tolerance }).collect();
-    Ok(parts)
-}
-
-/// The assemblies [`keyed_faces`] replaced, as they were before it (T-spline Surface step 2, M0):
+/// The assemblies the keyed assembly (`solidcore_ops::tspline_sheet::sheet_record`) replaced, as they were before it (T-spline Surface step 2, M0):
 /// the tensor face, the Bézier faces and the rectangles of an attached sheet. Kept for the tests
 /// only, as the record old designs must keep, tolerance fields aside.
 #[cfg(test)]
@@ -1091,14 +1008,23 @@ mod tests {
                     }
                 }
             }
-            let parts = super::keyed_faces(&faces).unwrap();
+            let parts = solidcore_ops::tspline_sheet::sheet_record(&faces, body).unwrap();
             assert_eq!(parts.tolerance, body);
             assert_eq!(parts.edges.len(), floors.len());
-            for (e, &(floor, uses)) in parts.edges.iter().zip(&floors) {
-                let floor = floor.expect("a plain sheet's floors are all counted");
-                assert!(floor >= 0.0 && (uses == 1 || floor > 0.0), "a shared edge's floor is positive: {floor}");
-                assert_eq!(e.tolerance, floor.max(body));
-            }
+            // the record is in canonical order: each edge's tolerance is its floor raised to the
+            // sheet's, compared as a whole list
+            let mut wanted: Vec<f64> = floors
+                .iter()
+                .map(|&(floor, uses)| {
+                    let floor = floor.expect("a plain sheet's floors are all counted");
+                    assert!(floor >= 0.0 && (uses == 1 || floor > 0.0), "a shared edge's floor is positive: {floor}");
+                    floor.max(body)
+                })
+                .collect();
+            let mut made_tolerances: Vec<f64> = parts.edges.iter().map(|e| e.tolerance).collect();
+            wanted.sort_by(f64::total_cmp);
+            made_tolerances.sort_by(f64::total_cmp);
+            assert_eq!(made_tolerances, wanted);
             for (k, v) in parts.vertices.iter().enumerate() {
                 let at = parts.edges.iter().filter(|e| e.vertices.contains(&(k as u32))).map(|e| e.tolerance).fold(body, f64::max);
                 assert_eq!(v.tolerance, at);

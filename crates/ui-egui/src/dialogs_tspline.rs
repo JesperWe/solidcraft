@@ -4,14 +4,24 @@
 //! (step 2 design §8.1): Width and Height are then its ellipse's, and each side's kite has the
 //! squares along X both ways, so Squares along Y is hidden.
 //! Editing one afterwards is `tspline_edit`.
+//!
+//! Start: Flat or Opening (step 3 design §9.2, D11: a choice in the tool's options, no new
+//! button). Opening fills the opening the picked edges close round (`surface.tspline.fill`): the
+//! rim is picked with the edge pick, Tangent Chain bringing in the edges that run on smoothly, until
+//! it closes; Smoothness is how the fill meets the faces beside the rim (Tangent by default, D4),
+//! Spans the cage squares along each side of a region, and Join sews it into the body. Enter
+//! applies and Esc backs out, as in every tool; the kernel's refusal shows as the tool's message.
+//! Replacing a face (Face) comes later.
 use crate::{
     SolveApp,
     dialogs::{Kind, tool_body::ToolBody},
-    selection::{PLANAR_FACES, PLANES, SelInput},
+    selection::{EDGES, PLANAR_FACES, PLANES, SelInput, SelectionExt as _, items, point_value as pt},
     tool_form::Field,
 };
 use serde_json::{Value, json};
+use solidcraft_engine::Sel;
 use solidcraft_engine::doc::expr::Kind as ValueKind;
+use solidcraft_engine::kernel::{Builds as _, Construction, Continuity};
 
 /// The degrees the form offers, in its order: (degree, message id of its name).
 const DEGREES: [(usize, &str); 2] = [(3, "ui.tspline.degree_cubic"), (1, "ui.tspline.degree_linear")];
@@ -20,6 +30,14 @@ const DEGREES: [(usize, &str); 2] = [(3, "ui.tspline.degree_cubic"), (1, "ui.tsp
 const SIDE_COUNTS: std::ops::RangeInclusive<usize> = solidcraft_engine::doc::tspline_surface::SIDES;
 /// [`SIDE_COUNTS`] as the kit's count field takes it.
 const SIDES: std::ops::RangeInclusive<i64> = (*SIDE_COUNTS.start() as i64)..=(*SIDE_COUNTS.end() as i64);
+/// The starts the form offers, in its order: (message id of its name). Flat is a grid on a plane,
+/// Opening a fill of the opening picked edges close round.
+const STARTS: [&str; 2] = ["ui.tspline.start_flat", "ui.tspline.start_opening"];
+/// [`STARTS`]' Opening.
+const OPENING: usize = 1;
+/// The spans a fill takes, as the kit's count field takes them (the kernel's own range).
+const FILL_SPANS: std::ops::RangeInclusive<i64> =
+    (*solidcraft_engine::kernel::tspline::FILL_SPANS.start() as i64)..=(*solidcraft_engine::kernel::tspline::FILL_SPANS.end() as i64);
 
 #[derive(Clone, Debug)]
 pub struct Tspline {
@@ -32,6 +50,14 @@ pub struct Tspline {
     pub centred: bool,
     /// The number of sides, 3 to 8: 4 is the rectangle.
     pub sides: String,
+    /// An index into `STARTS`: Flat or Opening.
+    pub start: usize,
+    /// How an Opening's fill meets the faces beside its rim.
+    pub order: Continuity,
+    /// An Opening's spans along each side of a region.
+    pub fill_spans: String,
+    /// Sew an Opening's fill into its body.
+    pub join: bool,
 }
 
 impl Default for Tspline {
@@ -44,17 +70,42 @@ impl Default for Tspline {
             degree: 0,
             centred: true,
             sides: "4".into(),
+            start: 0,
+            order: Continuity::G1,
+            fill_spans: "2".into(),
+            join: true,
         }
     }
 }
 
-pub fn start(_: &SolveApp, id: &str) -> Option<(Kind, Vec<SelInput>)> {
-    (id == "surface.tspline").then(|| (Kind::Tspline(Tspline::default()), vec![SelInput::new("Plane", PLANES | PLANAR_FACES, false)]))
+/// The pick inputs of start `start`: a plane for Flat, the rim's edges for Opening, with the Tangent
+/// Chain switch (off at first: a solid's edges round a pocket are picked one by one until the rim
+/// closes).
+fn inputs(start: usize) -> Vec<SelInput> {
+    if start == OPENING {
+        vec![SelInput::new("ui.tspline.rim", EDGES, true).chains().tip("ui.tspline.rim_tip")]
+    } else {
+        vec![SelInput::new("Plane", PLANES | PLANAR_FACES, false)]
+    }
 }
 
-pub fn rows(app: &SolveApp, host: &mut impl ToolBody, k: &mut Tspline) -> bool {
+pub fn start(_: &SolveApp, id: &str) -> Option<(Kind, Vec<SelInput>)> {
+    (id == "surface.tspline").then(|| (Kind::Tspline(Tspline::default()), inputs(0)))
+}
+
+pub fn rows(app: &SolveApp, host: &mut impl ToolBody, k: &mut Tspline, picks: &mut Vec<SelInput>) -> bool {
     let doc = &app.session.doc;
     let eval = |text: &str| doc.eval(text.trim(), ValueKind::Unitless).ok();
+    let was = k.start;
+    // By message id, which the kit shows in the user's language (and the scenarios name).
+    host.show([Field::choice("tspline_start", "ui.tspline.start", &mut k.start, &STARTS)]);
+    // Another start picks other things: a plane, or the rim's edges.
+    if k.start != was {
+        *picks = inputs(k.start);
+    }
+    if k.start == OPENING {
+        return opening_rows(app, host, k);
+    }
     let mut enter = host.show([
         Field::positive("tspline_width", tr!(app, "ui.tspline.width"), &mut k.width, ""),
         Field::positive("tspline_height", tr!(app, "ui.tspline.height"), &mut k.height, ""),
@@ -82,6 +133,34 @@ pub fn rows(app: &SolveApp, host: &mut impl ToolBody, k: &mut Tspline) -> bool {
     enter
 }
 
+/// Whether the form's cage is linear (Degree 1).
+fn linear(k: &Tspline) -> bool {
+    DEGREES.get(k.degree).is_some_and(|d| d.0 == 1)
+}
+
+/// An Opening's rows: Degree, Smoothness, Spans and Join; true when Enter was pressed in a field.
+fn opening_rows(app: &SolveApp, host: &mut impl ToolBody, k: &mut Tspline) -> bool {
+    let doc = &app.session.doc;
+    let eval = |text: &str| doc.eval(text.trim(), ValueKind::Unitless).ok();
+    let names: Vec<&str> = DEGREES.iter().map(|(_, id)| app.tr_by_id(id)).collect();
+    host.show([Field::choice("tspline_degree", tr!(app, "ui.tspline.degree"), &mut k.degree, &names)]);
+    // A linear cage meets its rim at Touch only, shown so while it is linear; the user's own choice
+    // (Tangent unless changed) is kept for when it is cubic again.
+    if linear(k) {
+        let mut touch = Continuity::G0;
+        crate::dialogs_surface::continuity_row(host, "ui.tspline.fill_smoothness", "tspline_fill_order", &mut touch, &[Continuity::G0]);
+    } else {
+        let offered = Construction::TsplineAttach.offered();
+        crate::dialogs_surface::continuity_row(host, "ui.tspline.fill_smoothness", "tspline_fill_order", &mut k.order, &offered);
+    }
+    let mut enter = host.show([Field::control(
+        "tspline_fill_spans",
+        crate::tool_form::Control::Count { label: tr!(app, "ui.tspline.fill_spans"), value: &mut k.fill_spans, range: FILL_SPANS, evaluate: &eval },
+    )]);
+    enter |= host.show([Field::toggle("tspline_fill_join", tr!(app, "ui.tspline.fill_join"), &mut k.join)]);
+    enter
+}
+
 /// A field's value in mm (or a plain number), as the document evaluates it.
 fn value(app: &SolveApp, text: &str, kind: ValueKind, label: &str) -> Result<f64, String> {
     crate::length_input::eval(&app.session.doc, text, kind).map_err(|e| format!("{}: {e}", app.tr_by_id(label)))
@@ -106,7 +185,36 @@ fn spans(app: &SolveApp, text: &str, label: &str) -> Result<usize, String> {
     if (1.0..=64.0).contains(&n) { Ok(n as usize) } else { Err(format!("{}: {n}", app.tr_by_id(label))) }
 }
 
+/// An Opening's fill: the rim's edges as picked, with the form's choices.
+fn fill_command(app: &SolveApp, k: &Tspline, picks: &[SelInput]) -> Result<Vec<(String, Value)>, String> {
+    let degree = DEGREES.get(k.degree).map_or(3, |d| d.0);
+    let rim = items(picks, 0);
+    let edges: Vec<Value> = rim.edge_points().into_iter().map(pt).collect();
+    if edges.is_empty() {
+        return Err(tr!(app, "ui.tspline.pick_rim").to_string());
+    }
+    let label = "ui.tspline.fill_spans";
+    let n = value(app, &k.fill_spans, ValueKind::Unitless, label)?.round();
+    if !(*FILL_SPANS.start() as f64..=*FILL_SPANS.end() as f64).contains(&n) {
+        return Err(format!("{}: {n}", app.tr_by_id(label)));
+    }
+    let order = if linear(k) { Continuity::G0 } else { k.order };
+    let mut params = json!({"edges": edges, "spans": n as usize, "degree": degree, "order": order.as_str(), "join": k.join});
+    // The body, when every edge picked is on it; picks on several bodies go without one, so the
+    // command refuses them with its tip (stitch them first).
+    let mut bodies = rim.iter().filter_map(|x| if let Sel::Edge { body, .. } = x { Some(body) } else { None });
+    if let Some(first) = bodies.next()
+        && bodies.all(|b| b == first)
+    {
+        params["body"] = json!(first);
+    }
+    Ok(vec![("surface.tspline.fill".into(), params)])
+}
+
 pub fn commands(app: &SolveApp, k: &Tspline, inputs: &[SelInput]) -> Result<Vec<(String, Value)>, String> {
+    if k.start == OPENING {
+        return fill_command(app, k, inputs);
+    }
     let degree = DEGREES.get(k.degree).map_or(3, |d| d.0);
     let n = sides(app, &k.sides)?;
     let along_x = spans(app, &k.spans_x, "ui.tspline.spans_x")?;

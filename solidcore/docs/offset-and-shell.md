@@ -1090,6 +1090,15 @@ local operation.
   within 5e-6, while its certified net was within 4e-6 in milliseconds but has `C0` knots there,
   which the export does not write for a face with no offset definition (a later offset of that
   bare net would have to prove it tangent continuous at them).
+- The merge of an extended offset (`piecewise_merge_related`) runs two booleans per offset
+  face over a growing result: about 126 on a stitched T-spline sheet of 57 faces
+  (`pipe-e2e.sc`, 2026-12-20), 25 to 45 s of a 0.4 mm thicken. Most face pairs are mated and
+  skipped; those left are offsets of faces that touch only at a shared vertex (a star point's
+  fan), each ~94 ms to intersect without a march, and each boolean copies the other operand's
+  kept faces (`make_other_faces`). Two follow-ups: a proof that the offsets of faces round a
+  smooth vertex meet only at its offset point, which would let such an offset be stitched
+  rather than merged, as a planar inset is (`planar_inset_ready_for_stitch`); and fewer
+  booleans for the merge.
 
 ## 10. If you're stuck
 

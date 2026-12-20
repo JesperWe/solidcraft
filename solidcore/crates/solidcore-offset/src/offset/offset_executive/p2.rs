@@ -2395,8 +2395,6 @@ impl OffsetExecutive {
         // (not upstream) a local operation's edges whose surfaces all stay are kept
         self.keep_unmoved_edges(original)?;
         with_mark_lock(kernel, ALL_MARKS, |kernel, mark_type| {
-            // (each phase's scope runs to the end of the passes: its own time is the phase)
-            crate::profile::profile_scope!(kernel, "offset::extended::collapsed_and_setup");
             // The same claimed mark reaches both mapped-edge passes. Source and
             // result keys stay disjoint through p1's synchronization and Copy calls.
             let mut marked = BTreeSet::new();
@@ -2546,7 +2544,6 @@ impl OffsetExecutive {
             // a pair that is not mated, or is mated otherwise, is only work done for
             // nothing. Nothing here writes to the B-reps, and a failed read only leaves
             // the mates to work their intersections out themselves.
-            crate::profile::profile_scope!(kernel, "offset::extended::mates_ahead");
             if let Ok(pairs) = (|| -> Result<Vec<(EdgeuseId, EdgeuseId)>> {
                 let mut will_mark = marked.clone();
                 let mut pairs = Vec::new();
@@ -2579,7 +2576,6 @@ impl OffsetExecutive {
                 );
             }
 
-            crate::profile::profile_scope!(kernel, "offset::extended::mate_edges");
             let mut deferred_shell_tangents = Vec::new();
             let open_lenses = self.open_lens_candidates(original)?;
             let mut after_open_lenses = Vec::new();
@@ -2717,7 +2713,6 @@ impl OffsetExecutive {
 
             // (not upstream) a face of two edges whose offset is empty is taken out, its
             // neighbours' offsets mated across it (the offset eliminates it)
-            crate::profile::profile_scope!(kernel, "offset::extended::after_mating");
             self.eliminate_empty_lenses(kernel, original, mark_type, &marked, notifications)?;
             // (not upstream, #24625) past an edge where an open face's tangent step and
             // another neighbour part, the offsets rebuilt with the step carried on
@@ -2734,7 +2729,6 @@ impl OffsetExecutive {
             // offset's vertex where two consecutive edges' offsets run parallel), then split
             // the edges that run past a step wall's corner or a gap segment's end (after
             // WR-531's caps below, in the fork's order)
-            crate::profile::profile_scope!(kernel, "offset::extended::gaps_and_caps");
             self.reconstruct_periodic_boundaries(kernel, original, notifications)?;
             let gap_ends = self.close_loop_gaps(kernel, original, notifications)?;
 
@@ -2828,13 +2822,11 @@ impl OffsetExecutive {
             // cpp:1613–1703: retain owning-list order and the active face mark.
             // Temporarily replace each eligible surface before computing unrestricted
             // trim bounds; restore the original before reporting an out-of-domain error.
-            crate::profile::profile_scope!(kernel, "offset::extended::extend_result_faces");
             self.extend_result_faces_prefix(kernel, mark_type, notifications)?;
 
             // Not upstream (WR-345, tangency-labs/solidcore#854): an offset face whose loops
             // cross (an inner loop's offset grown past the outer loop's) is rebuilt from the
             // stretches of its loops that bound it, before the merge sees it.
-            crate::profile::profile_scope!(kernel, "offset::extended::crossing_loops_to_merge");
             self.resolve_crossing_loops(kernel, original, notifications)?;
 
             // (not upstream) each kept edge is the original edge on both its faces
@@ -2903,7 +2895,6 @@ impl OffsetExecutive {
                 self.set_merge_results(true);
             }
 
-            crate::profile::profile_scope!(kernel, "offset::extended::merge_and_after");
             let mut result = self.piecewise_merge(kernel, original, Some(&mut *notifications))?;
             // (WR-341: this also runs for a solid input whatever `m_bCreateOffsetSolid`
             // says: a sheet's side walls, built for an offset solid, run from the sheet

@@ -10129,17 +10129,17 @@ fn issue_33643_rectangular_trimmed_surface_honours_senses() {
 /// two hexagon T-spline caps tied to their end arcs at G2; written by SolidCraft's STEP export on
 /// 2026-12-20, `tests/fixtures/pipe-e2e-body.step`, the owner's own model) thickened as the app
 /// thickens it (`solidcore_ops::offset::thicken`): 0.4 mm one way, along the faces' normals and
-/// against them, and 1 mm half each way. The owner measured 46 s for +0.4, 53 s and SMLib's
-/// "SmBSplineSurface::Test #2 Bad Internal Pole" for -0.4, and minutes for the symmetric one;
-/// each face alone thickens in under a second with no pole, so the cost and the pole are the
-/// whole body's. For each thicken it prints its time, its outcome and the full check's verdict,
-/// the result's face count, every face whose B-spline fails test #2 at its tolerance 1e-6
-/// ([`pole_report`]), and with `--features profile` the kernel's scopes by call path
-/// ([`scope_tree`]): how many booleans the offset's merge ran and where the time went. A
-/// diagnosis, run on demand: `cargo test -p solidcore-step --release --features profile
+/// against them, and 1 mm half each way. Each must make a solid the full check takes, none of
+/// whose faces fails SMLib's internal pole test (an offset net's span as thin as a face's stray
+/// past its extension's joint, [`pole_report`]) and none of whose edges has a sliver span or ends
+/// a hair beside a `C0` knot of its curve or a use's UV trim ([`edge_sliver_report`],
+/// [`c0_knot_slivers`]: an iso curve's fit given a break that far before its end). The owner
+/// measured 46 s, then 53 s and "SmBSplineSurface::Test #2 Bad Internal Pole", then minutes and
+/// a failed export; each now builds (about 39 s, 62 s and 179 s in a release build, 2026-12-20,
+/// the times printed). Slow: run on demand, `cargo test -p solidcore-step --release
 /// the_owners_pipe_body_thickens -- --ignored --nocapture`.
 #[test]
-#[ignore = "a diagnosis of the owner's body: minutes, run on demand"]
+#[ignore = "the owner's body thickened three ways: about 5 minutes in a release build"]
 fn the_owners_pipe_body_thickens() {
     use std::time::Instant;
     solidcore_ops::session::set_thread_fixes(solidcore::kernel::UpstreamFixes::NAMES.iter().copied()).unwrap();
@@ -10149,33 +10149,41 @@ fn the_owners_pipe_body_thickens() {
     assert!(read.failures.is_empty(), "{:?}", read.failures);
     let [sheet] = read.solids.as_slice() else { panic!("{} bodies, not one", read.solids.len()) };
     assert!(sheet.sheet, "the owner's body is an open sheet");
-    let mut lines = vec![format!("the owner's sheet: {} faces, {} edges", sheet.brep.faces.len(), sheet.brep.edges.len())];
+    let mut lines = Vec::new();
     let mut fine = true;
     for (what, thickness, symmetric) in [("+0.4 one way", 0.4, false), ("-0.4 one way", -0.4, false), ("1 half each way", 1.0, true)] {
         let (body, _) = solidcore_ops::body::Body::from_record(&sheet.brep, true).unwrap();
+        let _ = solidcore_ops::session::take_failure_detail();
         let start = Instant::now();
-        #[cfg(feature = "profile")]
-        let (made, calls) = solidcore_ops::session::profiled(|| solidcore_ops::offset::thicken(&body, thickness, symmetric));
-        #[cfg(not(feature = "profile"))]
         let made = solidcore_ops::offset::thicken(&body, thickness, symmetric);
         let ms = start.elapsed().as_secs_f64() * 1e3;
-        let outcome = match &made {
+        let (valid, outcome) = match &made {
             Ok(()) => match body.check(solidcore_ops::check::CheckLevel::All) {
-                Ok(report) if report.is_valid() => "a valid solid".to_string(),
-                Ok(report) => format!("a solid the full check refuses: {report}"),
-                Err(e) => format!("a solid the full check could not run on: {e:?}"),
+                Ok(report) if report.is_valid() => (true, "a valid solid".to_string()),
+                Ok(report) => (false, format!("a solid the full check refuses: {report}")),
+                Err(e) => (false, format!("a solid the full check could not run on: {e:?}")),
             },
-            Err(e) => format!("refused: {e}"),
+            Err(e) => (
+                false,
+                format!(
+                    "refused: {e} (the kernel's words: {})",
+                    solidcore_ops::session::take_failure_detail().unwrap_or_else(|| "none kept".to_string())
+                ),
+            ),
         };
         let poles = pole_report(&body);
-        fine &= made.is_ok() && poles.is_empty();
+        let slivers = edge_sliver_report(&body);
+        let beside = c0_knot_slivers(&body);
+        fine &= valid && poles.is_empty() && slivers.is_empty() && beside.is_empty();
+        let listed = |v: &[String]| if v.is_empty() { "none".to_string() } else { v.join("; ") };
         lines.push(format!(
-            "{what}: {outcome} in {ms:.0} ms, {} faces; internal poles: {}",
+            "{what}: {outcome} in {ms:.0} ms, {} faces; internal poles: {}; edges with a sliver span: {}; \
+             edge ends beside a C0 knot: {}",
             body.counts().map_or(0, |c| c[0]),
-            if poles.is_empty() { "none".to_string() } else { poles.join("; ") }
+            listed(&poles),
+            listed(&slivers),
+            listed(&beside)
         ));
-        #[cfg(feature = "profile")]
-        lines.push(scope_tree(&calls));
     }
     println!("{}", lines.join("\n"));
     assert!(fine, "{}", lines.join("\n"));
@@ -10261,29 +10269,107 @@ fn pole_report(body: &solidcore_ops::body::Body) -> Vec<String> {
     found.unwrap_or_default()
 }
 
-/// The kernel's scopes of `calls` by call path (feature `profile`), those of 1% of the time or
-/// more: each with its depth, calls, total and own time, and the surface intersections' march
-/// steps inside it.
-#[cfg(feature = "profile")]
-fn scope_tree(calls: &[solidcore_ops::session::CallProfile]) -> String {
-    let mut out = Vec::new();
-    for call in calls {
-        let total = call.profile.scopes.iter().filter(|s| s.depth == 0).filter_map(|s| s.dur_ns).sum::<u64>().max(1);
-        for s in &call.profile.scopes {
-            let dur = s.dur_ns.unwrap_or(0);
-            if dur.saturating_mul(100) < total {
+/// The edges of `body` (in the body's edge order, as the check numbers them) whose B-spline curve
+/// has a span narrower than 1e-5 in its parameter, or whose interval ends within 1e-5 short of an
+/// interior knot (a sliver of curve kept past it): each with its index, degree, interval, every
+/// such span with its knots' multiplicities. What the check's curve cusps and repeated control
+/// points at 1e-6 are made of.
+fn edge_sliver_report(body: &solidcore_ops::body::Body) -> Vec<String> {
+    use solidcore::curve::curve::CurveKind;
+    let found = solidcore_ops::session::with_body("edge_slivers", body, |_, b| {
+        let mut out = Vec::new();
+        for (i, e) in solidcore::topology::brep::p1::edges(b, None)?.into_iter().enumerate() {
+            let Some(c) = b.edge(e)?.curve.as_ref() else { continue };
+            let CurveKind::BSpline(bsp) = c.kind() else { continue };
+            let Ok(n) = bsp.nurb_ref() else { continue };
+            let ivl = solidcore::topology::edge::interval(b, e)?;
+            let knots = n.knots();
+            // the distinct knots and their multiplicities
+            let mut runs: Vec<(f64, usize)> = Vec::new();
+            for &t in knots {
+                match runs.last_mut() {
+                    Some((v, m)) if *v == t => *m += 1,
+                    _ => runs.push((t, 1)),
+                }
+            }
+            let mut thin = Vec::new();
+            for w in runs.windows(2) {
+                let ((a, ma), (z, mz)) = (w[0], w[1]);
+                if z - a < 1e-5 {
+                    thin.push(format!("[{a}, {z}] (x{ma}, x{mz})"));
+                }
+            }
+            for &(t, m) in &runs {
+                let inside = t > ivl.min() && t < ivl.max();
+                if inside && (t - ivl.min() < 1e-5 || ivl.max() - t < 1e-5) {
+                    thin.push(format!("knot {t} (x{m}) within 1e-5 of the interval's end"));
+                }
+            }
+            if thin.is_empty() {
                 continue;
             }
-            out.push(format!(
-                "  {}{} x{} {:.0} ms (own {:.0} ms), march steps {}",
-                "  ".repeat(s.depth as usize),
-                s.name,
-                s.calls,
-                dur as f64 * 1e-6,
-                s.self_ns.unwrap_or(0) as f64 * 1e-6,
-                s.counters[5]
-            ));
+            out.push(format!("edge {i}, degree {}, interval [{}, {}]: {}", n.degree(), ivl.min(), ivl.max(), thin.join(", ")));
         }
-    }
-    out.join("\n")
+        Ok(Some(out))
+    })
+    .unwrap();
+    found.unwrap_or_default()
+}
+
+/// The edges of `body` (by their index in its edge list) whose interval, or a use's UV trim
+/// over its own interval, ends a hair (at most 1e-9 of the curve's interval, not on it) beside
+/// an interior knot of its B-spline curve of multiplicity its degree or more: the curve over the
+/// interval then has an end span that thin, whose control points coincide (the check's cusp and
+/// repeated control points, `SmBSplineCurve` tests #13 to #15).
+fn c0_knot_slivers(body: &solidcore_ops::body::Body) -> Vec<String> {
+    use solidcore::curve::curve::{Curve, CurveKind};
+    // each of `ends` a hair beside an interior C0 knot of `c`: (gap, knot, multiplicity)
+    let beside = |c: &Curve, ends: [f64; 2]| -> Vec<(f64, f64, usize)> {
+        let CurveKind::BSpline(bsp) = c.kind() else { return Vec::new() };
+        let Ok(n) = bsp.nurb_ref() else { return Vec::new() };
+        let (lo, hi) = n.param_bounds();
+        let hair = 1e-9 * (hi - lo);
+        let mut runs: Vec<(f64, usize)> = Vec::new();
+        for &t in n.knots() {
+            if t <= lo || t >= hi {
+                continue;
+            }
+            match runs.last_mut() {
+                Some((v, m)) if *v == t => *m += 1,
+                _ => runs.push((t, 1)),
+            }
+        }
+        let mut out = Vec::new();
+        for (t, mult) in runs.into_iter().filter(|&(_, m)| m >= n.degree()) {
+            for end in ends {
+                let gap = (end - t).abs();
+                if gap > 0.0 && gap <= hair {
+                    out.push((gap, t, mult));
+                }
+            }
+        }
+        out
+    };
+    solidcore_ops::session::with_body("c0_knot_slivers", body, |_, b| {
+        let mut out = Vec::new();
+        for (i, e) in solidcore::topology::brep::p1::edges(b, None)?.into_iter().enumerate() {
+            let ivl = solidcore::topology::edge::interval(b, e)?;
+            if let Some(c) = solidcore::topology::edge::curve(b, e)? {
+                for (gap, t, mult) in beside(c, [ivl.min(), ivl.max()]) {
+                    out.push(format!("edge {i}: interval ends {gap:.1e} beside the knot {t} (x{mult})"));
+                }
+            }
+            for (n, eu) in solidcore::topology::edge::edgeuses(b, e, None, None)?.into_iter().enumerate() {
+                if let (Some(c), _) = solidcore::topology::edgeuse::p1::uv_trim_curve(b, eu)? {
+                    let ivl = c.natural_interval();
+                    for (gap, t, mult) in beside(c, [ivl.min(), ivl.max()]) {
+                        out.push(format!("edge {i}, use {n}: UV trim ends {gap:.1e} beside the knot {t} (x{mult})"));
+                    }
+                }
+            }
+        }
+        Ok(Some(out))
+    })
+    .unwrap()
+    .unwrap_or_default()
 }

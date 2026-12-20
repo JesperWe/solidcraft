@@ -166,6 +166,7 @@ pub mod threads;
 pub mod trim;
 pub mod tspline_attach;
 pub mod tspline_fill;
+pub mod tspline_sheet;
 pub mod untrim;
 pub mod vertex_chamfer;
 pub mod vertex_meet;

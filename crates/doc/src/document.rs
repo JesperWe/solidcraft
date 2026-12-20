@@ -4216,6 +4216,15 @@ pub enum FeatureKind {
         /// without one is built as it always was.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         attached: Vec<crate::tspline_surface::Attachment>,
+        /// A fill sewn into the body of its rim (Join, [`crate::tspline_surface::Sewn`]). Saved
+        /// only when sewn; a sheet without it is a body of its own, as it always was.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sewn: Option<crate::tspline_surface::Sewn>,
+        /// How the cage started, when not as a flat grid ([`crate::tspline_surface::Start`]): a
+        /// fill of an opening, its rim and each free point's offset from the start the rim gives.
+        /// Saved only for a fill, so every other sheet saves exactly as before.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        start: Option<crate::tspline_surface::Start>,
     },
     /// One surface patch through a network of two to four boundary curves of a sketch
     /// (`surface.boundary`, issue #763): the patch runs through the curves in loop order and leaves

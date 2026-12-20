@@ -13,9 +13,9 @@ use solidcraft_kernel_api::continuity::Continuity;
 use solidcraft_kernel_api::record::Vec3;
 
 pub use solidcraft_kernel_api::tspline::{
-    CageSquare, MAX_CHARTS, MAX_POINTS, MAX_VALENCE, MAX_WEIGHT, MIN_WEIGHT, TAddedLine, TAttached, TChain, TChart, TCurve, TDir, TFlip, TJoin, TNet,
-    TReweighted, TRowCut, TRuled, TRun, TSeam, TSheetSide, TSide, TSplineDef, TSplineError, TSplit, TStar, TTie, TWeightChange, TWeightRange,
-    sentence,
+    CageSquare, FILL_SPANS, MAX_CHARTS, MAX_POINTS, MAX_VALENCE, MAX_WEIGHT, MIN_WEIGHT, TAddedLine, TAttached, TChain, TChart, TCurve, TDir, TFill,
+    TFillFamily, TFillLayout, TFillRebased, TFillSaved, TFilled, TFlip, TJoin, TNet, TReweighted, TRowCut, TRuled, TRun, TSeam, TSheetSide, TSide,
+    TSplineDef, TSplineError, TSplit, TStar, TTie, TWeightChange, TWeightRange, sentence,
 };
 
 #[cfg(not(feature = "solidcore"))]
@@ -349,5 +349,36 @@ pub fn attached_sheet(ts: &TSplineDef, ties: &[TTie<'_, Body>]) -> Result<TAttac
         Which::Solidcore => Solidcore.tspline_attached_sheet(ts, ties),
         #[cfg(not(feature = "solidcore"))]
         Which::Stub => Err(crate::KernelError::Failed(format!("an attached T-spline sheet: {NO_KERNEL}"))),
+    }
+}
+
+/// The opening `fill` names filled with a T-spline sheet, sewn into its body or a body of its own
+/// ([`TFilled`]); a saved fill built again from the start its rim gives now plus its offsets. Marks
+/// the Loft operation's family used, as [`sheet`] does.
+///
+/// # Errors
+/// The kernel's refusal, naming its cause and a way out; always in the stub build.
+pub fn fill(fill: &TFill<'_, Body>) -> Result<TFilled<Body>> {
+    let _ = which(OpKind::Loft);
+    match which(OpKind::TSplines) {
+        #[cfg(feature = "solidcore")]
+        Which::Solidcore => Solidcore.tspline_fill(fill),
+        #[cfg(not(feature = "solidcore"))]
+        Which::Stub => Err(crate::KernelError::Failed(format!("a T-spline fill: {NO_KERNEL}"))),
+    }
+}
+
+/// `cage`, the cage of the fill `fill` names, after an edit of its grid, rebased: closed under its
+/// sides' rule, the start solved on it, the offsets its absolute points less the start
+/// ([`TFillRebased`]).
+///
+/// # Errors
+/// The kernel's refusal, naming its cause; always in the stub build.
+pub fn fill_rebase(fill: &TFill<'_, Body>, cage: &TSplineDef) -> Result<TFillRebased> {
+    match which(OpKind::TSplines) {
+        #[cfg(feature = "solidcore")]
+        Which::Solidcore => Solidcore.tspline_fill_rebase(fill, cage),
+        #[cfg(not(feature = "solidcore"))]
+        Which::Stub => Err(crate::KernelError::Failed(format!("rebasing a T-spline fill: {NO_KERNEL}"))),
     }
 }

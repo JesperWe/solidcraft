@@ -768,6 +768,15 @@ pub fn proved_bounding_box(
         // a plane has no certified box here; its loose box is its edges' already
         return Ok(None);
     }
+    // nor has a surface with no certified net (an implicit offset, a blend's definition): the
+    // box below is its net's, so nothing here can give one, and none of the work that only
+    // narrows that box is done (the trims made on the copy, the strips classified). It was done
+    // for nothing on every face of an offset at each of its merge's booleans: on a stitched
+    // T-spline sheet thickened, 126 booleans, each making the trims of its implicit offset
+    // faces on a fresh copy of the offset (the owner's pipe-e2e.sc, 2026-12-20)
+    if !surface.has_certified_net() {
+        return Ok(None);
+    }
     let Some(stored) = probe(fp2::uv_domain(b, f))? else {
         return Ok(None);
     };

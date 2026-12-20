@@ -75,7 +75,7 @@
 //! 5 to 16 (a cut piece has at least `⌊9/2⌋ + 2 = 6` corners, and a fan of 4 would not end the
 //! cuts). One case the caller's tolerance makes: a split point a cut would put on its side's own
 //! end corner, or on another split point's vertex, which only an edge shorter than its tolerance
-//! gives: refused naming the side.
+//! gives: refused naming the side (`Unsupported`, with a tip).
 //!
 //! # Work
 //!
@@ -577,9 +577,9 @@ fn place_run(
                     moved = true;
                 }
                 _ => {
-                    return invalid(format!(
-                        "the loop's side from vertex {from} is too short for its regions: a split point on it falls on vertex {v}, which another point of the layout holds"
-                    ))
+                    return Err(SplineError::Unsupported(format!(
+                        "the rim's stretch from vertex {from} is too short for its regions: a split point on it falls on vertex {v}, which another point of the layout holds: use fewer spans, or make the short edge there longer or merge it with its neighbour"
+                    )))
                 }
             }
         }
@@ -600,8 +600,8 @@ fn place_run(
 /// placed, its certificates checked.
 ///
 /// # Errors
-/// `Invalid` for malformed input, and for a split point a cut would put on its side's end corner
-/// or on another point's vertex (module notes, Refusals); `Invalid` naming a defect for a failed
+/// `Invalid` for malformed input; `Unsupported` for a split point a cut would put on another
+/// point's vertex (module notes, Refusals), with a tip; `Invalid` naming a defect for a failed
 /// certificate; the caller's `lands` errors.
 pub fn quad_layout(
     vertices: &[LoopVertex],

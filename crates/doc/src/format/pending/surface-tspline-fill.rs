@@ -1,0 +1,13 @@
+//! A `SurfaceTspline` (T-spline Surface) may save `sewn` (`{"body": name}`): the sheet is sewn into
+//! that body along its rim, and the sewn body takes the body's place under its name. It may save
+//! `start` (`{"kind": "fill", "rim": {"body": name, "edges": [[x, y, z], ...], "edge_names": [name,
+//! ...], "order": "g0"|"g1"|"g2", "edge_orders": [{"edge": [x, y, z], "edge_name": name, "order":
+//! ...}]}, "spans": n, "offsets": [[dx, dy, dz], ...]}`): the cage started as a fill of the opening
+//! the rim's edges close round, laid out with `spans` spans per region side. `points` stay the
+//! absolute cage as before, and each free point is rebuilt as the start the feature computes from
+//! its rim plus its offset (one per free point, in point order, in the definition's frame). The
+//! rim's edges are found on every rebuild by their persistent names, as an attached side's chain
+//! is; `edge_orders` is written only where an edge has its own order. A fill saves no `attached`
+//! sides: its sides follow the rim. Written only when used, so other designs save exactly as before
+//! and are not rewritten. The last release does not know these fields: it warns about the newer
+//! format number, cannot build the feature and keeps it when saving.

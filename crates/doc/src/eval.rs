@@ -9655,7 +9655,12 @@ fn placement_digest(doc: &Document, f: &Feature, st: Option<&ModelState>, compon
         // A T-spline Surface finds each attached side's chain where its body is shown from this
         // feature's component, as a blend finds its rims; a side along sketch curves reads its
         // sketches mapped into this feature's frame, as a sweep's path does.
-        FeatureKind::SurfaceTspline { attached, .. } => {
+        FeatureKind::SurfaceTspline { attached, start, .. } => {
+            // A fill finds its rim where its body is shown from this feature's component, as an
+            // attached side finds its chain.
+            if let Some(start) = start {
+                reads.placed_body(st, &start.rim.body);
+            }
             for a in attached {
                 match &a.to {
                     crate::tspline_surface::AttachTo::Edges { body, .. } => reads.placed_body(st, body),

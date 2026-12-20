@@ -18,23 +18,39 @@
 //! - `φ`, the angle between `−t_−` and `t_+` (the face check's own quantity), in `[0°, 180°]`;
 //! - **pinched**: `φ` below the check's [`ANG_TOL_DEG`]: a cusp (convex, a corner whose two
 //!   derivatives are parallel) or a slit (reflex): refused by the caller, naming the vertex (D2);
-//! - **smooth**: `φ` within [`ANG_TOL_DEG`] of 180°: a straight point, `θ = 180°`. Its convexity
-//!   is not read (the corner plane there is rounding's), and nothing is decided by it: both
-//!   readings are straight;
+//! - **smooth**: `φ` within [`ANG_TOL_DEG`] of 180°: a straight point, `θ = 180°` exactly. Its
+//!   convexity is not read (the corner plane there is rounding's). This does decide something:
+//!   such a vertex reads as exactly straight, so a reflex turn of up to 180° + [`ANG_TOL_DEG`]
+//!   (180.3° snaps to 180°) never draws a split point to itself as a reflex vertex would. Both its
+//!   readings are straight, so its class does not depend on the snap;
 //! - **fold**: the corner plane nearly contains `A`, the angle between `A` and that plane below the
 //!   fold band [`FOLD_BAND_DEG`] (`|Â · n̂_c| < sin 30° = 1/2`), or `A = 0`: the rim folds over a
 //!   crease, and `θ` is the unfolded material angle (§2.3, rule 2), which this query does not
-//!   measure: refused by the caller unless the vertex's class is given;
+//!   measure: refused by the caller, naming the vertex. [`rim_turn_on_face`] never reports one;
 //! - **ordinary**: convex when `A · (t_− × t_+) > 0`, `θ = φ`; reflex otherwise, `θ = 360° − φ`.
 //!   A corner when `θ` is below the caller's corner band ([`CORNER_BAND_DEG`] for Fill), else
 //!   straight; a straight point whose two region corners `θ/2` would lie within [`ANG_TOL_DEG`] of
 //!   180° (`θ > 360° − 2·ANG_TOL_DEG = 359°`) is a slit (§2.3, the r = 2 test).
 //!
 //! The two bands are the design's named, owner-approved choices (D14); [`ANG_TOL_DEG`] is the face
-//! check's.
+//! check's. Near a band's edge a vertex reads one class or the other, and either fills: the corner
+//! band only chooses between a corner of the layout and a straight point inside a region's side
+//! (both build, the second with a split point or a kink), and the fold band between a turn measured
+//! about `A` and a fold. Which one is read is deterministic: the same rim gives the same class bit
+//! for bit.
+//!
+//! # On a face
+//!
+//! [`rim_turn_on_face`]: where both edges at the vertex bound one face of the body (a pocket's
+//! corner on the top face, a window's corner on a pipe's outer face), the rim turns on that face,
+//! so its turn is measured in the face's tangent plane about the face's normal at the vertex,
+//! turned to agree with `A`. The corner plane is then the tangent plane, so such a vertex is never
+//! a fold, whatever `A`'s direction: a window cut through a third of a pipe's wall has `A` far from
+//! each corner's normal, which the fold band alone would read as folds. The fold band decides only
+//! where the two edges share no face: the rim passes from one face of the body to another there.
 //!
 //! Deviations: no upstream counterpart. The unfolded material angle at a fold is not measured
-//! yet (step 3 milestone F1a): a fold is reported, and Fill refuses it unless its class is forced.
+//! yet (step 3 milestone F1a): a fold is reported, and Fill refuses it, naming the vertex.
 
 use crate::error::{Result, SolidError};
 use crate::geom::tol::ANG_TOL_DEG;
@@ -154,6 +170,50 @@ pub fn rim_turn(t_in: Vec3, t_out: Vec3, area: Vec3, corner_band: f64) -> Result
     })
 }
 
+/// The turn of a rim at a vertex where both its edges bound one face of the body (module notes,
+/// On a face): `su`, `sv` that face's partial derivatives at the vertex, the rest as [`rim_turn`].
+/// The turn is measured about the face's normal `su × sv`, turned to agree with `area` (the side
+/// of the face the opening lies on), with both tangents taken into the face's tangent plane: a
+/// vertex on a face is a corner or a straight point there, never a fold. Where the normal is
+/// perpendicular to `area` (no side to agree with), [`rim_turn`] decides.
+///
+/// # Errors
+/// As [`rim_turn`]; `InvalidInput` for partials that are not finite or are parallel (no normal).
+pub fn rim_turn_on_face(
+    t_in: Vec3,
+    t_out: Vec3,
+    su: Vec3,
+    sv: Vec3,
+    area: Vec3,
+    corner_band: f64,
+) -> Result<RimTurn> {
+    let Some((_, n)) = su
+        .cross(sv)
+        .length_and_unit()
+        .filter(|(_, n)| n.x.is_finite() && n.y.is_finite() && n.z.is_finite())
+    else {
+        return Err(invalid("a face with no normal at a rim vertex"));
+    };
+    let side = n.dot(area);
+    if side == 0.0 || !side.is_finite() {
+        return rim_turn(t_in, t_out, area, corner_band);
+    }
+    let n = if side > 0.0 { n } else { -n };
+    let flat = |t: Vec3| t - n * t.dot(n);
+    rim_turn(flat(t_in), flat(t_out), n, corner_band)
+}
+
+/// A link's derivative `d` along its own parameter as the rim's tangent along the loop: `d` where
+/// the loop runs along the link, `−d` where it runs against it.
+#[must_use]
+pub fn along_loop(d: Vec3, along: bool) -> Vec3 {
+    if along {
+        d
+    } else {
+        -d
+    }
+}
+
 /// The vector area `½ ∮ x × dx` of a closed chain of curves (module notes), each with whether the
 /// loop runs along it (from its parameter's start to its end).
 ///
@@ -202,7 +262,10 @@ mod tests {
     /// A fold (design §2.3, F11): the rim's tangents at a right angle, as at a box's corner, but
     /// the loop's vector area along the corner plane, as where a rim crosses a box's crease
     /// straight; with the area square to it (the open box's rim, F30), the same tangents make a
-    /// corner of 90°. The fill's ops tests reach every other answer.
+    /// corner of 90°. On a face both edges bound (the plane `z = 0`, its partials `x`, `y`), the
+    /// same tangents with an area tilted about 10° out of the corner plane (`x + y/2 + z/5`, a
+    /// window's corner on a pipe) are measured about the face's normal: a corner of 90°, not a
+    /// fold. The fill's ops tests reach every other answer.
     #[test]
     fn a_vector_area_in_the_corner_plane_is_a_fold() {
         let (x, y, z) = (
@@ -214,6 +277,15 @@ mod tests {
             rim_turn(x, y, x + y * 0.5, CORNER_BAND_DEG).unwrap(),
             RimTurn::Fold { .. }
         ));
+        let tilted = x + y * 0.5 + z * 0.2;
+        assert!(matches!(
+            rim_turn(x, y, tilted, CORNER_BAND_DEG).unwrap(),
+            RimTurn::Fold { .. }
+        ));
+        assert_eq!(
+            rim_turn_on_face(x, y, x, y, tilted, CORNER_BAND_DEG).unwrap(),
+            RimTurn::Corner { theta: 90.0 }
+        );
         assert_eq!(
             rim_turn(x, y, z, CORNER_BAND_DEG).unwrap(),
             RimTurn::Corner { theta: 90.0 }
