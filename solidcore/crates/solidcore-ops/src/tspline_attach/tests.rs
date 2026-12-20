@@ -11,7 +11,8 @@
 //! its wrap pair one curve, and a stop pinning a chain vertex to a join. A side tied to sketch
 //! curves at Touch beside a Tangent edge side, and its refusal at Tangent (attach to curves, T1).
 //! A hexagon's side to either half of a pipe split along its length, at G0, G1 and G2 (the
-//! owner's report: the halves mirror in shape, not in parametrisation).
+//! owner's report: the halves mirror in shape, not in parametrisation), and with the next side
+//! tied at its corner too, every face the attachment raised thickening (the corner face's degree).
 
 // Test oracles: closed forms and measures of the result, not ops geometry.
 #![allow(clippy::disallowed_methods)]
@@ -1870,6 +1871,172 @@ fn a_side_attaches_to_either_half_of_a_split_pipe_at_every_order() {
     assert!(
         fine,
         "a side attached to each half of the split pipe:\n{}",
+        lines.join("\n")
+    );
+}
+
+/// One face of a sheet alone, as a sheet body: its surface over its rectangle.
+fn face_body(f: &SheetFace) -> Body {
+    let mut net = surface_from_nurbs(&f.surface).unwrap();
+    let [[s0, s1], [t0, t1]] = f.rect;
+    let r = net.parameter_bounds();
+    if [r.ul, r.ur, r.vb, r.vt] != [s0, s1, t0, t1] {
+        net = extract_patch(&net, Rectangle::new(s0, s1, t0, t1)).unwrap();
+    }
+    let surface = solidcore::surface::surface::Surface::from(BSplineSurface::from_gw_nurb(&net));
+    crate::session::run("tspline_face", |k| {
+        let mut b = solidcore::topology::brep::p3::new_brep(
+            k,
+            solidcore::geom::tol::USE_DEFAULT,
+            solidcore::geom::tol::USE_DEFAULT,
+        )?;
+        solidcore::blend::fillet_executive::api::create_face_from_surface(k, &mut b, &surface)?;
+        b.refresh_cached_topology();
+        Ok(b)
+    })
+    .map(Body::new)
+    .unwrap()
+}
+
+/// The owner's report (2026-12-20, `pipe-e2e.sc`): a hexagon tied at Curvature to a pipe's end arc
+/// and at Tangent to the next side at the arc's end made its sheet, but thickening it by any wall
+/// failed with "Bernstein product degree too large". Where two tied sides meet, the corner face
+/// takes both sides' versions into one homogeneous scale, each times the other side's edge weight;
+/// that weight was read off the version's row 0, which carries the arc's quadratic weight raised to
+/// the face's degree along the side (8 at Curvature), so the corner face came out of degree
+/// `4 + 8 = 12` along the arc's side (`5 + 8` beside a Curvature side), and the offset's regularity
+/// forms, of degree `12 p - 4`, passed their cap of 128. Here kite 0's `T1` at Curvature to the end
+/// arc of a pipe of radius 40 along x, the arc leaving the hexagon's vertex level (the pipe's top
+/// line) and dropping 0.5 rad along the side, and its `S1` at Tangent to the hexagon's next side
+/// itself, the edge of a level plane beyond it: both neighbours' tangent planes are the hexagon's
+/// at the corner, so the corner holds to its twist and every face stays near the cage (with a
+/// wall turned 30 degrees off the pipe's tangent plane the corner fades to Touch there and the
+/// strips, pulled 5 mm off the cage, fold: a refusal that is the fixture's, not the degree's). The
+/// sheet must build and every face the attachment raised (all but the cage's bicubic faces) must
+/// thicken by the owner's 0.5 mm into a valid solid through the thicken the app uses; the failure
+/// message lists every face's degrees, whether it is rational and how it thickened.
+#[test]
+fn a_sheet_with_a_corner_beside_a_pipe_arc_at_curvature_thickens() {
+    crate::session::set_thread_fixes(solidcore::kernel::UpstreamFixes::NAMES.iter().copied())
+        .unwrap();
+    let ts = hexagon();
+    let at = |chart: usize, s: f64, t: f64| {
+        let p = ts.eval_in(chart, s, t).unwrap();
+        [p.x, p.y, p.z]
+    };
+    // kite 0's corner, the middle of its S1 and the next vertex, where S1's run ends (kite 5's T1)
+    let (v, mid, w) = (at(0, 2.0, 2.0), at(0, 2.0, 0.0), at(5, 2.0, 2.0));
+    assert!(
+        (0..3).all(|k| (mid[k] - 0.5 * (v[k] + w[k])).abs() < 1e-9),
+        "S1's run from {v:?} through {mid:?} to {w:?} is one straight side"
+    );
+    // the pipe, outside the hexagon: its end arc in the plane x = v.x, from v (the top of its
+    // circle) 0.5 rad down along -y, beside the cage's side T1 from v to the next vertex
+    let radius = 40.0;
+    let (sn, cs) = det::sin_cos(0.5);
+    let arc_end = [v[0], v[1] - radius * sn, v[2] - radius + radius * cs];
+    let pipe = extrude(
+        &[Profile::Arc {
+            center: [v[0], v[1], v[2] - radius],
+            axis: [1.0, 0.0, 0.0],
+            reference: [0.0, 0.0, 1.0],
+            radius,
+            start: 0.0,
+            end: 0.5,
+        }],
+        [-1.0, 0.0, 0.0],
+        30.0,
+        0.0,
+        DraftCorner::Round,
+        false,
+    )
+    .unwrap()
+    .to_record()
+    .unwrap()
+    .0;
+    let arc = edge_between(&pipe, v, arc_end);
+    // the level plane beyond S1: the side's line moved away from the hexagon's centre
+    let (dx, dy) = (w[0] - v[0], w[1] - v[1]);
+    let len = dx.hypot(dy);
+    let mut away = [-dy / len, dx / len, 0.0];
+    if away[0] * v[0] + away[1] * v[1] < 0.0 {
+        away = [-away[0], -away[1], 0.0];
+    }
+    let plane = extrude(
+        &[Profile::Line { start: v, end: w }],
+        away,
+        10.0,
+        0.0,
+        DraftCorner::Round,
+        false,
+    )
+    .unwrap()
+    .to_record()
+    .unwrap()
+    .0;
+    let line = edge_between(&plane, v, w);
+    let ties = [
+        (
+            0,
+            Tie {
+                side: Side::T1,
+                order: 2,
+                target: &pipe,
+                chain: vec![arc],
+                pins: Vec::new(),
+            },
+        ),
+        (
+            0,
+            Tie {
+                side: Side::S1,
+                order: 1,
+                target: &plane,
+                chain: vec![line],
+                pins: Vec::new(),
+            },
+        ),
+    ];
+    let out =
+        attached_sheet_on(&ts, &ties).unwrap_or_else(|e| panic!("the sheet does not build: {e}"));
+    let mut lines = Vec::new();
+    let mut fine = true;
+    for (i, f) in out.faces.iter().enumerate() {
+        let net = surface_from_nurbs(&f.surface).unwrap();
+        let (p, q) = net.degrees();
+        let rational = if net.is_rational() {
+            "rational"
+        } else {
+            "polynomial"
+        };
+        let raised = (p, q) != (3, 3) || net.is_rational();
+        let outcome = if raised {
+            let body = face_body(f);
+            match crate::offset::thicken(&body, 0.5, false) {
+                Ok(()) => match body.check_solid() {
+                    Ok(()) => "thickens into a valid solid".to_string(),
+                    Err(e) => {
+                        fine = false;
+                        format!("thickens into no valid solid: {e}")
+                    }
+                },
+                Err(e) => {
+                    fine = false;
+                    format!("does not thicken: {e}")
+                }
+            }
+        } else {
+            "the cage's own (not thickened here)".to_string()
+        };
+        lines.push(format!(
+            "  face {i} over {:?}: degrees ({p}, {q}), {rational}: {outcome}",
+            f.rect
+        ));
+    }
+    assert!(
+        fine,
+        "the sheet's faces (seams {:?}):\n{}",
+        out.seams,
         lines.join("\n")
     );
 }

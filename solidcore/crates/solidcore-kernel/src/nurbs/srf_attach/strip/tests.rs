@@ -289,7 +289,7 @@ fn a_corner_block_keeps_both_edges_and_the_winners_overlap() {
 
     let b = b_with(0.0);
     let (ka, kb) = (1, 2);
-    let made = corner_block(&a, &b, &a, ka, kb).unwrap();
+    let made = corner_block(&a, &b, &a, ka, kb, [None, None]).unwrap();
     let r = &made.surface;
     for k in 0..30 {
         let t = f64::from(k) / 29.0;
@@ -314,9 +314,15 @@ fn a_corner_block_keeps_both_edges_and_the_winners_overlap() {
     assert_eq!(made.mismatch.to_bits(), want.to_bits());
 
     let b = b_with(0.5);
-    let lower_a = corner_block(&a, &b, &a, 1, 2).unwrap().surface;
-    let lower_b = corner_block(&a, &b, &a, 2, 1).unwrap().surface;
-    let tie = corner_block(&a, &b, &a, 2, 2).unwrap().surface;
+    let lower_a = corner_block(&a, &b, &a, 1, 2, [None, None])
+        .unwrap()
+        .surface;
+    let lower_b = corner_block(&a, &b, &a, 2, 1, [None, None])
+        .unwrap()
+        .surface;
+    let tie = corner_block(&a, &b, &a, 2, 2, [None, None])
+        .unwrap()
+        .surface;
     assert_eq!(bits(lower_a.cpt(0, 0).unwrap()), bits(a.cpt(0, 0).unwrap()));
     assert_eq!(bits(lower_b.cpt(0, 0).unwrap()), bits(b.cpt(0, 0).unwrap()));
     assert_eq!(bits(tie.cpt(0, 0).unwrap()), bits(a.cpt(0, 0).unwrap()));

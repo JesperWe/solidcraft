@@ -135,12 +135,18 @@
 //! were checked (or its first span halved), so they are positive. The largest difference of the
 //! two versions over the overlap is returned ([`CornerBlock::mismatch`]), rounding where the
 //! corner was solved. Each version carries its own side's scale (`a`'s `w_a(u)`, the weights of
-//! its row 0; `b`'s `w_b(v)`, of its column 0, by [`edge_scale`]), so before they are combined
-//! `a`'s is multiplied by `w_b(v)`, `b`'s by `w_a(u)` and the cage's by both: all three are then
-//! the face times `w_a(u) w_b(v)`, in one homogeneous scale. A factor whose weights are all exactly 1 is not
-//! applied. The columns the corner face shares with the next strip, and its edges, are the same
-//! curves as the strip's to rounding, not bit for bit: the factor and the knot union change their
-//! coefficients.
+//! its row 0; `b`'s `w_b(v)`, of its column 0: the factors [`exact_side`] multiplied their faces
+//! by, [`SideFaces::scales`], joined over the version's pieces by [`version_scale`]), so before
+//! they are combined `a`'s is multiplied by `w_b(v)`, `b`'s by `w_a(u)` and the cage's by both:
+//! all three are then the face times `w_a(u) w_b(v)`, in one homogeneous scale. A version that
+//! carries no factor is not multiplied. Each factor is taken on the edge's own degree, not as the
+//! row's weights, which are the same function raised to the face's degree along the side: so the
+//! corner face is of degree `max(p_a, d_b + deg w_a, 3 + deg w_a)` along `u` (`p_a` the degree
+//! `a`'s targets raise it to, `d_b` the degree across `b`), and likewise along `v`, not
+//! `d_b + p_a` (beside a circle's arc at Curvature `5 + 8`, past the degrees the offset's
+//! certificates take: owner's report 2026-12-20). The columns the corner face shares with the next
+//! strip, and its edges, are the same curves as the strip's to rounding, not bit for bit: the
+//! factor and the knot union change their coefficients.
 //!
 //! Deviations: none (no upstream counterpart). Bounds: [`MAX_ROW_HALVINGS`] and
 //! [`MAX_WEIGHT_HALVINGS`] halvings across; no recursion.
@@ -153,7 +159,7 @@ use crate::nurbs::crv_basic::Curve;
 use crate::nurbs::funcs_basic::CurveFunction;
 use crate::nurbs::geom::Interval;
 use crate::nurbs::math::{CPoint, NOW, NOZ};
-use crate::nurbs::srf_attach::field::{coord, deriv, fmul, homog};
+use crate::nurbs::srf_attach::field::{coord, deriv, fmul, homog, join};
 use crate::nurbs::srf_attach::{PieceTargets, MAX_ORDER};
 use crate::nurbs::srf_basic::{Direction, Surface};
 use crate::nurbs::srf_tool::p1::{insert_knot, insert_knots};
@@ -454,6 +460,11 @@ pub struct SideFaces {
     pub faces: Vec<Surface>,
     /// How many times the first span across was halved for positive weights.
     pub halvings: usize,
+    /// Per face, the factor it was multiplied by along `u` (its `T_0`'s weight, [`edge_scale`],
+    /// on that curve's own degree and knots over the face's `u` range), `None` for a face that was
+    /// not: the scale its homogeneous coordinates carry, which [`corner_block`] puts the other
+    /// side's version of a corner face in ([`version_scale`]).
+    pub scales: Vec<Option<CurveFunction>>,
 }
 
 /// The faces of one attached side (strips and corner faces, in order along it, each clamped with
@@ -501,10 +512,12 @@ pub fn exact_side(
     };
     let mut refined: Vec<Surface> = Vec::new();
     let mut fitted: Vec<Vec<Curve>> = Vec::new();
+    let mut scales: Vec<Option<CurveFunction>> = Vec::new();
     for ((face, piece), rows) in faces.iter().zip(targets).zip(pieces) {
-        let (f, t) = fit(face, piece.range, rows, across, rational)?;
+        let (f, t, scale) = fit(face, piece.range, rows, across, rational)?;
         refined.push(f);
         fitted.push(t);
+        scales.push(scale);
     }
     let Some(first) = refined.first() else {
         return Err(invalid(OP, "a side needs one target piece per face"));
@@ -535,6 +548,7 @@ pub fn exact_side(
             return Ok(SideFaces {
                 faces: out,
                 halvings,
+                scales,
             });
         }
         if halvings >= MAX_WEIGHT_HALVINGS {
@@ -549,14 +563,15 @@ pub fn exact_side(
 }
 
 /// `face` raised across to `across` and along with its targets, and the targets refined onto its
-/// `u` degree and knots: the face (rows untouched) and the targets, homogeneous as the net is.
+/// `u` degree and knots: the face (rows untouched) and the targets, homogeneous as the net is, and
+/// the factor the face was multiplied by along `u` ([`SideFaces::scales`]).
 fn fit(
     face: &Surface,
     range: [f64; 2],
     rows: Vec<Curve>,
     across: usize,
     rational: bool,
-) -> Result<(Surface, Vec<Curve>)> {
+) -> Result<(Surface, Vec<Curve>, Option<CurveFunction>)> {
     if !clamped(face) {
         return Err(invalid(OP, "an unclamped face"));
     }
@@ -585,8 +600,9 @@ fn fit(
         curves.push(c);
     }
     // the face in the edge's homogeneous scale (module notes)
-    if let Some(f) = curves.first().map(edge_scale).transpose()?.flatten() {
-        face = times_along_u(&face, &f, OP)?;
+    let scale = curves.first().map(edge_scale).transpose()?.flatten();
+    if let Some(f) = &scale {
+        face = times_along_u(&face, f, OP)?;
     }
     let q = curves
         .iter()
@@ -647,7 +663,7 @@ fn fit(
             *slot = p;
         }
     }
-    Ok((full, curves))
+    Ok((full, curves, scale))
 }
 
 /// `face` with rows `0..=order` across set from the targets `t` (on its `u` knots), and whether
@@ -799,13 +815,15 @@ pub struct CornerBlock {
 /// and the face as the cage had it, `c` (module notes): all three in one homogeneous scale and on
 /// their common refinement, the face is `a + b - c - P`, `P` the transfer of `b`'s change onto
 /// `a`'s rows; then row 0 is `a`'s edge and column 0 `b`'s, always, and `Q_00` and the overlap's
-/// entries with `i, j >= 1` are the winner's (the lower order, `a` on a tie).
+/// entries with `i, j >= 1` are the winner's (the lower order, `a` on a tie). `scales` are the
+/// factors the two versions carry, `w_a(u)` and `w_b(v)` in this frame ([`version_scale`] of
+/// each side's [`SideFaces::scales`]), `None` for a version that carries none.
 ///
 /// # Errors
 /// `InvalidInput` for an order above [`MAX_ORDER`], an unclamped face, faces on different
 /// parameter ranges, a version with a knot or degree the others cannot be refined to, orders
 /// past the net, and a weight that is not positive; the errors of the elevation, the insertion
-/// and the products.
+/// and the products (a factor on another range than its version's edge).
 #[allow(clippy::too_many_lines)]
 pub fn corner_block(
     a: &Surface,
@@ -813,6 +831,7 @@ pub fn corner_block(
     c: &Surface,
     ka: usize,
     kb: usize,
+    scales: [Option<&CurveFunction>; 2],
 ) -> Result<CornerBlock> {
     if ka > MAX_ORDER || kb > MAX_ORDER {
         return Err(invalid(OP_CORNER, "an order above G2"));
@@ -840,14 +859,14 @@ pub fn corner_block(
     let (qa, va) = (a.q(), a.v_knots().to_vec());
     let col0 = line_of(&b, Direction::V)?;
     let omega = start_jet(&col0)?;
-    // all three in one homogeneous scale: `w_a(u) w_b(v)` times the face (module notes)
-    let w_a = edge_scale(&line_of(&a, Direction::U)?)?;
-    let w_b = edge_scale(&col0)?;
-    if let Some(f) = &w_b {
+    // all three in one homogeneous scale: `w_a(u) w_b(v)` times the face, each factor on its own
+    // degree (module notes)
+    let [w_a, w_b] = scales;
+    if let Some(f) = w_b {
         a = times_along_v(&a, f, OP_CORNER)?;
         c = times_along_v(&c, f, OP_CORNER)?;
     }
-    if let Some(f) = &w_a {
+    if let Some(f) = w_a {
         b = times_along_u(&b, f, OP_CORNER)?;
         c = times_along_u(&c, f, OP_CORNER)?;
     }
@@ -942,7 +961,7 @@ pub fn corner_block(
         );
     }
     let mut pt = Surface::new(g_net, p, qa, u.clone(), va)?;
-    if let Some(f) = &w_b {
+    if let Some(f) = w_b {
         pt = times_along_v(&pt, f, OP_CORNER)?;
     }
     let pt = refine_to(raise_to(pt, p, q)?, &u, &v)?;
@@ -1038,6 +1057,70 @@ pub(super) fn edge_scale(edge: &Curve) -> Result<Option<CurveFunction>> {
         return Ok(None);
     }
     coord(&e, 3).map(Some)
+}
+
+/// The factor one side's version of a corner face carries along its edge, in the corner's frame
+/// ([`corner_block`]'s `scales`): the factors of the version's pieces (each face's
+/// [`SideFaces::scales`] entry with the face's `u` range, in the side's order; a piece with none
+/// carries 1) joined into one function, each raised to the highest degree among them, a piece
+/// meeting the one before with that one's value (their weights agree where they meet:
+/// [`super::targets`] scales each piece so), then turned round (`f(-u)`: the values reversed, the
+/// knots negated and reversed) when the corner's frame runs against the side (`turned`), as the
+/// version's faces are turned. `None` when no piece carries a factor.
+///
+/// The factors keep the edge's own degree. The weights of the version's row 0 are the same
+/// function, but raised to the face's degree along the side; multiplying the other version by
+/// them raised the corner face's degree by that whole degree (a corner beside a circle's arc
+/// came out of degree 12 or 13, past the offset's Bernstein forms; owner's report 2026-12-20).
+///
+/// # Errors
+/// `InvalidInput` for pieces that do not follow one another and a factor on another range than
+/// its piece's; the errors of the elevation.
+pub fn version_scale(
+    pieces: &[(Option<&CurveFunction>, [f64; 2])],
+    turned: bool,
+) -> Result<Option<CurveFunction>> {
+    if pieces.iter().all(|(f, _)| f.is_none()) {
+        return Ok(None);
+    }
+    let mut curves = Vec::with_capacity(pieces.len());
+    let mut end: Option<f64> = None;
+    for &(f, [lo, hi]) in pieces {
+        if !(lo < hi) || end.is_some_and(|e| e != lo) {
+            return Err(invalid(
+                OP_CORNER,
+                "a version's pieces that do not follow one another",
+            ));
+        }
+        end = Some(hi);
+        let f = match f {
+            Some(f) => {
+                if f.knots().first() != Some(&lo) || f.knots().last() != Some(&hi) {
+                    return Err(invalid(
+                        OP_CORNER,
+                        "a factor on another range than its piece's",
+                    ));
+                }
+                f.clone()
+            }
+            // the constant 1, on degree 1 so that it can be raised
+            None => CurveFunction::new(vec![1.0, 1.0], 1, vec![lo, lo, hi, hi])?,
+        };
+        // the function as a curve, its values in `x` (as `field`'s products take it)
+        let pts = f
+            .values()
+            .iter()
+            .map(|&x| CPoint::new(x, 0.0, 0.0, 0.0))
+            .collect();
+        curves.push(Curve::new(pts, f.degree(), f.knots().to_vec())?);
+    }
+    let joined = coord(&join(curves, false)?, 0)?;
+    if !turned {
+        return Ok(Some(joined));
+    }
+    let values = joined.values().iter().rev().copied().collect();
+    let knots = joined.knots().iter().rev().map(|k| -k).collect();
+    CurveFunction::new(values, joined.degree(), knots).map(Some)
 }
 
 /// The face's side at `v = v_min` (`Direction::U`: its row 0, along `u`) or at `u = u_min`

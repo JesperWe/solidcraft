@@ -144,6 +144,7 @@ use solidcore::kernel::CancelToken;
 use solidcore::nurbs::b_spline_curve::BSplineCurve;
 use solidcore::nurbs::b_spline_surface::BSplineSurface;
 use solidcore::nurbs::crv_basic::Curve as NurbsCurve;
+use solidcore::nurbs::funcs_basic::CurveFunction;
 use solidcore::nurbs::geom::Rectangle;
 use solidcore::nurbs::knots::Side as Span;
 use solidcore::nurbs::math::{CPoint, NOW};
@@ -153,7 +154,7 @@ use solidcore::nurbs::srf_attach::field::{self, Ruling, Sense};
 use solidcore::nurbs::srf_attach::loops::{closed_side_plan, meet_at_wrap};
 use solidcore::nurbs::srf_attach::strip::{
     corner_block, exact_side, nurbs_from_surface, share_column, share_column_scaled,
-    surface_from_tensor, WEIGHT_BOUND,
+    surface_from_tensor, version_scale, WEIGHT_BOUND,
 };
 use solidcore::nurbs::srf_attach::targets::{
     jet_across, meet_at_vertices, side_plan, side_rows, Piece as TargetPiece, SideInput, SidePlan,
@@ -2440,6 +2441,10 @@ struct SideFaces {
     /// At the run's joins, the largest difference of the two strips' columns before they were
     /// made one ([`SideSeam::join_mismatch`]).
     join_mismatch: f64,
+    /// Per face, the factor `exact_side` multiplied it by along the run (its edge's weight, on the
+    /// edge's own degree; `None`: not multiplied) and the face's interval of the run's parameter
+    /// that factor lies on: a corner face's version carries it ([`version_scale`]).
+    scales: Vec<(Option<CurveFunction>, [f64; 2])>,
 }
 
 /// The pieces of chart `chart`'s corner `name`, none where it is not a corner of two attached
@@ -2590,6 +2595,11 @@ fn exact_faces(
         faces.push(face);
     }
     let made = exact_side(&faces, &pieces, w.order, cancel).map_err(|e| side_error(w, e))?;
+    let scales: Vec<(Option<CurveFunction>, [f64; 2])> = made
+        .scales
+        .into_iter()
+        .zip(pieces.iter().map(|p| p.range))
+        .collect();
     let mut faces = made.faces;
     // a join's column once, its two versions' difference measured (module notes)
     let mut join_mismatch = 0.0f64;
@@ -2640,6 +2650,7 @@ fn exact_faces(
         parts: list.iter().map(|(_, k, _)| *k).collect(),
         slots: list.iter().map(|(s, _, _)| *s).collect(),
         join_mismatch,
+        scales,
     })
 }
 
@@ -2808,7 +2819,30 @@ fn assemble(
                 .and_then(|(_, l)| l.first())
                 .ok_or_else(|| Error::Internal(format!("{OP}: a corner face without its cage")))?;
             let c = to_frame(&surface_from_tensor(&base.surface).map_err(status)?, frame)?;
-            let block = corner_block(&a, &b, &c, wa.order, wb.order).map_err(status)?;
+            // the factor each version carries along its edge, turned as its faces are (each piece
+            // turned exactly when `joined` reverses their order), on the edge's own degree
+            let scale =
+                |m: &SideFaces, slot: Slot, turned: bool| -> Result<Option<CurveFunction>> {
+                    let pieces: Vec<(Option<&CurveFunction>, [f64; 2])> = m
+                        .slots
+                        .iter()
+                        .zip(&m.scales)
+                        .filter(|(s, _)| **s == slot)
+                        .map(|(_, (f, range))| (f.as_ref(), *range))
+                        .collect();
+                    version_scale(&pieces, turned).map_err(status)
+                };
+            let scale_a = scale(ma, slot_a, frame.neg_u != rev_a)?;
+            let scale_b = scale(mb, slot_b, frame.neg_v != rev_b)?;
+            let block = corner_block(
+                &a,
+                &b,
+                &c,
+                wa.order,
+                wb.order,
+                [scale_a.as_ref(), scale_b.as_ref()],
+            )
+            .map_err(status)?;
             let face = from_frame(&block.surface, frame)?;
             let domain = fitted
                 .chart_domain(chart)
