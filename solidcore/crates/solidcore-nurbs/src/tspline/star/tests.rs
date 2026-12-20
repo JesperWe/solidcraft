@@ -371,6 +371,50 @@ fn seeded_star_points_join_g1_and_c2() {
     }
 }
 
+/// Step 5 inside the face (FP §2.8, module notes): on every side whose edge has an end not of
+/// valence 4, the columns through Greville 4 and 5 of that side's frame are C2 at the double knot 3,
+/// `b_a2 = ½ b_a1 + b_a4 − ½ b_a5`. Valences 3 to 8 (one-star edges) and two adjacent star points
+/// (a both-star edge). The floor: the face's `b_a2` is that combination computed from the same
+/// stored coefficients, its factors `±½`, `1` exact, so two roundings of its sum, `γ_2 (½|b_a1| +
+/// |b_a4| + ½|b_a5|)`; the test's residual adds three more of its four terms: within `γ_6` of the
+/// terms' magnitudes. Flipping the row with the column (`½ b51 + b55 − ½ b54`) leaves
+/// `3/2 (b55 − b54)` here: a sharp curvature ripple round `(3, 3)` of every star face.
+#[test]
+fn step_five_columns_are_c2_at_the_inner_knot() {
+    let mut surfaces: Vec<(String, StarSurface)> = Vec::new();
+    for n in (3..=8).filter(|&n| n != 4) {
+        for (seed, rational) in [(300 + n as u64, false), (400 + n as u64, true)] {
+            let net = grid(n, &with_neighbours(n)).finish(bumpy(seed, rational));
+            surfaces.push((format!("valence {n}, seed {seed}"), build(&net).unwrap()));
+        }
+    }
+    surfaces.push(("two star points".into(), build(&two_stars(31)).unwrap()));
+    for (what, surface) in &surfaces {
+        let mut checked = 0;
+        for (fi, face) in surface.faces.iter().enumerate() {
+            for (c, &e) in face.sides.iter().enumerate() {
+                if surface.edges[e].kind == EdgeKind::Regular {
+                    continue;
+                }
+                for a in [3, 4] {
+                    let b = |j: usize| face.local(c, a, j).unwrap().0;
+                    let (b1, b2, b4, b5) = (b(1), b(2), b(3), b(4));
+                    let r = b2 - b1 * 0.5 - b4 + b5 * 0.5;
+                    let floor = (abs(b2) + abs(b1) + abs(b4) + abs(b5)) * gamma(6);
+                    assert!(
+                        within(r, floor),
+                        "{what}, face {fi}, side {c}, column at Greville {}: not C2 at the knot 3, \
+                         residual {r:?} over {floor:?}",
+                        GREVILLE[a]
+                    );
+                    checked += 1;
+                }
+            }
+        }
+        assert!(checked > 0, "{what}: no side with a star end");
+    }
+}
+
 /// `det` of four homogeneous points with a running bound: zero exactly when the points they
 /// stand for are coplanar.
 fn det4(p: [(HPoint, HPoint); 4]) -> Est {

@@ -115,9 +115,10 @@ use super::super::{
     frame_of, grid_domain, invalid, sheet_frames, Cut, Dir, Side, SplineError, SplineResult,
     SplitReport, TSpline,
 };
-use super::loops::{closed_row_sum, closed_stations};
+use super::loops::{closed_fit_orders, closed_row_sum, closed_stations};
 use super::{
-    bands, fit_rows, padded, restrict, split_range, stations, FitStrip, Piece, SideFit, View,
+    bands, fit_rows, fit_rows_orders, one_order, open_fit_orders, padded, restrict, split_range,
+    stations, FitOrders, FitStrip, Piece, SideFit, View,
 };
 use crate::basis::{basis_derivatives, local_basis_array, Side as Limit};
 use cad_geom::bezier::HPoint;
@@ -263,6 +264,15 @@ pub struct ChartPieces {
 /// One run's fit for [`TSpline::fit_sides_on`]: a chart, its side, the order (0 to 2), and one jet
 /// per station of [`TSpline::side_stations_on`], across in the named part's own parameter.
 pub type RunFit<'a> = (usize, Side, usize, &'a [[[f64; 3]; 3]]);
+
+/// One run's fit with an order per piece for [`TSpline::fit_sides_pieces_on`] (T-spline Surface,
+/// step 3 design §5.3): the chart and side of its name, its pieces `(interval of the run's
+/// parameter, order)`, and one Cartesian jet per station of [`TSpline::side_stations_on`].
+pub type RunFitPieces<'a> = (usize, Side, &'a [([f64; 2], usize)], &'a [[[f64; 3]; 3]]);
+
+/// A run with an order per piece for [`TSpline::locked_pieces_on`]: the chart and side of its
+/// name and its pieces `(interval of the run's parameter, order)`.
+pub type RunPieces<'a> = (usize, Side, &'a [([f64; 2], usize)]);
 
 /// A run's strip (module notes, The fit).
 struct RunStrip {
@@ -1021,6 +1031,149 @@ impl TSpline {
         let name = format!("chart {}'s side {:?}", run.chart, run.side);
         let ctrl = fit_rows(&self.ctrl, &rows, order, jets, &name)?;
         TSpline::from_charts(self.degree, &self.chart_defs(), self.joins(), ctrl)
+    }
+
+    /// [`TSpline::fit_sides_on`] with an order per piece of each run (T-spline Surface, step 3
+    /// design §5.3, per-edge orders): `(chart, side, pieces, jets)`, `pieces` the run's pieces in
+    /// its parameter with their orders. Each column is fitted to its lock depth, the highest order
+    /// of the pieces its function's support meets; a station's jet rows above the order of the
+    /// piece it lies on (the highest of those that hold it) are not read: the cage's own rows there
+    /// are fitted, read before the fit. The band and the order of the fits take each run's highest
+    /// order. A run whose pieces share one order is fitted as [`TSpline::fit_sides_on`] fits it.
+    ///
+    /// # Errors
+    /// [`TSpline::fit_sides_on`]'s, and `Invalid` for a run with no piece or a piece's order above
+    /// G2.
+    pub fn fit_sides_pieces_on(&self, fits: &[RunFitPieces<'_>]) -> SplineResult<TSpline> {
+        for &(chart, side, pieces, _) in fits {
+            if pieces.is_empty() || pieces.iter().any(|&(_, k)| k > 2) {
+                return invalid(format!(
+                    "chart {chart}'s side {side:?}: a fit needs its pieces, each of G0 to G2"
+                ));
+            }
+        }
+        let top = |p: &[([f64; 2], usize)]| p.iter().map(|&(_, k)| k).max().unwrap_or(0);
+        let sides: Vec<(usize, Side, usize)> =
+            fits.iter().map(|&(c, s, p, _)| (c, s, top(p))).collect();
+        if self.atlas.is_none() {
+            let plain = plain_sides(&sides)?;
+            self.check_sides(&plain)?;
+            let mut sequence: Vec<usize> = (0..fits.len()).collect();
+            // as `fit_sides`: order descending, then S sides before T sides, then by side
+            sequence.sort_by_key(|&i| {
+                let (side, order) = plain.get(i).copied().unwrap_or((Side::S0, 0));
+                let t_side = matches!(side, Side::T0 | Side::T1);
+                (std::cmp::Reverse(order), t_side, side, i)
+            });
+            let mut out = self.clone();
+            for i in sequence {
+                if let Some(&(_, side, pieces, jets)) = fits.get(i) {
+                    out = out.fit_one_pieces(side, pieces, jets)?;
+                }
+            }
+            return Ok(out);
+        }
+        let runs = self.runs_of(&sides)?;
+        let mut sequence: Vec<usize> = (0..fits.len()).collect();
+        // as `fit_sides_on`: order descending, then S sides before T sides, then by name
+        sequence.sort_by_key(|&i| {
+            let (chart, side, order) = runs
+                .get(i)
+                .map_or((0, Side::S0, 0), |(r, k)| (r.chart, r.side, *k));
+            let t_side = matches!(side, Side::T0 | Side::T1);
+            (std::cmp::Reverse(order), t_side, chart, side, i)
+        });
+        let mut out = self.clone();
+        for i in sequence {
+            if let (Some((run, _)), Some(&(_, _, pieces, jets))) = (runs.get(i), fits.get(i)) {
+                out = out.fit_run_pieces(run, pieces, jets)?;
+            }
+        }
+        Ok(out)
+    }
+
+    /// One run's locked rows fitted with an order per piece ([`TSpline::fit_sides_pieces_on`]).
+    fn fit_run_pieces(
+        &self,
+        run: &SheetRun,
+        pieces: &[([f64; 2], usize)],
+        jets: &[[[f64; 3]; 3]],
+    ) -> SplineResult<TSpline> {
+        let strip = self.run_strip(run)?;
+        let rows = FitStrip {
+            knots: &strip.knots,
+            closed: strip.closed,
+            degree: strip.degree,
+            rows: &strip.rows,
+            cross: &strip.cross,
+            edge: strip.edge,
+        };
+        let orders = match one_order(pieces) {
+            Some(k) => FitOrders::One(k),
+            None if strip.closed => closed_fit_orders(&strip.knots, strip.degree, pieces)?,
+            None => open_fit_orders(&strip.knots, strip.degree, pieces),
+        };
+        let name = format!("chart {}'s side {:?}", run.chart, run.side);
+        let ctrl = fit_rows_orders(&self.ctrl, &rows, &orders, jets, &name)?;
+        TSpline::from_charts(self.degree, &self.chart_defs(), self.joins(), ctrl)
+    }
+
+    /// [`TSpline::try_locked_on`] with an order per piece of each run (`(chart, side, pieces)`;
+    /// step 3 design §5.3): a run whose pieces share one order locks as [`TSpline::locked_on`]
+    /// locks it; any other its frame and edge rows along its whole length, and its first inner row
+    /// at the columns of lock depth 2 (those whose function's support meets a G2 piece), as its
+    /// fit sets them ([`TSpline::fit_sides_pieces_on`]).
+    ///
+    /// # Errors
+    /// [`TSpline::try_locked_on`]'s, a run with no piece, and the band's refusal where the run does
+    /// not keep it.
+    pub fn locked_pieces_on(&self, sides: &[RunPieces<'_>]) -> SplineResult<Vec<bool>> {
+        let mut base: Vec<(usize, Side, usize)> = Vec::new();
+        let mut deep: Vec<(usize, Side, &[([f64; 2], usize)])> = Vec::new();
+        for &(chart, side, pieces) in sides {
+            match one_order(pieces) {
+                Some(k) => base.push((chart, side, k)),
+                None if pieces.is_empty() => {
+                    return invalid(format!("chart {chart}'s side {side:?} has no piece"))
+                }
+                None => {
+                    base.push((chart, side, 0));
+                    if pieces.iter().any(|&(_, k)| k >= 2) {
+                        deep.push((chart, side, pieces));
+                    }
+                }
+            }
+        }
+        let mut out = self.try_locked_on(&base)?;
+        for (chart, side, pieces) in deep {
+            let points = if self.atlas.is_none() {
+                self.deep_points(side, pieces)?
+            } else {
+                let run = self.sheet_run(chart, side)?;
+                let strip = self.run_strip(&run)?;
+                let orders = if strip.closed {
+                    closed_fit_orders(&strip.knots, strip.degree, pieces)?
+                } else {
+                    open_fit_orders(&strip.knots, strip.degree, pieces)
+                };
+                let FitOrders::PerColumn { columns, .. } = orders else {
+                    continue;
+                };
+                let inner = strip.rows.get(strip.edge + 1);
+                columns
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, k)| **k >= 2)
+                    .filter_map(|(a, _)| inner.and_then(|row| row.get(a)).copied())
+                    .collect()
+            };
+            for g in points {
+                if let Some(flag) = out.get_mut(g) {
+                    *flag = true;
+                }
+            }
+        }
+        Ok(out)
     }
 
     /// [`TSpline::free_direction`] along a run: the free row's B-spline at `u` (the run's

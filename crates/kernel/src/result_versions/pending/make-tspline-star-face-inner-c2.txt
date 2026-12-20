@@ -1,0 +1,1 @@
+make: T-spline star faces keep C2 beside their centre (Fan–Peters Step 5's mirrored rule), removing a curvature ripple round every star point that limited thickening and showed in curvature combs

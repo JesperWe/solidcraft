@@ -133,6 +133,27 @@
 //! an edge, and the seam's gap is measured from the curve to the sheet's strips at the same stations
 //! (the kernel's `gap_over_surface`). A closed run (a ring's side) is not tied to curves yet.
 //!
+//! **Per-edge orders** ([`attached_sheet_ordered`], [`EdgeOrders`]; T-spline Surface, step 3
+//! design §5.3, rev 4.4, D19). A tie may give its links their own orders, so a side is tangent
+//! along some edges and only touching along others. The side's highest order sets its band
+//! (`attach_rule_report`); each edge's neighbour and field are read at its own order, each piece is
+//! planned at its edge's (`side_plan_orders`, `closed_side_plan_orders`: where the order drops at a
+//! vertex the rows up to the lower order share one value there, the higher piece's rows above it
+//! its own, the free row the higher piece's), each corner is solved and its face made at the order
+//! of the side's piece at the corner (`corner_solve`, `corner_block`: with one order, the side's,
+//! so D17's refusals are today's), the cage's columns are fitted and locked to their own depths
+//! (`fit_sides_pieces_on`, `locked_pieces_on`; a station's jet is the higher piece's at a change),
+//! and the faces are made with `exact_side_orders`: one degree across, the higher face's orders
+//! above the lower's eased over one cage span (`params::span_at` at the vertex, as the vertex
+//! fades) to the lower face's built derivatives, its column there the lower's, bit for bit, the
+//! difference before joining `SideSeam::join_mismatch`. A seam is measured on each edge at its own
+//! order; the eases are not counted against `SideSeam::exact`, as M1's corners are not. Where a
+//! chain vertex inside a corner face raises the order away from the corner, the piece beyond it
+//! holds the corner's order only inside the corner face (`corner_block` keeps its side's jet to the
+//! corner's order), and its own from the corner face's far edge on. A tie whose
+//! links share one order takes the paths above with one order, call for call, so its result is
+//! today's bit for bit.
+//!
 //! Not upstream. Deviations: none (no upstream counterpart). A rational pcurve is not read as
 //! an iso line (its edge is then classified by its surface kind). A converted conic's spline
 //! parameter is its angle only at its knots, so a sampled field reads the pcurve at the angle
@@ -151,14 +172,16 @@ use solidcore::nurbs::math::{CPoint, NOW};
 use solidcore::nurbs::srf_attach::chain;
 use solidcore::nurbs::srf_attach::corner::{corner_solve, CornerEnd, CornerHold, CornerSide};
 use solidcore::nurbs::srf_attach::field::{self, Ruling, Sense};
-use solidcore::nurbs::srf_attach::loops::{closed_side_plan, meet_at_wrap};
+use solidcore::nurbs::srf_attach::loops::{
+    closed_side_plan, closed_side_plan_orders, meet_at_wrap,
+};
 use solidcore::nurbs::srf_attach::strip::{
-    corner_block, exact_side, nurbs_from_surface, share_column, share_column_scaled,
-    surface_from_tensor, version_scale, WEIGHT_BOUND,
+    corner_block, exact_side, exact_side_orders, nurbs_from_surface, share_column,
+    share_column_scaled, surface_from_tensor, version_scale, OrderDrop, WEIGHT_BOUND,
 };
 use solidcore::nurbs::srf_attach::targets::{
-    jet_across, meet_at_vertices, side_plan, side_rows, Piece as TargetPiece, SideInput, SidePlan,
-    SideTargets, Vertex, WRAP_END, WRAP_START,
+    jet_across, meet_at_vertices, side_plan, side_plan_orders, side_rows, Piece as TargetPiece,
+    SideInput, SidePlan, SideTargets, Vertex, WRAP_END, WRAP_START,
 };
 use solidcore::nurbs::srf_attach::{CrossField, FieldKind, PieceTargets};
 use solidcore::nurbs::srf_basic::{Direction, Surface as Net};
@@ -169,7 +192,7 @@ use solidcore::query::edge_turn::{angle_between_deg, directions_aligned};
 use solidcore::SolidError;
 use solidcore::Vec3;
 use solidcore_nurbs::tspline::attach::{
-    ChartPieces, Piece as CagePiece, RunFit, RunPart, SheetRun, Side, Stop,
+    ChartPieces, Piece as CagePiece, RunFit, RunFitPieces, RunPart, RunPieces, SheetRun, Side, Stop,
 };
 use solidcore_nurbs::tspline::sheet::{SideCut, Unkeyed};
 use solidcore_nurbs::tspline::{SplineError, TSpline};
@@ -306,7 +329,9 @@ pub struct SideSeam {
     /// before they were made one, in the 1-norm of the four homogeneous coordinates (the kernel's
     /// `share_column`, as `corner_block` measures its overlap): rounding where the run is right
     /// (module notes). 0 on a side with no join. A closed run's wrap pair is measured after its
-    /// scaling by `K` (`share_column_scaled`).
+    /// scaling by `K` (`share_column_scaled`). Where the order changes along the side, the higher
+    /// face's column at the vertex before it was made the lower face's is measured too
+    /// (`SideFaces::drop_mismatch`; module notes, Per-edge orders).
     pub join_mismatch: f64,
 }
 
@@ -427,13 +452,40 @@ pub fn attached_sheet_tied(
     ties: &[(usize, Tied<'_>)],
     layouts: &[TieLayout],
 ) -> Result<AttachedSheet> {
+    attached_sheet_ordered(ts, ties, layouts, &[])
+}
+
+/// One tie's orders per link of its chain (T-spline Surface, step 3 design §5.3, per-edge orders):
+/// `(link, order)`, the link an edge's place in [`Tie::chain`] or a curve's in
+/// [`CurveTie::curves`], the order 0 (G0), 1 (G1) or 2 (G2). A link not listed takes the tie's
+/// own order.
+pub type EdgeOrders = Vec<(usize, usize)>;
+
+/// [`attached_sheet_tied`] with an order per edge (`orders` one [`EdgeOrders`] per tie, or none;
+/// module notes, Per-edge orders): a side may be tangent along some edges of its chain and only
+/// touching along others. A tie whose links all take one order (every tie, with no `orders`) is
+/// built exactly as [`attached_sheet_tied`] builds it.
+///
+/// # Errors
+/// As [`attached_sheet_tied`], and: [`Error::Argument`] for an order list count other than the
+/// ties' or none, a link past the chain or listed twice; an order above G2 (naming the side); an
+/// order above G0 on a link of curves (naming the side: no faces beside a curve).
+pub fn attached_sheet_ordered(
+    ts: &TSpline,
+    ties: &[(usize, Tied<'_>)],
+    layouts: &[TieLayout],
+    orders: &[EdgeOrders],
+) -> Result<AttachedSheet> {
     let token = crate::cancel::current();
     let cancel = token.as_ref();
     cancelled()?;
     if !layouts.is_empty() && layouts.len() != ties.len() {
         return Err(Error::Argument);
     }
-    let sides = sides_of(ts, ties)?;
+    if !orders.is_empty() && orders.len() != ties.len() {
+        return Err(Error::Argument);
+    }
+    let sides = sides_of(ts, ties, orders)?;
 
     // 1. the cage
     let (ruled, _) = ts.attach_rule_report(&sides).map_err(|e| cage(&e))?;
@@ -443,7 +495,13 @@ pub fn attached_sheet_tied(
     for (i, ((_, tie), &(chart, side, _))) in ties.iter().zip(&sides).enumerate() {
         cancelled()?;
         let run = ruled.sheet_run(chart, side).map_err(|e| cage(&e))?;
-        work.push(read_side(&ruled, tie, run, layouts.get(i))?);
+        work.push(read_side(
+            &ruled,
+            tie,
+            run,
+            layouts.get(i),
+            orders.get(i).map(Vec::as_slice),
+        )?);
     }
     check_corners(ties, &work)?;
     for i in 0..work.len() {
@@ -486,12 +544,28 @@ pub fn attached_sheet_tied(
     for (w, t) in work.iter().zip(&targets) {
         jets.push(jets_of(&ruled, w, &t.pieces).map_err(|e| explained_err(w, e))?);
     }
-    let fits: Vec<RunFit<'_>> = work
+    // a side of one order is fitted as before; with an order per edge, each column to its depth
+    let any_mixed = work.iter().any(mixed);
+    let run_pieces: Vec<Vec<([f64; 2], usize)>> = targets
         .iter()
-        .zip(&jets)
-        .map(|(w, j)| (w.run.chart, w.run.side, w.order, j.as_slice()))
+        .map(|t| t.pieces.iter().map(|p| (p.range, piece_order(p))).collect())
         .collect();
-    let fitted = ruled.fit_sides_on(&fits).map_err(|e| cage(&e))?;
+    let fitted = if any_mixed {
+        let fits: Vec<RunFitPieces<'_>> = work
+            .iter()
+            .zip(&jets)
+            .zip(&run_pieces)
+            .map(|((w, j), p)| (w.run.chart, w.run.side, p.as_slice(), j.as_slice()))
+            .collect();
+        ruled.fit_sides_pieces_on(&fits).map_err(|e| cage(&e))?
+    } else {
+        let fits: Vec<RunFit<'_>> = work
+            .iter()
+            .zip(&jets)
+            .map(|(w, j)| (w.run.chart, w.run.side, w.order, j.as_slice()))
+            .collect();
+        ruled.fit_sides_on(&fits).map_err(|e| cage(&e))?
+    };
 
     // 6. the faces
     let mut made = Vec::new();
@@ -515,8 +589,18 @@ pub fn attached_sheet_tied(
         seams.push(seam);
         flips.append(&mut f);
     }
+    let locked = if any_mixed {
+        let runs: Vec<RunPieces<'_>> = work
+            .iter()
+            .zip(&run_pieces)
+            .map(|(w, p)| (w.run.chart, w.run.side, p.as_slice()))
+            .collect();
+        fitted.locked_pieces_on(&runs)
+    } else {
+        fitted.try_locked_on(&sides)
+    };
     Ok(AttachedSheet {
-        locked: fitted.try_locked_on(&sides).map_err(|e| cage(&e))?,
+        locked: locked.map_err(|e| cage(&e))?,
         cage: fitted,
         faces,
         seams,
@@ -908,6 +992,8 @@ struct EdgeWork {
     /// How far a piece's end may move onto a knot of the field's curve (`chain::onto_knot`): an
     /// edge's tolerance or its body's, the larger; a curve chain's tie tolerance.
     tolerance: f64,
+    /// The link's order: its [`EdgeOrders`] entry, else the tie's.
+    order: usize,
 }
 
 /// One tie as it is worked.
@@ -916,6 +1002,7 @@ struct SideWork {
     side: Side,
     /// The side of the sheet: its run of chart sides, whose parameter the side's values are in.
     run: SheetRun,
+    /// The side's highest order (the tie's, where every link takes it).
     order: usize,
     /// The edges, in the side's direction.
     edges: Vec<EdgeWork>,
@@ -937,19 +1024,71 @@ struct SideWork {
     wrap: Option<f64>,
 }
 
-/// The sides as `(chart, side, order)`, each named by its run (its lowest chart), refusing an
-/// order above G2.
-fn sides_of(ts: &TSpline, ties: &[(usize, Tied<'_>)]) -> Result<Vec<(usize, Side, usize)>> {
+/// Whether a side's links differ in order (module notes, Per-edge orders).
+fn mixed(w: &SideWork) -> bool {
+    w.edges.iter().any(|e| e.order != w.order)
+}
+
+/// A target piece's order: its rows' count less one.
+fn piece_order(p: &PieceTargets) -> usize {
+    p.rows.len().saturating_sub(1)
+}
+
+/// The number of links a tie's chain has as the tie gives it.
+fn links_of(t: &Tied<'_>) -> usize {
+    match t {
+        Tied::Edges(e) => e.chain.len(),
+        Tied::Curves(c) => c.curves.len(),
+    }
+}
+
+/// The order of the link at `place` (an edge's place in [`Tie::chain`], a curve's in
+/// [`CurveTie::curves`]): its entry in `orders`, else the tie's.
+fn link_order(t: &Tied<'_>, orders: Option<&[(usize, usize)]>, place: usize) -> usize {
+    orders
+        .and_then(|list| list.iter().find(|&&(i, _)| i == place))
+        .map_or_else(|| t.order(), |&(_, k)| k)
+}
+
+/// The highest order of a tie's links.
+fn top_order(t: &Tied<'_>, orders: Option<&[(usize, usize)]>) -> usize {
+    (0..links_of(t))
+        .map(|i| link_order(t, orders, i))
+        .max()
+        .unwrap_or_else(|| t.order())
+}
+
+/// The sides as `(chart, side, order)`, each named by its run (its lowest chart), its order the
+/// highest of its links', refusing an order above G2 and (on curves) above G0, and a link order
+/// past the chain or listed twice.
+fn sides_of(
+    ts: &TSpline,
+    ties: &[(usize, Tied<'_>)],
+    orders: &[EdgeOrders],
+) -> Result<Vec<(usize, Side, usize)>> {
     let mut out: Vec<(usize, Side, usize)> = Vec::new();
     let atlas = ts.chart_count() > 1;
-    for (chart, t) in ties {
-        if t.order() > 2 {
+    for (i, (chart, t)) in ties.iter().enumerate() {
+        let list = orders.get(i).map(Vec::as_slice);
+        if let Some(list) = list {
+            for (k, &(place, _)) in list.iter().enumerate() {
+                if place >= links_of(t) || list.iter().take(k).any(|&(p, _)| p == place) {
+                    return Err(Error::Argument);
+                }
+            }
+        }
+        let highest = list
+            .into_iter()
+            .flatten()
+            .map(|&(_, k)| k)
+            .fold(t.order(), usize::max);
+        if highest > 2 {
             return Err(charted(
                 atlas.then_some(*chart),
                 side_refusal(t.side(), Cause::Order),
             ));
         }
-        if t.order() > 0 && matches!(t, Tied::Curves(_)) {
+        if highest > 0 && matches!(t, Tied::Curves(_)) {
             return Err(charted(
                 atlas.then_some(*chart),
                 side_refusal(t.side(), Cause::NoFaces),
@@ -959,7 +1098,7 @@ fn sides_of(ts: &TSpline, ties: &[(usize, Tied<'_>)]) -> Result<Vec<(usize, Side
         if out.iter().any(|&(c, s, _)| (c, s) == (run.chart, run.side)) {
             return Err(Error::Argument);
         }
-        out.push((run.chart, run.side, t.order()));
+        out.push((run.chart, run.side, top_order(t, list)));
     }
     if out.is_empty() {
         return Err(Error::Argument);
@@ -1266,6 +1405,7 @@ fn read_side(
     tie: &Tied<'_>,
     run: SheetRun,
     layout: Option<&TieLayout>,
+    orders: Option<&[(usize, usize)]>,
 ) -> Result<SideWork> {
     let atlas = ts.chart_count() > 1;
     let side = tie.side();
@@ -1428,7 +1568,14 @@ fn read_side(
             _ => return Err(Error::Argument),
         };
         let [a, b] = interval;
+        // an edge's order by its place in the tie's chain, a curve's by its place in the tie's
+        // curves (`EdgeOrders`)
+        let key = match l.link {
+            Link::Edge(_) => l.place,
+            Link::Curve(c) => c,
+        };
         edges.push(EdgeWork {
+            order: link_order(tie, orders, key),
             link: l.link,
             with_side: l.runs == with_chain,
             interval,
@@ -1475,7 +1622,7 @@ fn read_side(
         side: run.side,
         atlas,
         run,
-        order: tie.order(),
+        order: top_order(tie, orders),
         edges,
         splits,
         vertices,
@@ -1759,9 +1906,11 @@ fn neighbours(
     {
         return Err(Error::Argument);
     }
-    let (chart, side, order) = (w.run.chart, w.side, w.order);
+    let (chart, side) = (w.run.chart, w.side);
     for (i, ew) in w.edges.iter_mut().enumerate() {
         cancelled()?;
+        // each edge at its own order (module notes, Per-edge orders)
+        let order = ew.order;
         let Link::Edge(edge_at) = ew.link else {
             return Err(Error::Argument);
         };
@@ -2211,6 +2360,7 @@ fn plan_of(
     let w = work.get(i).ok_or(Error::Argument)?;
     let lines = ts.run_lines(&w.run);
     let mut pieces = Vec::new();
+    let mut orders = Vec::new();
     for pair in w.breaks.windows(2) {
         let [lo, hi] = [pair.first(), pair.get(1)].map(|x| x.copied().unwrap_or(f64::NAN));
         let k = edge_holding(w, lo, hi)?;
@@ -2219,6 +2369,7 @@ fn plan_of(
         else {
             return Err(Error::Argument);
         };
+        orders.push(ew.order);
         let field = ew.field.as_ref().ok_or(Error::Degenerate)?;
         let (a, b) = (field_param(ew, [u0, u1], lo), field_param(ew, [u0, u1], hi));
         // each end onto the knot of the field's curve it lies a sliver short of or past (module
@@ -2237,12 +2388,26 @@ fn plan_of(
         });
     }
     let mut vertices = Vec::new();
-    for &u in &w.breaks {
-        let d_free = if w.order == 0 {
+    let last = w.breaks.len().saturating_sub(1);
+    for (b, &u) in w.breaks.iter().enumerate() {
+        // the free row of the higher of the two pieces at the break (the side's order on a side
+        // of one order); a closed run's anchor is between its last piece and its first
+        let around = if w.run.closed && (b == 0 || b == last) {
+            [orders.first(), orders.last()]
+        } else {
+            [b.checked_sub(1).and_then(|i| orders.get(i)), orders.get(b)]
+        };
+        let at = around
+            .into_iter()
+            .flatten()
+            .copied()
+            .max()
+            .unwrap_or(w.order);
+        let d_free = if at == 0 {
             Vec3::ZERO
         } else {
             Vec3::from(
-                ts.free_direction_on(w.run.chart, w.side, w.order, u)
+                ts.free_direction_on(w.run.chart, w.side, at, u)
                     .map_err(|e| cage(&e))?,
             )
         };
@@ -2268,10 +2433,13 @@ fn plan_of(
             corner_at(work, i, 1).is_some(),
         ],
     };
-    if w.run.closed {
-        return closed_side_plan(&input, cancel).map_err(|e| side_error(w, e));
-    }
-    side_plan(&input, cancel).map_err(|e| side_error(w, e))
+    let planned = match (w.run.closed, mixed(w)) {
+        (true, false) => closed_side_plan(&input, cancel),
+        (false, false) => side_plan(&input, cancel),
+        (true, true) => closed_side_plan_orders(&input, &orders, cancel),
+        (false, true) => side_plan_orders(&input, &orders, cancel),
+    };
+    planned.map_err(|e| side_error(w, e))
 }
 
 /// Step 4's corners: each sheet corner of two attached sides solved from the plan of the side
@@ -2328,9 +2496,15 @@ fn jets_of(ts: &TSpline, w: &SideWork, targets: &[PieceTargets]) -> Result<Vec<[
         .side_stations_on(w.run.chart, w.side)
         .map_err(|e| cage(&e))?;
     for u in stations {
+        // the first piece holding the station, or a later one of a higher order (at an order
+        // change the higher piece's jet, as the cage's fit reads the station; module notes)
         let piece = targets
             .iter()
-            .find(|t| t.range[0] <= u && u <= t.range[1])
+            .filter(|t| t.range[0] <= u && u <= t.range[1])
+            .fold(None, |best: Option<&PieceTargets>, t| match best {
+                Some(b) if piece_order(t) <= piece_order(b) => Some(b),
+                _ => Some(t),
+            })
             .ok_or(Error::Degenerate)?;
         out.push(jet_across(&piece.rows, u, w.side.is_high()).map_err(status)?);
     }
@@ -2445,6 +2619,8 @@ struct SideFaces {
     /// edge's own degree; `None`: not multiplied) and the face's interval of the run's parameter
     /// that factor lies on: a corner face's version carries it ([`version_scale`]).
     scales: Vec<(Option<CurveFunction>, [f64; 2])>,
+    /// Per face, its piece's order (module notes, Per-edge orders).
+    orders: Vec<usize>,
 }
 
 /// The pieces of chart `chart`'s corner `name`, none where it is not a corner of two attached
@@ -2594,15 +2770,59 @@ fn exact_faces(
         });
         faces.push(face);
     }
-    let made = exact_side(&faces, &pieces, w.order, cancel).map_err(|e| side_error(w, e))?;
+    // each face at its piece's order; where two differ, the higher eases to the lower over one
+    // cage span (module notes, Per-edge orders)
+    let orders: Vec<usize> = targets.iter().map(piece_order).collect();
+    let mut drops = Vec::new();
+    let mut wrap_drop = false;
+    if mixed(w) {
+        let lines = fitted.run_lines(&w.run);
+        let fade = |t: &PieceTargets| params::span_at(&lines, t.range[0]).ok_or(Error::Degenerate);
+        for n in 1..targets.len() {
+            let (Some(&kb), Some(&ka), Some(t)) =
+                (orders.get(n - 1), orders.get(n), targets.get(n))
+            else {
+                continue;
+            };
+            if kb != ka {
+                drops.push(OrderDrop {
+                    before: n - 1,
+                    after: n,
+                    scale: 1.0,
+                    fade: fade(t)?,
+                });
+            }
+        }
+        let last = targets.len().saturating_sub(1);
+        if let (Some(k), Some(&kb), Some(&ka), Some(t)) =
+            (w.wrap, orders.last(), orders.first(), targets.first())
+        {
+            if kb != ka && last > 0 {
+                drops.push(OrderDrop {
+                    before: last,
+                    after: 0,
+                    scale: params::inverse(k),
+                    fade: fade(t)?,
+                });
+                wrap_drop = true;
+            }
+        }
+    }
+    let made = if mixed(w) {
+        exact_side_orders(&faces, &pieces, &orders, &drops, cancel)
+    } else {
+        exact_side(&faces, &pieces, w.order, cancel)
+    }
+    .map_err(|e| side_error(w, e))?;
     let scales: Vec<(Option<CurveFunction>, [f64; 2])> = made
         .scales
         .into_iter()
         .zip(pieces.iter().map(|p| p.range))
         .collect();
     let mut faces = made.faces;
-    // a join's column once, its two versions' difference measured (module notes)
-    let mut join_mismatch = 0.0f64;
+    // a join's column once, its two versions' difference measured (module notes); an order
+    // change's copy measured the same way
+    let mut join_mismatch = made.drop_mismatch;
     for n in 1..faces.len() {
         let joins = matches!((list.get(n - 1), list.get(n)), (Some(a), Some(b)) if a.1 != b.1);
         if !joins {
@@ -2613,8 +2833,9 @@ fn exact_faces(
             join_mismatch = join_mismatch.max(share_column(a, b).map_err(|e| side_error(w, e))?);
         }
     }
-    // a closed run's wrap pair at its anchor: the last face's column, by K, is the first's
-    if let Some(k) = w.wrap {
+    // a closed run's wrap pair at its anchor: the last face's column, by K, is the first's (made
+    // so already where the order changes there)
+    if let (Some(k), false) = (w.wrap, wrap_drop) {
         let Some((end, head)) = faces.split_last_mut() else {
             return Err(Error::Internal(format!("{OP}: a closed side with no face")));
         };
@@ -2651,6 +2872,7 @@ fn exact_faces(
         slots: list.iter().map(|(s, _, _)| *s).collect(),
         join_mismatch,
         scales,
+        orders,
     })
 }
 
@@ -2834,12 +3056,22 @@ fn assemble(
                 };
             let scale_a = scale(ma, slot_a, frame.neg_u != rev_a)?;
             let scale_b = scale(mb, slot_b, frame.neg_v != rev_b)?;
+            // each side's order at the corner: its end piece's (the side's own on a side of one
+            // order; step 3 design §5.3), as its corner was solved
+            let at_corner = |m: &SideFaces, slot: Slot, side_order: usize| {
+                let end = if slot == Slot::CornerLow {
+                    m.orders.first()
+                } else {
+                    m.orders.last()
+                };
+                end.copied().unwrap_or(side_order)
+            };
             let block = corner_block(
                 &a,
                 &b,
                 &c,
-                wa.order,
-                wb.order,
+                at_corner(ma, slot_a, wa.order),
+                at_corner(mb, slot_b, wb.order),
                 [scale_a.as_ref(), scale_b.as_ref()],
             )
             .map_err(status)?;
@@ -2920,11 +3152,14 @@ fn measure_side(
     on: &[Along],
 ) -> Result<(SideSeam, Vec<Flip>)> {
     let corners = targets.corners;
+    // every edge above G0 has the neighbour's own field (with one order, every edge); the eases
+    // where the order changes are not counted, as M1's corners are not (module notes)
     let exact = w.order == 0
         || (!targets.faded
             && corners.iter().flatten().all(CornerHold::full)
             && w.edges
                 .iter()
+                .filter(|e| e.order > 0)
                 .all(|e| e.field.as_ref().is_some_and(|f| f.kind.is_exact())));
     // per face along the side: its edge and the part of the edge it covers
     let mut jobs = Vec::new();
@@ -3018,10 +3253,11 @@ fn measure_side(
             )?;
             for st in measured {
                 seam.gap = seam.gap.max(st.measure.gap);
-                if ord >= 1 {
+                // each edge measured at its own order (module notes, Per-edge orders)
+                if ew.order >= 1 {
                     seam.angle = seam.angle.max(st.measure.normal_angle);
                 }
-                if ord >= 2 {
+                if ew.order >= 2 {
                     if let Some(&jump) = st.measure.jumps.first() {
                         seam.curvature = seam.curvature.max(jump);
                     }
@@ -3030,7 +3266,7 @@ fn measure_side(
         }
         let mut flips = Vec::new();
         if ord >= 1 {
-            for ew in &w.edges {
+            for ew in w.edges.iter().filter(|e| e.order >= 1) {
                 let Some(n) = &ew.neighbour else {
                     continue;
                 };
@@ -3177,6 +3413,11 @@ mod params {
     /// `1 - f`.
     pub(super) fn one_less(f: f64) -> f64 {
         1.0 - f
+    }
+
+    /// `1 / k`: a closed run's scale between its wrap pair's homogeneous columns, the other way.
+    pub(super) fn inverse(k: f64) -> f64 {
+        1.0 / k
     }
 
     /// The middle of `[a, b]`.

@@ -1,0 +1,1 @@
+make: T-spline sides attached to edges: a corner face beside a rational edge (a circle) keeps the low degree of the edge's weight, so the sheet thickens where its corner face was past the offset's degree limit; and a side's piece ends that fall within tolerance of a curve knot (a split circle) snap onto it, so attaching at Touch or Curvature to either half of a split pipe builds

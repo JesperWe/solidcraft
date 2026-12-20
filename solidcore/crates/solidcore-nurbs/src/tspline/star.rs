@@ -86,8 +86,14 @@
 //!   4q3)/9`, `b8 = (q2 + 2q3)/3`, `b9 = q3` (the blossom at the knot triples `(0,0,0)`, `(0,0,1/3)`,
 //!   `(0,1/3,1/3)`, `(1/3,1/3,2/3)`, …; FP gives `b0`, `b2`, `b4`). Then the corners' vertex values,
 //!   the sides' edge values, and Step 5: the four centre coefficients by FP's `b44` rule, the eight
-//!   beside them by `b42 = ½ b41 + b44 − ½ b45` where that side's edge has an end not 4, the four
-//!   `b22` where that corner is not 4.
+//!   beside them by `b42 = ½ b41 + b44 − ½ b45` and its mirror across the side's middle,
+//!   `b52 = ½ b51 + b54 − ½ b55`, where that side's edge has an end not 4, the four `b22` where that
+//!   corner is not 4. Each is the C2 condition at the double knot 3 along one column: on
+//!   `(0,0,0,0,3,3,6,…)` the column's Bézier points are `b0, b1, b2, (b2 + b4)/2` and
+//!   `(b2 + b4)/2, b4, b5, …`, and equal second derivatives at 3 are `b1 − 2b2 = b5 − 2b4`. `b22`
+//!   averages the two directions' conditions. (The mirror flips the column, not the row: flipping
+//!   both, `½ b51 + b55 − ½ b54`, breaks C2 there by `3/2 (b55 − b54)` and puts a sharp curvature
+//!   ripple round `(3, 3)` of every star face.)
 //!
 //! # The far end, written out
 //!
@@ -1099,7 +1105,9 @@ fn face_values<T: Lin>(
     for (c, &x) in centre.iter().enumerate() {
         put(&mut net, c, 3, 3, x)?;
     }
-    // The eight beside them, on each side whose edge has an end not of valence 4.
+    // The eight beside them, on each side whose edge has an end not of valence 4: the C2 condition
+    // at the double knot 3 from the side, along the columns through Greville 4 and 5 (module
+    // notes). b52 is b42 mirrored across the side's middle, which flips the column only.
     let mut beside = Vec::new();
     for (c, &(e, _)) in sides.iter().enumerate() {
         if topo.edges.get(e).ok_or_else(lost)?.kind == EdgeKind::Regular {
@@ -1107,7 +1115,7 @@ fn face_values<T: Lin>(
         }
         let l = |i, j| cell(&net, c, i, j);
         let b42 = T::comb(&[(0.5, l(3, 1)?), (1.0, l(3, 3)?), (-0.5, l(3, 4)?)]);
-        let b52 = T::comb(&[(0.5, l(4, 1)?), (1.0, l(4, 4)?), (-0.5, l(4, 3)?)]);
+        let b52 = T::comb(&[(0.5, l(4, 1)?), (1.0, l(4, 3)?), (-0.5, l(4, 4)?)]);
         beside.push((c, b42, b52));
     }
     for (c, b42, b52) in beside {

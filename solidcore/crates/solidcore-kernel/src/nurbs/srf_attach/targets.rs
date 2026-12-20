@@ -130,6 +130,16 @@
 //! ends, which differ by the vertex tolerance at most. [`meet_at_vertices`] sets both to their
 //! homogeneous mean, so the strip faces on both sides share their column in every row.
 //!
+//! **Per-edge orders** (T-spline Surface, step 3 design §5.3, rev 4.4: [`side_plan_orders`]). The
+//! pieces of a side may differ in order. Each piece is then worked at its own (its rows, its
+//! stretches, its end values); a vertex where the two pieces agree is worked as above, and one
+//! where the order drops from `k_h` to `k_l` by `solve_meeting`: the rows up to `k_l` take one
+//! value there from both pieces, the higher piece's rows above `k_l` its own, as at a free end.
+//! Those rows are eased to the lower strip's built derivatives when the faces are made
+//! ([`super::strip::exact_side_orders`]). [`SidePlan::orders`] keeps them; a corner is solved at
+//! the order of its stretch's piece ([`super::corner`]). With every order the side's, every step is
+//! [`side_plan`]'s, call for call.
+//!
 //! **Products.** `α N^h_u` and the like are [`CurveFunction::multiply_crv_4d`]; `α^2`, `αβ`,
 //! `β^2` [`CurveFunction::multiply_func`]; sums raise the terms to one degree and refine them to
 //! the union of their knots (Piegl and Tiller, *The NURBS Book*, §5.2-§5.5). Every step is
@@ -683,6 +693,53 @@ pub(super) fn solve_vertex(
     Ok(out)
 }
 
+/// The end values at a vertex whose two pieces may differ in order (T-spline Surface, step 3
+/// design §5.3, per-edge orders): `orders` are the pieces' before and after it. Where they agree,
+/// or only one piece is there, this is [`solve_vertex`] at that order, today's call. Where the
+/// order drops from `k_h` to `k_l`, the rows up to `k_l` take their common value from both pieces
+/// ([`solve_vertex`] at `k_l`), and the higher piece's rows above `k_l` its own value, as at a free
+/// end: at `k_l = 0` its whole end as a free end; at `k_l = 1` its row 2 the part `α` and `β` fix
+/// (`γ = δ = κ = 0`, no residual). Those rows are eased to the lower strip's built derivatives when
+/// the faces are made ([`super::strip::exact_side_orders`]), so their value here only seeds the
+/// cage's fit. The free row's vector at such a vertex is the higher piece's.
+pub(super) fn solve_meeting(
+    ends: [Option<&End>; 2],
+    vertex: &Vertex,
+    orders: [usize; 2],
+    cut: bool,
+) -> Result<[Option<EndValues>; 2]> {
+    let [ob, oa] = orders;
+    let (eb, ea) = match ends {
+        [Some(b), Some(a)] if ob != oa => (b, a),
+        [None, Some(_)] => return solve_vertex(ends, vertex, oa, cut),
+        _ => return solve_vertex(ends, vertex, ob, cut),
+    };
+    let (kl, high_before) = if ob > oa { (oa, true) } else { (ob, false) };
+    let kh = ob.max(oa);
+    let [vb, va] = solve_vertex(ends, vertex, kl, cut)?;
+    let high_end = if high_before { eb } else { ea };
+    let own = if kl == 0 {
+        let alone = if high_before {
+            [Some(eb), None]
+        } else {
+            [None, Some(ea)]
+        };
+        let [b, a] = solve_vertex(alone, vertex, kh, cut)?;
+        if high_before {
+            b
+        } else {
+            a
+        }
+    } else {
+        let common = if high_before { vb } else { va };
+        common.map(|v| EndValues {
+            c2: base2(high_end, v.alpha, v.beta),
+            ..v
+        })
+    };
+    Ok(if high_before { [own, va] } else { [vb, own] })
+}
+
 // ---- the piece's splines ----------------------------------------------------------------
 
 /// The Bézier function of degree `coefs.len() - 1` on `[lo, hi]` with these Bernstein
@@ -979,7 +1036,10 @@ pub struct SideTargets {
 /// values come from [`super::corner::corner_solve`], and [`side_rows`] builds the rows.
 #[derive(Clone, Debug)]
 pub struct SidePlan {
+    /// The side's highest order.
     pub(super) order: usize,
+    /// Per input piece, its order (all the side's on a side of one order; step 3 design §5.3).
+    pub(super) orders: Vec<usize>,
     /// Per stretch: its rows, its values at its start and end, and its fade lengths there.
     pub(super) rows: Vec<Rows>,
     pub(super) starts: Vec<EndValues>,
@@ -1002,10 +1062,25 @@ pub struct SidePlan {
 }
 
 impl SidePlan {
-    /// The side's order.
+    /// The side's order: its highest, where its pieces' differ.
     #[must_use]
     pub fn order(&self) -> usize {
         self.order
+    }
+
+    /// Per input piece, its order (step 3 design §5.3: per-edge orders).
+    #[must_use]
+    pub fn orders(&self) -> &[usize] {
+        &self.orders
+    }
+
+    /// The order of stretch `i`: its input piece's.
+    pub(super) fn stretch_order(&self, i: usize) -> usize {
+        self.owner
+            .get(i)
+            .and_then(|&o| self.orders.get(o))
+            .copied()
+            .unwrap_or(self.order)
     }
 
     /// For a closed run, the constant `K` its last piece's homogeneous rows at the anchor are of
@@ -1044,10 +1119,50 @@ pub fn side_targets(side: &SideInput<'_>, cancel: Option<&CancelToken>) -> Resul
 /// order needs, a weight that is not positive at a vertex, a curve along the neighbour's cross
 /// direction at a vertex, a free row on the edge, and a chain that turns back on itself.
 pub fn side_plan(side: &SideInput<'_>, cancel: Option<&CancelToken>) -> Result<SidePlan> {
+    plan_with(side, None, cancel)
+}
+
+/// [`side_plan`] with an order per piece (T-spline Surface, step 3 design §5.3, per-edge orders):
+/// `orders[i]` is piece `i`'s, `side.order` their highest. Each piece's rows are worked at its
+/// own order (its field read to it, its stretches cut where its own targets would jump), every
+/// vertex where the two pieces agree as [`side_plan`] works it, and a vertex where the order drops
+/// by `solve_meeting`'s rule. With every order the side's, this is [`side_plan`].
+///
+/// Refused: [`side_plan`]'s refusals, an order count other than the pieces', an order above 2, and
+/// a side's order other than its pieces' highest.
+pub fn side_plan_orders(
+    side: &SideInput<'_>,
+    orders: &[usize],
+    cancel: Option<&CancelToken>,
+) -> Result<SidePlan> {
+    plan_with(side, Some(orders), cancel)
+}
+
+/// [`side_plan`] and [`side_plan_orders`]: `orders` per piece, or every piece at `side.order`.
+fn plan_with(
+    side: &SideInput<'_>,
+    orders: Option<&[usize]>,
+    cancel: Option<&CancelToken>,
+) -> Result<SidePlan> {
     let order = side.order;
     if order > MAX_ORDER {
         return Err(invalid("an order above G2"));
     }
+    let orders: Vec<usize> = match orders {
+        None => vec![order; side.pieces.len()],
+        Some(list) => {
+            if list.len() != side.pieces.len() {
+                return Err(invalid("one order per piece is needed"));
+            }
+            if list.iter().any(|&k| k > MAX_ORDER) {
+                return Err(invalid("an order above G2"));
+            }
+            if list.iter().copied().max() != Some(order) {
+                return Err(invalid("a side's order other than its pieces' highest"));
+            }
+            list.to_vec()
+        }
+    };
     if side.pieces.is_empty() {
         return Err(invalid("a side with no piece"));
     }
@@ -1069,14 +1184,21 @@ pub fn side_plan(side: &SideInput<'_>, cancel: Option<&CancelToken>) -> Result<S
             return Err(invalid("pieces that do not meet on the side's parameter"));
         }
     }
-    let (pieces, vertices, owner, cuts) = stretches(side)?;
+    let (pieces, vertices, owner, cuts) = stretches(side, &orders)?;
     let count = pieces.len();
+    let order_of = |i: usize| {
+        owner
+            .get(i)
+            .and_then(|&o| orders.get(o))
+            .copied()
+            .unwrap_or(order)
+    };
     // the rows, scaled so the weights agree where pieces meet
     let mut rows: Vec<Rows> = Vec::new();
     let mut last_w: Option<f64> = None;
-    for piece in &pieces {
+    for (i, piece) in pieces.iter().enumerate() {
         poll(cancel)?;
-        let r = Rows::of(piece, order)?;
+        let r = Rows::of(piece, order_of(i))?;
         let w0 = r.end(false)?.e.w;
         let k = match last_w {
             None => 1.0,
@@ -1103,7 +1225,13 @@ pub fn side_plan(side: &SideInput<'_>, cancel: Option<&CancelToken>) -> Result<S
         let e0 = before.map(|r| r.end(true)).transpose()?;
         let e1 = after.map(|r| r.end(false)).transpose()?;
         let cut = cuts.get(k).copied().unwrap_or(false);
-        let [l, r] = solve_vertex([e0.as_ref(), e1.as_ref()], vertex, order, cut)?;
+        // the orders of the stretches before and after (one, at the side's ends)
+        let ob = match k.checked_sub(1) {
+            Some(i) => order_of(i),
+            None => order_of(k),
+        };
+        let oa = if k < count { order_of(k) } else { ob };
+        let [l, r] = solve_meeting([e0.as_ref(), e1.as_ref()], vertex, [ob, oa], cut)?;
         if k > 0 && k < count {
             faded |= [l, r].iter().flatten().any(|x| x.faded);
         }
@@ -1128,6 +1256,7 @@ pub fn side_plan(side: &SideInput<'_>, cancel: Option<&CancelToken>) -> Result<S
     ];
     Ok(SidePlan {
         order,
+        orders,
         rows,
         starts,
         ends,
@@ -1189,7 +1318,7 @@ pub fn side_rows(
             r = r.pinned(true, c.point)?;
             t = c.values;
         }
-        let (made, b) = piece_rows(&r, &s, &t, *f, plan.order)?;
+        let (made, b) = piece_rows(&r, &s, &t, *f, plan.stretch_order(i))?;
         parts.push(made);
         bounds.push(b);
     }
@@ -1204,7 +1333,8 @@ pub fn side_rows(
             .map(|(t, _)| t)
             .collect();
         let mut rows = Vec::new();
-        for j in 0..=plan.order {
+        let own = plan.orders.get(i).copied().unwrap_or(plan.order);
+        for j in 0..=own {
             let row = mine
                 .iter()
                 .map(|(t, _)| t.get(j).cloned())
@@ -1314,6 +1444,7 @@ fn jumps_of(f: &CrossField, order: usize) -> Vec<f64> {
 #[allow(clippy::type_complexity)]
 fn stretches<'a>(
     side: &SideInput<'a>,
+    orders: &[usize],
 ) -> Result<(Vec<Piece<'a>>, Vec<Vertex>, Vec<usize>, Vec<bool>)> {
     let mut pieces = Vec::new();
     let mut vertices = Vec::new();
@@ -1327,7 +1458,8 @@ fn stretches<'a>(
         cuts.push(false);
         let [s0, s1] = p.range;
         let [u0, u1] = p.side_range;
-        let mut at: Vec<f64> = jumps_of(p.field, side.order)
+        let own = orders.get(i).copied().unwrap_or(side.order);
+        let mut at: Vec<f64> = jumps_of(p.field, own)
             .into_iter()
             .filter(|&s| s > s0 && s < s1)
             .collect();

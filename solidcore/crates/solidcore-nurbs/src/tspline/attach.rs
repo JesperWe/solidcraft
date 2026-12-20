@@ -134,6 +134,15 @@
 //! submodule, T-spline Surface step 3 design §5.1 and §5.4). A run of one order and no stop, every
 //! side of a one-chart cage among them, is fitted exactly as before.
 //!
+//! **Per-edge orders** (step 3 design §5.3, rev 4.4; [`TSpline::fit_sides_pieces_on`],
+//! [`TSpline::locked_pieces_on`]). A run may be cut in pieces of different orders. Each column is
+//! then locked and solved to its own depth, the highest order of the pieces its function's support
+//! meets (one straddling a change takes the higher); the column coefficients are interpolated for
+//! the run's highest order, a station on a piece of a lower order reading the cage's own rows
+//! `A_j` above that order (from the cage before the fit, held fixed). The cage only has to be
+//! close: the faces take the targets. The band and the order the runs are fitted in take the run's
+//! highest order. A run whose pieces share one order takes the one-order fit, call for call.
+//!
 //! Deviations from the design: the Cartesian fit is written on the homogeneous numerator with the
 //! weights fixed (the same fit for weights 1; for others it still meets the jets at the stations);
 //! opposite attached sides get at least two spans between their edges, so their strips do not
@@ -152,7 +161,7 @@ use cad_values::Vec3;
 mod loops;
 mod run;
 pub use loops::{Stop, StopPin};
-pub use run::{ChartPieces, RunFit, RunPart, SheetRun};
+pub use run::{ChartPieces, RunFit, RunFitPieces, RunPart, RunPieces, SheetRun};
 
 /// A side of a T-spline's parameter rectangle, which the frame counts are kept by too.
 pub use super::Side;
@@ -757,6 +766,56 @@ impl TSpline {
         let ctrl = fit_rows(&self.ctrl, &rows, order, jets, &format!("side {side:?}"))?;
         TSpline::with_frames(self.mesh.clone(), self.degree, self.frames(), ctrl)
     }
+
+    /// [`TSpline::fit_one`] with an order per piece of the side (`(interval along it, order)`;
+    /// step 3 design §5.3): each column fitted to its lock depth ([`open_fit_orders`]).
+    fn fit_one_pieces(
+        &self,
+        side: Side,
+        pieces: &[([f64; 2], usize)],
+        jets: &[[[f64; 3]; 3]],
+    ) -> SplineResult<TSpline> {
+        let strip = self.strip(side)?;
+        let cross = self.cross_jets(&strip);
+        let rows = FitStrip {
+            knots: &strip.knots,
+            closed: false,
+            degree: strip.degree,
+            rows: &strip.rows,
+            cross: &cross,
+            edge: self.frame_rows(side),
+        };
+        let orders = match one_order(pieces) {
+            Some(k) => FitOrders::One(k),
+            None => open_fit_orders(&strip.knots, strip.degree, pieces),
+        };
+        let ctrl = fit_rows_orders(&self.ctrl, &rows, &orders, jets, &format!("side {side:?}"))?;
+        TSpline::with_frames(self.mesh.clone(), self.degree, self.frames(), ctrl)
+    }
+
+    /// The points of the first inner row of `side` at its columns of lock depth 2 (step 3 design
+    /// §5.3: a column straddling a G2 piece locks that row too), on a cage of one chart.
+    fn deep_points(&self, side: Side, pieces: &[([f64; 2], usize)]) -> SplineResult<Vec<usize>> {
+        let strip = self.strip(side)?;
+        let FitOrders::PerColumn { columns, .. } =
+            open_fit_orders(&strip.knots, strip.degree, pieces)
+        else {
+            return Ok(Vec::new());
+        };
+        let inner = strip.rows.get(self.frame_rows(side) + 1);
+        Ok(columns
+            .iter()
+            .enumerate()
+            .filter(|(_, k)| **k >= 2)
+            .filter_map(|(a, _)| inner.and_then(|row| row.get(a)).copied())
+            .collect())
+    }
+}
+
+/// The one order of a run's pieces, `None` where they differ or there are none.
+fn one_order(pieces: &[([f64; 2], usize)]) -> Option<usize> {
+    let (_, first) = *pieces.first()?;
+    pieces.iter().all(|&(_, k)| k == first).then_some(first)
 }
 
 /// A strip's rows as the fit reads them (module notes, The fit): the padded knot vector along and
@@ -773,6 +832,99 @@ struct FitStrip<'a> {
     edge: usize,
 }
 
+/// The orders a strip's fit reads (T-spline Surface, step 3 design §5.3, per-edge orders): one for
+/// the whole run, or per column its lock depth (the highest order of the pieces its function's
+/// support meets) and per station the order of the piece its jet comes from, whose rows above that
+/// order are the cage's own (read before the fit and held fixed).
+enum FitOrders {
+    /// One order for every column and station: step 1 and 2's fit.
+    One(usize),
+    /// Per column and per station.
+    PerColumn {
+        columns: Vec<usize>,
+        stations: Vec<usize>,
+    },
+}
+
+impl FitOrders {
+    /// The highest order.
+    fn top(&self) -> usize {
+        match self {
+            Self::One(k) => *k,
+            Self::PerColumn { columns, .. } => columns.iter().copied().max().unwrap_or(0),
+        }
+    }
+
+    /// Column `a`'s lock depth.
+    fn column(&self, a: usize) -> usize {
+        match self {
+            Self::One(k) => *k,
+            Self::PerColumn { columns, .. } => columns.get(a).copied().unwrap_or(0),
+        }
+    }
+
+    /// The order of station `s`'s jet.
+    fn station(&self, s: usize) -> usize {
+        match self {
+            Self::One(k) => *k,
+            Self::PerColumn { stations, .. } => stations.get(s).copied().unwrap_or(0),
+        }
+    }
+
+    /// Whether the lists fit `count` columns and stations, each order at most 2.
+    fn fits(&self, count: usize) -> bool {
+        match self {
+            // step 1 and 2's fit, which refuses an order above 2 where it solves the rows
+            Self::One(_) => true,
+            Self::PerColumn { columns, stations } => {
+                columns.len() == count
+                    && stations.len() == count
+                    && columns.iter().chain(stations).all(|&k| k <= 2)
+            }
+        }
+    }
+}
+
+/// The order of each piece a run is cut in, `(interval of the run's parameter, order)`, read at a
+/// column's support and at a station (step 3 design §5.3).
+fn piece_orders_at(pieces: &[([f64; 2], usize)], support: [f64; 2], shifts: &[f64]) -> usize {
+    let [s0, s1] = support;
+    let meet = |open: bool| {
+        pieces
+            .iter()
+            .flat_map(|&([lo, hi], k)| shifts.iter().map(move |&d| ([lo + d, hi + d], k)))
+            .filter(|&([lo, hi], _)| {
+                if open {
+                    lo < s1 && hi > s0
+                } else {
+                    lo <= s1 && hi >= s0
+                }
+            })
+            .map(|(_, k)| k)
+            .max()
+    };
+    meet(true).or_else(|| meet(false)).unwrap_or(0)
+}
+
+/// The orders of an open strip's columns and stations from its pieces: a column's the highest
+/// order of the pieces its function's support meets (in an interval; touching only where none
+/// does), a station's the highest of the pieces that hold it (the piece its jet is read from).
+fn open_fit_orders(knots: &[f64], degree: usize, pieces: &[([f64; 2], usize)]) -> FitOrders {
+    let count = knots.len().saturating_sub(degree + 1);
+    let columns = (0..count)
+        .map(|a| {
+            let s0 = knots.get(a).copied().unwrap_or(f64::NAN);
+            let s1 = knots.get(a + degree + 1).copied().unwrap_or(f64::NAN);
+            piece_orders_at(pieces, [s0, s1], &[0.0])
+        })
+        .collect();
+    let stations = stations(knots, degree)
+        .into_iter()
+        .map(|x| piece_orders_at(pieces, [x, x], &[0.0]))
+        .collect();
+    FitOrders::PerColumn { columns, stations }
+}
+
 /// The control points `ctrl` with a strip's locked rows fitted to `jets`, one per station of its
 /// knot vector (module notes, The fit); `name` names the side in refusals.
 fn fit_rows(
@@ -782,6 +934,21 @@ fn fit_rows(
     jets: &[[[f64; 3]; 3]],
     name: &str,
 ) -> SplineResult<Vec<HPoint>> {
+    fit_rows_orders(ctrl, strip, &FitOrders::One(order), jets, name)
+}
+
+/// [`fit_rows`] with an order per column and per station ([`FitOrders`]; step 3 design §5.3):
+/// the column coefficients interpolated for the rows `0..=` the highest order, a station's rows
+/// above its own order the cage's own `A_j` there; column `a` solves its rows `0..=` its depth, the
+/// G0 edge placement where that is 0. With one order, [`fit_rows`]'s arithmetic, step for step.
+fn fit_rows_orders(
+    ctrl: &[HPoint],
+    strip: &FitStrip<'_>,
+    orders: &FitOrders,
+    jets: &[[[f64; 3]; 3]],
+    name: &str,
+) -> SplineResult<Vec<HPoint>> {
+    let order = orders.top();
     let stations = if strip.closed {
         loops::closed_stations(strip.knots)
     } else {
@@ -794,6 +961,9 @@ fn fit_rows(
             jets.len(),
             stations.len()
         ));
+    }
+    if !orders.fits(count) {
+        return invalid(format!("orders that do not fit the columns of {name}"));
     }
     if stations.windows(2).any(|w| matches!(w, [a, b] if !(a < b))) {
         return Err(SplineError::Unsupported(format!(
@@ -822,10 +992,11 @@ fn fit_rows(
             w
         })
         .collect();
+    let own = Own { ctrl, orders };
     let alpha = if strip.closed {
-        loops::interpolate_closed(strip, &stations, &column_weights, jets, order, name)?
+        loops::interpolate_closed(strip, &stations, &column_weights, jets, order, &own, name)?
     } else {
-        interpolate(strip, &stations, &column_weights, jets, order, name)?
+        interpolate(strip, &stations, &column_weights, jets, order, &own, name)?
     };
     // Per column, the solved rows from the column coefficients. At G0 on a cage with a frame,
     // the edge point first becomes the side curve's coefficient (`α₀,a / W₀,a`, so with
@@ -834,6 +1005,7 @@ fn fit_rows(
     let edge = strip.edge;
     let mut out = ctrl.to_vec();
     for (a, rows) in cross.iter().enumerate() {
+        let order = orders.column(a);
         if order == 0 && edge > 0 {
             let coefficient = alpha.first().and_then(|column| column.get(a)).copied();
             let weight = column_weights.get(a).map(|w| w[0]);
@@ -888,22 +1060,66 @@ fn fit_rows(
     Ok(out)
 }
 
+/// The cage's own rows, which a station on a piece of a lower order is fitted to above its order
+/// (step 3 design §5.3: read from the cage before the fit and held fixed).
+struct Own<'a> {
+    ctrl: &'a [HPoint],
+    orders: &'a FitOrders,
+}
+
+impl Own<'_> {
+    /// Whether some station reads rows of the cage's own.
+    fn mixed(&self) -> bool {
+        matches!(self.orders, FitOrders::PerColumn { .. })
+    }
+
+    /// `targets` at station `s` with its rows above its piece's order made the cage's own
+    /// `A_j = Σ_a N_a Σ_c R_c⁽ʲ⁾ Q_ac`, `basis` the station's columns with their `N_a`.
+    fn keep(
+        &self,
+        strip: &FitStrip<'_>,
+        s: usize,
+        basis: &[(usize, f64)],
+        targets: &mut [Vec3; 3],
+    ) {
+        let k = self.orders.station(s);
+        for j in (k + 1)..=self.orders.top() {
+            let mut sum = Vec3::ZERO;
+            for &(a, na) in basis {
+                let Some(rows) = strip.cross.get(a) else {
+                    continue;
+                };
+                for (row, r) in strip.rows.iter().zip(rows) {
+                    let rj = r.get(j).copied().unwrap_or(0.0);
+                    if let Some(h) = row.get(a).and_then(|&v| self.ctrl.get(v)) {
+                        sum += h.xyz() * (na * rj);
+                    }
+                }
+            }
+            if let Some(slot) = targets.get_mut(j) {
+                *slot = sum;
+            }
+        }
+    }
+}
+
 /// An open strip's column coefficients `α_j,a` for the orders `0..=order` (module notes, The fit,
 /// step 1): the targets `A_j` interpolated at the stations in `U`'s space, by the banded normal
-/// equations.
+/// equations; a station's rows above its piece's order the cage's own ([`Own`]).
 fn interpolate(
     strip: &FitStrip<'_>,
     stations: &[f64],
     column_weights: &[[f64; 3]],
     jets: &[[[f64; 3]; 3]],
     order: usize,
+    own: &Own<'_>,
     name: &str,
 ) -> SplineResult<Vec<Vec<Vec3>>> {
     let count = strip.rows.first().map_or(0, Vec::len);
     // The interpolation's normal equations and their right-hand sides, one per order.
     let mut normal = Band::new(count, strip.degree).map_err(solve_error)?;
     let mut sums: Vec<Vec<Vec3>> = (0..=order).map(|_| vec![Vec3::ZERO; count]).collect();
-    for (&x, jet) in stations.iter().zip(jets) {
+    for (s, (&x, jet)) in stations.iter().zip(jets).enumerate() {
         let (first, basis) = basis_derivatives(strip.knots, strip.degree, count, x, 0)
             .ok_or_else(|| SplineError::Invalid(format!("no basis at station {x} of {name}")))?;
         let n: Vec<f64> = basis
@@ -920,11 +1136,16 @@ fn interpolate(
         }
         let [w0, w1, w2] = wj;
         let [s0, s1, s2] = (*jet).map(Vec3::from);
-        let targets = [
+        let mut targets = [
             s0 * w0,
             s1 * w0 + s0 * w1,
             s2 * w0 + s1 * (2.0 * w1) + s0 * w2,
         ];
+        if own.mixed() {
+            let basis: Vec<(usize, f64)> =
+                n.iter().enumerate().map(|(i, &v)| (first + i, v)).collect();
+            own.keep(strip, s, &basis, &mut targets);
+        }
         for (i, &ni) in n.iter().enumerate() {
             for (l, &nl) in n.iter().enumerate().skip(i) {
                 normal.add(first + i, first + l, ni * nl);

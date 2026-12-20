@@ -75,7 +75,9 @@ use crate::kernel::CancelToken;
 use crate::math::Vec3;
 use crate::nurbs::math::CPoint;
 
-use super::targets::{side_plan, solve_vertex, End, EndValues, SideInput, SidePlan, Vertex};
+use super::targets::{
+    side_plan, side_plan_orders, solve_meeting, End, EndValues, SideInput, SidePlan, Vertex,
+};
 use super::PieceTargets;
 
 const OP: &str = "nurbs::srf_attach::loops";
@@ -123,6 +125,29 @@ fn scaled_values(v: &EndValues, f: f64) -> EndValues {
 /// Refused: a side that names a corner (a closed run has none), a weight at the anchor that is not
 /// positive; [`side_plan`]'s and the vertex's refusals.
 pub fn closed_side_plan(side: &SideInput<'_>, cancel: Option<&CancelToken>) -> Result<SidePlan> {
+    closed_plan_with(side, None, cancel)
+}
+
+/// [`closed_side_plan`] with an order per piece ([`super::targets::side_plan_orders`]; step 3
+/// design §5.3): the anchor, where the last piece meets the first, solved by
+/// the `solve_meeting` rule of [`super::targets`] when their orders differ. With every order the side's,
+/// this is [`closed_side_plan`].
+///
+/// Refused: [`closed_side_plan`]'s and [`super::targets::side_plan_orders`]' refusals.
+pub fn closed_side_plan_orders(
+    side: &SideInput<'_>,
+    orders: &[usize],
+    cancel: Option<&CancelToken>,
+) -> Result<SidePlan> {
+    closed_plan_with(side, Some(orders), cancel)
+}
+
+/// [`closed_side_plan`] and [`closed_side_plan_orders`].
+fn closed_plan_with(
+    side: &SideInput<'_>,
+    orders: Option<&[usize]>,
+    cancel: Option<&CancelToken>,
+) -> Result<SidePlan> {
     if side.corners.iter().any(|&c| c) {
         return Err(invalid("a closed run has no corner"));
     }
@@ -134,12 +159,16 @@ pub fn closed_side_plan(side: &SideInput<'_>, cancel: Option<&CancelToken>) -> R
         fade: first_v.fade.min(last_v.fade),
         bisect: first_v.bisect,
     };
-    let mut plan = side_plan(side, cancel)?;
+    let mut plan = match orders {
+        None => side_plan(side, cancel)?,
+        Some(list) => side_plan_orders(side, list, cancel)?,
+    };
     let last = plan
         .rows
         .len()
         .checked_sub(1)
         .ok_or_else(|| invalid("a side with no piece"))?;
+    let meeting = [plan.stretch_order(last), plan.stretch_order(0)];
     let (Some(head), Some(tail)) = (plan.rows.first(), plan.rows.get(last)) else {
         return Err(invalid("a side with no piece"));
     };
@@ -152,12 +181,7 @@ pub fn closed_side_plan(side: &SideInput<'_>, cancel: Option<&CancelToken>) -> R
         ));
     }
     let brought = scaled_end(&incoming, 1.0 / k);
-    let [l, r] = solve_vertex(
-        [Some(&brought), Some(&outgoing)],
-        &anchor,
-        plan.order,
-        false,
-    )?;
+    let [l, r] = solve_meeting([Some(&brought), Some(&outgoing)], &anchor, meeting, false)?;
     let (Some(l), Some(r)) = (l, r) else {
         return Err(invalid("a closed run's anchor without its two pieces"));
     };

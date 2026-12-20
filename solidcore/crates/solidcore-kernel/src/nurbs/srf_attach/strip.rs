@@ -148,6 +148,13 @@
 //! strip, and its edges, are the same curves as the strip's to rounding, not bit for bit: the
 //! factor and the knot union change their coefficients.
 //!
+//! **Per-edge orders** ([`exact_side_orders`]; T-spline Surface, step 3 design §5.3, rev 4.4). A
+//! side whose faces differ in order is raised across to its highest degree on its one knot vector
+//! and made exact in one halving loop; at each vertex where the order drops, the higher face's
+//! orders above the lower's ease over one cage span to the lower face's built derivatives there,
+//! and its column there is made the lower face's, bit for bit. [`exact_side`] is the one-order case,
+//! call for call.
+//!
 //! Deviations: none (no upstream counterpart). Bounds: [`MAX_ROW_HALVINGS`] and
 //! [`MAX_WEIGHT_HALVINGS`] halvings across; no recursion.
 
@@ -453,7 +460,7 @@ impl H {
 
 // ---- one attached side --------------------------------------------------------------------------
 
-/// The faces of one attached side made exact ([`exact_side`]).
+/// The faces of one attached side made exact ([`exact_side`], [`exact_side_orders`]).
 #[derive(Clone, Debug, PartialEq)]
 pub struct SideFaces {
     /// The faces, in the order given, raised and refined, rows `0..=k` set.
@@ -465,6 +472,28 @@ pub struct SideFaces {
     /// not: the scale its homogeneous coordinates carry, which [`corner_block`] puts the other
     /// side's version of a corner face in ([`version_scale`]).
     pub scales: Vec<Option<CurveFunction>>,
+    /// At the side's order changes ([`OrderDrop`]), the largest difference of the higher face's
+    /// column at the vertex from the lower face's before it was made the lower's, in the 1-norm of
+    /// the four homogeneous coordinates, as [`share_column`] measures a join: rounding. 0 on a side
+    /// of one order.
+    pub drop_mismatch: f64,
+}
+
+/// A vertex of a side where the order across changes between two faces ([`exact_side_orders`];
+/// T-spline Surface, step 3 design §5.3, rev 4.4).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct OrderDrop {
+    /// The face before the vertex in the side's order: its end column is at the vertex.
+    pub before: usize,
+    /// The face after it, its start column at the vertex: `before + 1`, or the first face where
+    /// `before` is the last (a closed run's anchor).
+    pub after: usize,
+    /// The constant the `after` face's homogeneous column at the vertex is times the `before`
+    /// face's: 1, except at a closed run's anchor, where it is `1/K` (the [`super::loops`] notes).
+    pub scale: f64,
+    /// How far along `u` the higher face's orders above the lower's ease to the lower face's (one
+    /// cage span, design D19; the whole face where it is shorter).
+    pub fade: f64,
 }
 
 /// The faces of one attached side (strips and corner faces, in order along it, each clamped with
@@ -493,11 +522,59 @@ pub fn exact_side(
     if order > MAX_ORDER {
         return Err(invalid(OP, "an order above G2"));
     }
-    if faces.is_empty() || faces.len() != targets.len() {
+    exact_side_orders(faces, targets, &vec![order; faces.len()], &[], cancel)
+}
+
+/// [`exact_side`] with an order per face (T-spline Surface, step 3 design §5.3, rev 4.4: per-edge
+/// orders): `orders[f]` is face `f`'s (0, 1 or 2), its piece's rows `T_0..=T_{orders[f]}`, and
+/// `drops` the vertices where two faces' orders differ.
+///
+/// **One degree across, one knot vector, one halving loop.** Every face is raised across to the
+/// side's highest degree (3, 4 or 5 for its highest order), on the one knot vector across the
+/// faces share; each face's rows `0..=orders[f]` are set from its targets, the rows behind kept;
+/// the weights are tested and the first span across halved over all faces together, as for one
+/// order. Elevation and halving keep each surface, so the faces at a drop hold their shared column
+/// in one representation. Faces of a lower order are built at the higher degree across: an exact
+/// elevation, and `m >= k_max + 3 >= k_f + 3`, so each still meets the face behind it C2.
+///
+/// **Per pass, in a fixed order:** the faces' rows are set class by class, the lowest order first
+/// (each class in face order). Before a face of a higher order is set, at each drop where it is the
+/// higher face its targets `T_j`, `k_l < j <= k_h`, are eased to the lower face's built cross
+/// derivatives at the vertex, `J_j = ∂_v^j S^h(v, 0)` (the clamped end formulas on the lower face's
+/// end column; read every pass, since a halving moves them), in the higher face's homogeneous scale
+/// (`OrderDrop::scale`): `T_j + ψ (J_j - T_j(v))`, `ψ` step 1's C2 quintic step (Bernstein
+/// `1, 1, 1, 0, 0, 0`, design D6) from 1 at the vertex to 0 the drop's fade length away (over the
+/// whole face where it is shorter), flat to second order at both ends; `T_j(v)` is then `J_j`
+/// exactly. Rows `j <= k_l` at the vertex are the common values the targets already share. After
+/// every class, the higher face's column at each drop is made the lower face's, every row, bit for
+/// bit (scaled at a closed run's anchor); before the copy the two agree to rounding, which is
+/// measured ([`SideFaces::drop_mismatch`]). Then the weights are tested over all faces. The ease
+/// takes the fade's knots and degree 5 into the face's refinement along `u` (no shape change).
+///
+/// With one order and no drops this is [`exact_side`]'s construction, call for call.
+///
+/// # Errors
+/// As [`exact_side`], and `InvalidInput` for an order count other than the face count, a drop
+/// whose faces do not meet (`after` neither `before + 1` nor the first face after the last), whose
+/// orders are equal, whose scale or fade is not positive and finite, or whose scale is not 1 on a
+/// side that is not rational, and two drops at one end of a face.
+#[allow(clippy::too_many_lines)]
+pub fn exact_side_orders(
+    faces: &[Surface],
+    targets: &[PieceTargets],
+    orders: &[usize],
+    drops: &[OrderDrop],
+    cancel: Option<&CancelToken>,
+) -> Result<SideFaces> {
+    if faces.is_empty() || faces.len() != targets.len() || orders.len() != faces.len() {
         return Err(invalid(OP, "a side needs one target piece per face"));
     }
+    if orders.iter().any(|&k| k > MAX_ORDER) {
+        return Err(invalid(OP, "an order above G2"));
+    }
+    let count = faces.len();
     let mut pieces: Vec<Vec<Curve>> = Vec::new();
-    for piece in targets {
+    for (piece, &order) in targets.iter().zip(orders) {
         let Some(rows) = piece.rows.get(..=order) else {
             return Err(invalid(OP, "a piece without rows enough"));
         };
@@ -505,19 +582,81 @@ pub fn exact_side(
     }
     let rational =
         faces.iter().any(Surface::is_rational) || pieces.iter().flatten().any(Curve::is_rational);
-    let across = match order {
+    let top = orders.iter().copied().max().unwrap_or(0);
+    let across = match top {
         0 => 3,
         1 => 4,
         _ => 5,
     };
+    // each face's eases: per drop where it is the higher face, which end
+    let mut eases: Vec<[Option<f64>; 2]> = vec![[None, None]; count];
+    for d in drops {
+        let meets = d.before < count
+            && d.after < count
+            && (d.after == d.before + 1 || (d.after == 0 && d.before + 1 == count && count > 1));
+        let (Some(&kb), Some(&ka)) = (orders.get(d.before), orders.get(d.after)) else {
+            return Err(invalid(
+                OP,
+                "an order change between faces that do not meet",
+            ));
+        };
+        if !meets {
+            return Err(invalid(
+                OP,
+                "an order change between faces that do not meet",
+            ));
+        }
+        if kb == ka {
+            return Err(invalid(OP, "an order change between faces of one order"));
+        }
+        if !(d.scale > 0.0 && d.scale.is_finite() && d.fade > 0.0 && d.fade.is_finite()) {
+            return Err(invalid(
+                OP,
+                "an order change whose scale or ease is not positive",
+            ));
+        }
+        if d.scale != 1.0 && !rational {
+            return Err(invalid(
+                OP,
+                "an order change scaled on a side that is not rational",
+            ));
+        }
+        // the higher face eases at its end (it is `before`) or at its start
+        let (face, end) = if kb > ka { (d.before, 1) } else { (d.after, 0) };
+        let slot = eases
+            .get_mut(face)
+            .and_then(|e| e.get_mut(end))
+            .ok_or_else(|| invalid(OP, "an order change between faces that do not meet"))?;
+        if slot.is_some() {
+            return Err(invalid(OP, "two order changes at one end of a face"));
+        }
+        *slot = Some(d.fade);
+    }
     let mut refined: Vec<Surface> = Vec::new();
     let mut fitted: Vec<Vec<Curve>> = Vec::new();
     let mut scales: Vec<Option<CurveFunction>> = Vec::new();
-    for ((face, piece), rows) in faces.iter().zip(targets).zip(pieces) {
-        let (f, t, scale) = fit(face, piece.range, rows, across, rational)?;
+    let mut steps: Vec<[Option<Curve>; 2]> = Vec::new();
+    for (((face, piece), rows), ease) in faces.iter().zip(targets).zip(pieces).zip(&eases) {
+        let r = face.parameter_bounds();
+        let mut templates = Vec::new();
+        for (end, fade) in ease.iter().enumerate() {
+            if let Some(f) = fade {
+                templates.push(fade_step(r.ul, r.ur, *f, end == 0)?);
+            }
+        }
+        let (f, t, scale, mut made) = fit(face, piece.range, rows, across, rational, templates)?;
+        let mut step: [Option<Curve>; 2] = [None, None];
+        for (end, fade) in ease.iter().enumerate().rev() {
+            if fade.is_some() {
+                if let Some(slot) = step.get_mut(end) {
+                    *slot = made.pop();
+                }
+            }
+        }
         refined.push(f);
         fitted.push(t);
         scales.push(scale);
+        steps.push(step);
     }
     let Some(first) = refined.first() else {
         return Err(invalid(OP, "a side needs one target piece per face"));
@@ -532,23 +671,51 @@ pub fn exact_side(
         .q()
         .checked_sub(2)
         .ok_or_else(|| invalid(OP, "a degree below 3 across"))?;
+    // the order classes, lowest first
+    let mut classes: Vec<usize> = orders.to_vec();
+    classes.sort_unstable();
+    classes.dedup();
     let mut halvings = 0;
     loop {
         if let Some(token) = cancel {
             token.check(OP)?;
         }
-        let mut out = Vec::new();
+        let mut built: Vec<Option<Surface>> = vec![None; count];
         let mut positive = true;
-        for (f, t) in refined.iter().zip(&fitted) {
-            let (s, ok) = set_rows(f, t, order, rational)?;
-            positive &= ok;
-            out.push(s);
+        for &class in &classes {
+            for (f, (face, t)) in refined.iter().zip(&fitted).enumerate() {
+                if orders.get(f) != Some(&class) {
+                    continue;
+                }
+                let eased;
+                let rows: &[Curve] = if steps.get(f).is_some_and(|s| s.iter().any(Option::is_some))
+                {
+                    eased = eased_rows(f, t, &built, orders, drops, &steps, rational)?;
+                    &eased
+                } else {
+                    t
+                };
+                let (s, ok) = set_rows(face, rows, class, rational)?;
+                positive &= ok;
+                if let Some(slot) = built.get_mut(f) {
+                    *slot = Some(s);
+                }
+            }
+        }
+        let mut out: Vec<Surface> = built
+            .into_iter()
+            .collect::<Option<Vec<_>>>()
+            .ok_or_else(|| invalid(OP, "a face of the side was not built"))?;
+        let mut drop_mismatch = 0.0f64;
+        for d in drops {
+            drop_mismatch = drop_mismatch.max(copy_drop_column(&mut out, orders, d, rational)?);
         }
         if positive {
             return Ok(SideFaces {
                 faces: out,
                 halvings,
                 scales,
+                drop_mismatch,
             });
         }
         if halvings >= MAX_WEIGHT_HALVINGS {
@@ -562,16 +729,23 @@ pub fn exact_side(
     }
 }
 
+/// What [`fit`] gives: the face, its targets, its factor along `u` and its ease steps, all on the
+/// face's `u` degree and knots.
+type Fitted = (Surface, Vec<Curve>, Option<CurveFunction>, Vec<Curve>);
+
 /// `face` raised across to `across` and along with its targets, and the targets refined onto its
-/// `u` degree and knots: the face (rows untouched) and the targets, homogeneous as the net is, and
-/// the factor the face was multiplied by along `u` ([`SideFaces::scales`]).
+/// `u` degree and knots: the face (rows untouched) and the targets, homogeneous as the net is, the
+/// factor the face was multiplied by along `u` ([`SideFaces::scales`]), and the ease steps
+/// `templates` ([`fade_step`], scalar in `x`) on the same degree and knots (none on a side of one
+/// order, where nothing else changes).
 fn fit(
     face: &Surface,
     range: [f64; 2],
     rows: Vec<Curve>,
     across: usize,
     rational: bool,
-) -> Result<(Surface, Vec<Curve>, Option<CurveFunction>)> {
+    mut templates: Vec<Curve>,
+) -> Result<Fitted> {
     if !clamped(face) {
         return Err(invalid(OP, "an unclamped face"));
     }
@@ -606,13 +780,18 @@ fn fit(
     }
     let q = curves
         .iter()
+        .chain(&templates)
         .map(Curve::degree)
         .fold(face.p().max(3), usize::max);
     let ends: Vec<(Option<CPoint>, Option<CPoint>)> = curves
         .iter()
         .map(|c| (c.cpts().first().copied(), c.cpts().last().copied()))
         .collect();
-    for c in &mut curves {
+    let step_ends: Vec<(Option<CPoint>, Option<CPoint>)> = templates
+        .iter()
+        .map(|c| (c.cpts().first().copied(), c.cpts().last().copied()))
+        .collect();
+    for c in curves.iter_mut().chain(templates.iter_mut()) {
         if c.degree() < q {
             *c = c.elevate_degree(q - c.degree())?;
         }
@@ -635,6 +814,7 @@ fn fit(
         |s: &Surface| {
             let mut all: Vec<&[f64]> = vec![s.u_knots()];
             all.extend(curves.iter().map(Curve::knots));
+            all.extend(templates.iter().map(Curve::knots));
             missing(s.u_knots(), &union(&all), OP)
         },
         0,
@@ -663,7 +843,244 @@ fn fit(
             *slot = p;
         }
     }
-    Ok((full, curves, scale))
+    for (c, (first, last)) in templates.iter_mut().zip(step_ends) {
+        let add = missing(c.knots(), full.u_knots(), OP)?;
+        if !add.is_empty() {
+            *c = c.refine(&add)?;
+        }
+        if c.degree() != full.p() || c.knots() != full.u_knots() {
+            return Err(invalid(OP, "an ease that does not fit its face's knots"));
+        }
+        let cps = c.cpts_mut();
+        if let (Some(slot), Some(p)) = (cps.first_mut(), first) {
+            *slot = p;
+        }
+        if let (Some(slot), Some(p)) = (cps.last_mut(), last) {
+            *slot = p;
+        }
+    }
+    Ok((full, curves, scale, templates))
+}
+
+/// The ease step on a face's `u` range `[lo, hi]` from its start (`at_start`) or its end: 1 at
+/// that end, 0 a length `f` into the face and beyond, flat to second order at both ends of the
+/// ease (Bernstein `1, 1, 1, 0, 0, 0`, the C2 quintic of step 1's D6, as
+/// [`super::targets`]' vertex fades), on the knots `[lo^6, u_f^3, hi^6]`, or `[lo^6, hi^6]` where
+/// the ease covers the face. A non-rational scalar curve, its value in `x`.
+///
+/// # Errors
+/// The curve's own refusals (an empty range).
+fn fade_step(lo: f64, hi: f64, f: f64, at_start: bool) -> Result<Curve> {
+    let rep = |x: f64, n: usize| std::iter::repeat_n(x, n);
+    let (coefs, knots): (Vec<f64>, Vec<f64>) = if at_start {
+        let uf = lo + f;
+        if uf < hi {
+            (
+                vec![1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                rep(lo, 6).chain(rep(uf, 3)).chain(rep(hi, 6)).collect(),
+            )
+        } else {
+            (
+                vec![1.0, 1.0, 1.0, 0.0, 0.0, 0.0],
+                rep(lo, 6).chain(rep(hi, 6)).collect(),
+            )
+        }
+    } else {
+        let uf = hi - f;
+        if uf > lo {
+            (
+                vec![0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+                rep(lo, 6).chain(rep(uf, 3)).chain(rep(hi, 6)).collect(),
+            )
+        } else {
+            (
+                vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+                rep(lo, 6).chain(rep(hi, 6)).collect(),
+            )
+        }
+    };
+    let pts = coefs
+        .into_iter()
+        .map(|c| CPoint::new(c, 0.0, 0.0, NOW))
+        .collect();
+    Curve::new(pts, 5, knots)
+}
+
+/// `∂_v^j S^h` at the start (`at_end` false) or end column of a built face, `j = 0..=2`, by the
+/// clamped end formulas across (module notes), as homogeneous coordinates; rows past `upto` read 0.
+///
+/// # Errors
+/// `InvalidInput` for a face without rows enough; the coefficients' refusals.
+fn end_jet(face: &Surface, at_end: bool, upto: usize) -> Result<[H; 3]> {
+    let col = if at_end { face.n() } else { 0 };
+    let (_, m) = face.degrees();
+    let v = face.v_knots();
+    let row = |i: usize| face.cpt(col, i).map(H::of);
+    let zero = H::of(CPoint::ZERO);
+    let p0 = row(0)?;
+    if upto == 0 {
+        return Ok([p0, zero, zero]);
+    }
+    let c1 = first_coefficient(v, m, OP)?;
+    let p1 = row(1)?;
+    let j1 = p1.map2(p0, |a, b| c1 * (a - b));
+    if upto == 1 {
+        return Ok([p0, j1, zero]);
+    }
+    let (c2, c3) = second_coefficients(v, m, OP)?;
+    let p2 = row(2)?;
+    let j2 = p2.map3(p1, p0, |c, b, a| c2 * (c - b) - c3 * (b - a));
+    Ok([p0, j1, j2])
+}
+
+/// `c` times `k`, all four coordinates; `c` itself, bit for bit, when `k` is 1.
+fn scaled_h(c: H, k: f64) -> H {
+    if k == 1.0 {
+        c
+    } else {
+        c.map2(c, |x, _| x * k)
+    }
+}
+
+/// Face `f`'s targets `t` eased at each order change where it is the higher face (the
+/// [`exact_side_orders`] notes): rows `k_l + 1..=k_h` moved by the ease step times `J_j - T_j(v)`,
+/// `J_j` read from the built lower face in `f`'s homogeneous scale, the end value then `J_j`
+/// exactly (on a side that is not rational the weights are left as they are).
+///
+/// # Errors
+/// `InvalidInput` for a lower face not built yet or without rows enough; the coefficients'
+/// refusals.
+fn eased_rows(
+    f: usize,
+    t: &[Curve],
+    built: &[Option<Surface>],
+    orders: &[usize],
+    drops: &[OrderDrop],
+    steps: &[[Option<Curve>; 2]],
+    rational: bool,
+) -> Result<Vec<Curve>> {
+    let mut rows = t.to_vec();
+    let kh = orders.get(f).copied().unwrap_or(0);
+    for d in drops {
+        // this face as the higher one, at its end (`before`) or its start (`after`)
+        let (lower, at_end, scale) = if d.before == f {
+            (d.after, true, 1.0 / d.scale)
+        } else if d.after == f {
+            (d.before, false, d.scale)
+        } else {
+            continue;
+        };
+        let kl = orders.get(lower).copied().unwrap_or(0);
+        if kl >= kh {
+            continue;
+        }
+        let low = built
+            .get(lower)
+            .and_then(Option::as_ref)
+            .ok_or_else(|| invalid(OP, "an order change read before its lower face is built"))?;
+        // the lower face's column at the vertex is at its other end
+        let jet = end_jet(low, !at_end, kh)?;
+        let Some(step) = steps
+            .get(f)
+            .and_then(|s| s.get(usize::from(at_end)))
+            .and_then(Option::as_ref)
+        else {
+            return Err(invalid(OP, "an order change without its ease"));
+        };
+        for j in (kl + 1)..=kh {
+            let (Some(row), Some(&jj)) = (rows.get_mut(j), jet.get(j)) else {
+                return Err(invalid(OP, "a piece without rows enough"));
+            };
+            let target = scaled_h(jj, scale);
+            let cps = row.cpts_mut();
+            if cps.len() != step.cpts().len() {
+                return Err(invalid(OP, "an ease that does not fit its face's knots"));
+            }
+            let end = if at_end { cps.last() } else { cps.first() };
+            let here = end
+                .copied()
+                .map(H::of)
+                .ok_or_else(|| invalid(OP, "an empty control polygon"))?;
+            let r = target.map2(here, |a, b| a - b);
+            for (c, s) in cps.iter_mut().zip(step.cpts()) {
+                let k = s.x;
+                c.x += k * r.x;
+                c.y += k * r.y;
+                c.z += k * r.z;
+                if rational {
+                    c.w += k * r.w;
+                }
+            }
+            let slot = if at_end {
+                cps.last_mut()
+            } else {
+                cps.first_mut()
+            };
+            if let Some(c) = slot {
+                *c = CPoint::new(
+                    target.x,
+                    target.y,
+                    target.z,
+                    if rational { target.w } else { c.w },
+                );
+            }
+        }
+    }
+    Ok(rows)
+}
+
+/// At the order change `d`, the higher face's column at the vertex made the lower face's, every
+/// row, bit for bit (in the higher face's scale), and the largest difference before, in the
+/// 1-norm of the four homogeneous coordinates.
+///
+/// # Errors
+/// `InvalidInput` for faces with different rows across or a drop past the faces.
+fn copy_drop_column(
+    faces: &mut [Surface],
+    orders: &[usize],
+    d: &OrderDrop,
+    rational: bool,
+) -> Result<f64> {
+    let (Some(&kb), Some(&ka)) = (orders.get(d.before), orders.get(d.after)) else {
+        return Err(invalid(
+            OP,
+            "an order change between faces that do not meet",
+        ));
+    };
+    // (lower, its column at the vertex is its end, higher, scale lower → higher)
+    let (lower, higher, scale) = if kb < ka {
+        (d.before, d.after, d.scale)
+    } else {
+        (d.after, d.before, 1.0 / d.scale)
+    };
+    let (Some(low), Some(high)) = (faces.get(lower), faces.get(higher)) else {
+        return Err(invalid(
+            OP,
+            "an order change between faces that do not meet",
+        ));
+    };
+    if low.m() != high.m() || low.q() != high.q() || low.v_knots() != high.v_knots() {
+        return Err(invalid(
+            OP,
+            "two faces of a side with different rows across",
+        ));
+    }
+    let low_col = if lower == d.before { low.n() } else { 0 };
+    let column = (0..=low.m())
+        .map(|i| low.cpt(low_col, i).map(|c| scaled_h(H::of(c), scale)))
+        .collect::<Result<Vec<H>>>()?;
+    let high = faces
+        .get_mut(higher)
+        .ok_or_else(|| invalid(OP, "an order change between faces that do not meet"))?;
+    let high_col = if higher == d.before { high.n() } else { 0 };
+    let mut mismatch = 0.0f64;
+    for (i, p) in column.into_iter().enumerate() {
+        let slot = high.cpt_mut(high_col, i)?;
+        let diff = p.map2(H::of(*slot), |x, y| (x - y).abs());
+        mismatch = mismatch.max(diff.x + diff.y + diff.z + if rational { diff.w } else { 0.0 });
+        *slot = p.point(rational);
+    }
+    Ok(mismatch)
 }
 
 /// `face` with rows `0..=order` across set from the targets `t` (on its `u` knots), and whether

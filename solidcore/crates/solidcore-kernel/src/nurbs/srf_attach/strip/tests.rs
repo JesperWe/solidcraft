@@ -1,8 +1,8 @@
 //! The exact strip faces: a rational G2 side holds its targets and keeps its far rows (in the
 //! edge's homogeneous scale), two faces
 //! of a side keep their shared column through a halving, weights force a halving and past the
-//! bound a refusal, the corner block keeps both edges and their owners, and the copies to and from
-//! `solidcore-nurbs` are exact.
+//! bound a refusal, an order change eases over one span and shares its column, the corner block
+//! keeps both edges and their owners, and the copies to and from `solidcore-nurbs` are exact.
 
 use super::*;
 use crate::error::SolidError;
@@ -245,6 +245,101 @@ fn weights_force_a_halving_and_past_the_bound_a_refusal() {
         matches!(refused, Err(SolidError::InvalidInput { reason, .. }) if reason == WEIGHT_BOUND),
         "{refused:?}"
     );
+}
+
+/// Per-edge orders (step 3 design §5.3, rev 4.4): a G2 face on `[0, 2]` (a cage knot at 1) and a
+/// G0 face on `[2, 3]`, the order dropping at `u = 2`. The G0 face holds `T_0`; the G2 face holds
+/// `T_0` all along and `T_1`, `T_2` exactly up to one cage span from the vertex, then eases over
+/// that span to the G0 face's built derivatives (`J`, which differ from its own `T_1` there), so at
+/// the vertex both faces have one jet across and one column, bit for bit, the copy's measured
+/// difference rounding. Both faces are built at degree 5 across, with no halving.
+#[test]
+fn an_order_change_eases_over_one_span_and_shares_its_column() {
+    let high = insert_knot(&bicubic(0.0, 2.0), 1.0, 1, Direction::U).unwrap();
+    let low = bicubic(2.0, 3.0);
+    let k2 = [0.0, 0.0, 0.0, 2.0, 2.0, 2.0];
+    let th = [
+        curve(
+            &[
+                [0.0, 0.0, 0.0, 1.0],
+                [1.0, -0.1, 0.0, 1.0],
+                [2.0, 0.0, 0.0, 1.0],
+            ],
+            2,
+            &k2,
+        ),
+        curve(
+            &[
+                [0.0, 0.5, 0.2, 0.0],
+                [0.0, 0.6, 0.1, 0.0],
+                [0.1, 0.5, 0.0, 0.0],
+            ],
+            2,
+            &k2,
+        ),
+        curve(
+            &[
+                [0.0, 0.0, 0.3, 0.0],
+                [0.1, 0.0, 0.0, 0.0],
+                [0.0, 0.2, 0.0, 0.0],
+            ],
+            2,
+            &k2,
+        ),
+    ];
+    let tl = curve(
+        &[[2.0, 0.0, 0.0, 1.0], [3.0, 0.0, 0.0, 1.0]],
+        1,
+        &[2.0, 2.0, 3.0, 3.0],
+    );
+    let pieces = [
+        piece([0.0, 2.0], th.to_vec()),
+        piece([2.0, 3.0], vec![tl.clone()]),
+    ];
+    let drop = OrderDrop {
+        before: 0,
+        after: 1,
+        scale: 1.0,
+        fade: 1.0,
+    };
+    let out = exact_side_orders(&[high, low], &pieces, &[2, 0], &[drop], None).unwrap();
+    assert_eq!(out.halvings, 0);
+    let (fh, fl) = (&out.faces[0], &out.faces[1]);
+    assert_eq!((fh.q(), fl.q()), (5, 5), "one degree across, the highest");
+    assert_eq!(fh.v_knots(), fl.v_knots(), "one knot vector across");
+    for k in 0..=20 {
+        let x = f64::from(k) / 20.0;
+        // the G0 face holds its edge
+        let u = 2.0 + x;
+        assert!(close(across(fl, u, 0.0)[0], at(&tl, u), 1e-11), "G0 at {u}");
+        // the G2 face: its edge all along, its orders up to one span from the vertex
+        let u = 2.0 * x;
+        assert!(
+            close(across(fh, u, 0.0)[0], at(&th[0], u), 1e-11),
+            "T_0 at {u}"
+        );
+        if u <= 1.0 {
+            let got = across(fh, u, 0.0);
+            for l in 1..=2 {
+                assert!(close(got[l], at(&th[l], u), 1e-11), "T_{l} at {u}");
+            }
+        }
+    }
+    // at the vertex: the lower face's jet (not the higher's own T_1) and one column
+    let (jh, jl) = (across(fh, 2.0, 0.0), across(fl, 2.0, 0.0));
+    for l in 1..=2 {
+        assert!(close(jh[l], jl[l], 1e-11), "J_{l}: {:?} {:?}", jh[l], jl[l]);
+    }
+    assert!(
+        (jh[1][1] - at(&th[1], 2.0)[1]).abs() > 0.5,
+        "the ease is real: {:?}",
+        jh[1]
+    );
+    for i in 0..=fh.m() {
+        let (x, y) = (fh.cpt(fh.n(), i).unwrap(), fl.cpt(0, i).unwrap());
+        assert_eq!(bits(x), bits(y), "row {i} of the shared column");
+    }
+    assert!(out.drop_mismatch < 1e-12, "{}", out.drop_mismatch);
 }
 
 /// A bicubic Bézier face on the unit square, control point `(i, j)` at `f(i, j)`.

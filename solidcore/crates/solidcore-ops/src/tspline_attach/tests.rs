@@ -13,6 +13,7 @@
 //! A hexagon's side to either half of a pipe split along its length, at G0, G1 and G2 (the
 //! owner's report: the halves mirror in shape, not in parametrisation), and with the next side
 //! tied at its corner too, every face the attachment raised thickening (the corner face's degree).
+//! Per-edge orders (step 3): a side at Touch then Curvature, beside a Tangent side at their corner.
 
 // Test oracles: closed forms and measures of the result, not ops geometry.
 #![allow(clippy::disallowed_methods)]
@@ -494,6 +495,93 @@ fn a_corner_split_at_a_chain_vertex_meets_its_neighbours() {
             Vec3::from(p).length() < 1e-9,
             "G{order}: the vertex at the split: {p:?}"
         );
+    }
+}
+
+/// Per-edge orders (step 3 design §5.3, F10): the box [0, 10] x [-5, 0] x [-10, 0], side T0 tied
+/// to the top's short left edge at Touch and then its front edge at Curvature (pinned to the
+/// front), side S0 down the back left edge at Tangent (pinned to the back), so the corner they
+/// share is Touch meeting Tangent and T0's order drops from G2 to G0 at (0, 0, 0), a third of the
+/// way along it, between two strips. Every seam holds G0 and its corner, and every two faces meet;
+/// the two strips at the vertex share their column bit for bit; the front edge's strip holds G2 to
+/// the front (its cross derivatives in the plane y = 0) from one cage span past the vertex on.
+#[test]
+fn a_side_of_touch_then_curvature_eases_at_the_vertex_and_holds_each_order() {
+    let rec = make_box([0.0, -5.0, -10.0], [10.0, 5.0, 10.0])
+        .unwrap()
+        .to_record()
+        .unwrap()
+        .0;
+    let (e1, r1) = edge_between(&rec, [0.0, -5.0, 0.0], [0.0, 0.0, 0.0]);
+    let (e2, r2) = edge_between(&rec, [0.0, 0.0, 0.0], [10.0, 0.0, 0.0]);
+    let (e3, r3) = edge_between(&rec, [0.0, -5.0, 0.0], [0.0, -5.0, -10.0]);
+    let front = face_where(&rec, |p| p[1] == 0.0);
+    let back = face_where(&rec, |p| p[1] == -5.0);
+    let cage = TSpline::flat_cage([15.0, 5.0], [4, 2], 3).unwrap();
+    let ties = [
+        (
+            0,
+            Tied::Edges(Tie {
+                side: Side::T0,
+                order: 2,
+                target: &rec,
+                chain: vec![(e1, r1), (e2, r2)],
+                pins: vec![(e2, front)],
+            }),
+        ),
+        (
+            0,
+            Tied::Edges(Tie {
+                side: Side::S0,
+                order: 1,
+                target: &rec,
+                chain: vec![(e3, r3)],
+                pins: vec![(e3, back)],
+            }),
+        ),
+    ];
+    // T0's first edge at Touch, its second at the tie's Curvature
+    let orders = [vec![(0, 0)], Vec::new()];
+    let out = attached_sheet_ordered(&cage, &ties, &[], &orders).unwrap();
+    for seam in &out.seams {
+        assert!(seam.gap < 1e-9, "{:?}: gap {}", seam.side, seam.gap);
+        assert_eq!(seam.corners.iter().flatten().count(), 1, "{seam:?}");
+        assert!(seam.join_mismatch < 1e-9, "{seam:?}");
+    }
+    let (gap, _) = shared_sides(&out);
+    assert!(gap < 1e-9, "faces part along a common side by {gap}");
+    // T0's two strips past the corner face, met at the vertex
+    let mut strips: Vec<&SheetFace> = out
+        .faces
+        .iter()
+        .filter(|f| f.rect[1][0] == 0.0 && f.rect[0][0] > 3.0)
+        .collect();
+    strips.sort_by(|a, b| a.rect[0][0].total_cmp(&b.rect[0][0]));
+    let rects: Vec<_> = out.faces.iter().map(|f| f.rect).collect();
+    assert_eq!(strips.len(), 2, "{rects:?}");
+    let (touch, curvature) = (strips[0], strips[1]);
+    let v = curvature.rect[0][0];
+    assert!((v - 5.0).abs() < 1e-9, "the vertex at {v}");
+    let p = curvature.surface.eval(v, 0.0).unwrap();
+    assert!(Vec3::from(p).length() < 1e-9, "the vertex: {p:?}");
+    let (a, b) = (&touch.surface, &curvature.surface);
+    let ([na, ma], [_, mb]) = (a.count(), b.count());
+    assert_eq!(ma, mb, "one degree across");
+    for j in 0..ma {
+        assert_eq!(
+            a.point(na - 1, j),
+            b.point(0, j),
+            "row {j} of the column at the vertex"
+        );
+    }
+    // G2 to the front past the ease (one cage span, 3.75, from the vertex)
+    let net = surface_from_nurbs(b).unwrap();
+    let hi = curvature.rect[0][1];
+    for s in [9.0, 10.5, 12.0, 13.5, 15.0] {
+        let span = if s >= hi { Span::Right } else { Span::Left };
+        let d = net.derivs(s, 0.0, span, Span::Left, false, 0, 2).unwrap();
+        assert!(d[0][1].y.abs() < 1e-9, "S_t at {s}: {:?}", d[0][1]);
+        assert!(d[0][2].y.abs() < 1e-9, "S_tt at {s}: {:?}", d[0][2]);
     }
 }
 

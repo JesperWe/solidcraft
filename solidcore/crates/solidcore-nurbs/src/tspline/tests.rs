@@ -2091,6 +2091,326 @@ fn star_cages_join_smoothly_and_evaluate_on_their_faces() {
     }
 }
 
+/// The cage points of a saved design's hexagonal cap (its upper T-spline sheet, weights 1): six
+/// charts of 4 × 4 points round one valence-6 star point at the origin, three of its sides fitted
+/// at G2 to the ends of three pipes, in the order the points first appear (chart 0 row by row, then
+/// each next chart's points not yet seen).
+const PIPE_CAP: [[f64; 3]; 73] = [
+    [0.0, 0.0, 12.249183490107978],
+    [-4.330127018922193, 7.5, 10.689460135681852],
+    [-7.327002130024695, 11.99712587520781, 0.0],
+    [-9.324918870759696, 14.995209792013018, -7.126306757121235],
+    [-9.993961480112231, 0.007265242329426686, 11.016867061242657],
+    [-12.1205856693359, 7.771714290384611, 7.983567830751794],
+    [-14.324065215417301, 11.332284467325008, -0.5247315130570108],
+    [-12.837999883172351, 8.376860049318578, -4.098005023368172],
+    [
+        -20.001738308094946,
+        -6.0580880589800046e-15,
+        11.006528116297273,
+    ],
+    [-19.99942056396833, 7.774136037827755, 7.987014145733589],
+    [-20.00057943603168, 11.329862719881865, -0.528177828038806],
+    [-19.999034273280504, 8.38089629505715, -4.092261165065181],
+    [
+        -26.666636294370246,
+        -0.0048434948862945545,
+        10.999466578346146,
+    ],
+    [-25.25429490451656, 7.775750536123184, 7.989367991717299],
+    [-23.782604505647978, 11.328248221586435, -0.5305316740225151],
+    [-24.776920106896966, 8.383587125549532, -4.088338088425666],
+    [-4.3301270189221945, -7.499999999999999, 10.689460135681852],
+    [-11.992493407906563, -7.800775259702319, 7.948963924277577],
+    [-19.993626203651836, -7.774136037827735, 7.986873389077317],
+    [-25.35320991954146, -7.7563765565780125, 8.012765694898112],
+    [-6.560607535503172, -11.336029175484883, 0.0],
+    [-13.822071165366822, -11.230571074713, -0.3863158871601186],
+    [-20.02375687729774, -11.329862719881904, -0.5276148014136971],
+    [-24.06318650939377, -11.396057149994506, -0.6241224867457577],
+    [-8.047594546557155, -13.893381959141468, -7.126306757121235],
+    [-13.202724113934408, -9.466646398733305, -5.643646179216954],
+    [-19.740219512475324, -8.380896295057076, -4.0985482957123756],
+    [
+        -25.137671728268682,
+        -7.6570628926062545,
+        -3.0432406796829334,
+    ],
+    [4.956382619295865, -8.631707656069642, 11.025309701527954],
+    [-0.7318052246665973, -14.265081199389249, 7.980753617323362],
+    [-2.897149724082539, -17.657381966418047, -0.5219172996285781],
+    [-0.923627460244853, -15.135911158538667, -4.102695379082227],
+    [10.001390613792656, -17.32328930327408, 11.00662661247368],
+    [3.2669371608341886, -21.206649018740848, 7.986981313674787],
+    [0.18851460112288754, -22.98636651149152, -0.5281449959800035],
+    [2.7411583387795737, -21.50941109678098, -4.092315885163185],
+    [13.359166821619889, -23.106552157735777, 10.993608327077665],
+    [5.934619569558255, -25.83806920175567, 7.991320742140126],
+    [2.243769999536295, -26.53531457142675, -0.5324844244453425],
+    [5.187439124335097, -25.764591561354337, -4.085083504387621],
+    [
+        8.660254037844386,
+        -1.7763568394002505e-15,
+        10.689460135681852,
+    ],
+    [12.950737246328812, -6.710725325568437, 7.9180075765648175],
+    [16.727500383995146, -13.42324222229543, 7.9865122364304915],
+    [19.26573814473168, -17.93904482469805, 8.034245949549215],
+    [14.677243542435555, -0.7556947796417566, 0.0],
+    [16.831630384867, -7.135862442917191, -0.27093313659437873],
+    [19.83095399197435, -11.693586826080427, -0.5262686870027996],
+    [21.754482842713966, -14.580029306858679, -0.7041852540816782],
+    [18.688569878829664, -1.2594912994029266, -7.126306757121235],
+    [17.45499060662081, -6.4470790746705875, -6.905351866297621],
+    [17.05024959232171, -12.714420916799307, -4.113268002075441],
+    [17.611700272177682, -18.555204856995875, -2.16775757344867],
+    [5.034868277591086, 8.688579320694933, 11.024712099496982],
+    [12.692766452047062, 6.44693375639898, 7.980952818000353],
+    [16.706621908726873, 6.266303080491258, -0.5221165003055691],
+    [13.527692200764337, 6.686673358268279, -4.1023633779539095],
+    [10.000000000000004, 17.323706609693495, 11.006617692198086],
+    [16.73259930123493, 13.43237387877332, 7.986984287099985],
+    [19.81194893680799, 11.656642893749385, -0.5281479694052013],
+    [17.258069098002302, 13.12828296482428, -4.092310929454522],
+    [13.310087814939282, 23.067663999673613, 10.994027542408027],
+    [19.425821200693512, 18.09359867236252, 7.991181003696671],
+    [21.88216695552873, 15.245938057248496, -0.5323446860018869],
+    [19.74498702949428, 17.42979722253879, -4.085316401793379],
+    [-0.7877770635657075, 14.30138611005754, 7.920198784011709],
+    [3.2674006987650905, 21.195848136585305, 7.986544944107667],
+    [5.970852540318957, 25.839067986339867, 8.03270882667121],
+    [
+        -2.7131611260967365,
+        17.522125131611933,
+        -0.27910036435097485,
+    ],
+    [0.18805106319201095, 23.029152733694335, -0.5263905974359093],
+    [2.1221925227178424, 26.525651276157344, -0.6984559779000247],
+    [-2.530263232947839, 17.171684193062735, -6.816043562780358],
+    [2.741930901997742, 21.032953085843804, -4.111934916445095],
+    [6.256726991961464, 25.51914489719229, -2.230406975597652],
+];
+
+/// The pipe cap as saved: chart `k`'s side `S0` joined to chart `k + 1`'s `T0` round the star
+/// point, every chart's lines read from chart 0 through the joins.
+fn pipe_cap() -> TSpline {
+    let segments: Vec<Segment> = (0..4)
+        .map(|i| col(i, 0, 3))
+        .chain((0..4).map(|j| row(j, 0, 3)))
+        .collect();
+    let carried = |t_saved: bool| ChartDef {
+        s: vec![Some(0.0), None, None, None],
+        t: if t_saved {
+            lines(0, 3).into_iter().map(Some).collect()
+        } else {
+            vec![Some(0.0), None, None, None]
+        },
+        segments: segments.clone(),
+    };
+    let mut charts = vec![tensor_chart(&lines(0, 3), &lines(0, 3))];
+    charts.extend((1..5).map(|_| carried(true)));
+    charts.push(carried(false));
+    let joins: Vec<Join> = (0..6)
+        .map(|k| Join {
+            a: (k, Side::S0),
+            b: ((k + 1) % 6, Side::T0),
+        })
+        .collect();
+    let ctrl = PIPE_CAP
+        .iter()
+        .map(|&[x, y, z]| HPoint::weighted(Vec3::new(x, y, z), 1.0))
+        .collect();
+    TSpline::from_charts([3, 3], &charts, &joins, ctrl).unwrap()
+}
+
+/// A weights-1 star face's largest principal curvature `|κ|` at `(u, v)` and its point, from its
+/// net's first and second derivatives; `None` where the face is singular.
+fn star_face_curvature(face: &star::StarFace, u: f64, v: f64) -> Option<(f64, [f64; 2], Vec3)> {
+    let (fu, nu) = crate::basis::basis_derivatives(&star::STAR_KNOTS, 3, 8, u, 2)?;
+    let (fv, nv) = crate::basis::basis_derivatives(&star::STAR_KNOTS, 3, 8, v, 2)?;
+    // d[i][j]: the derivative i times along u and j times along v.
+    let mut d = [[[0.0f64; 3]; 3]; 3];
+    for (a, na) in nu.iter().enumerate() {
+        for (b, nb) in nv.iter().enumerate() {
+            let c = face.net[fu + a][fv + b].xyz();
+            for (i, row) in d.iter_mut().enumerate() {
+                for (j, x) in row.iter_mut().enumerate() {
+                    if i + j <= 2 {
+                        let f = na[i] * nb[j];
+                        x[0] += c.x * f;
+                        x[1] += c.y * f;
+                        x[2] += c.z * f;
+                    }
+                }
+            }
+        }
+    }
+    let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let (su, sv) = (d[1][0], d[0][1]);
+    let n = [
+        su[1] * sv[2] - su[2] * sv[1],
+        su[2] * sv[0] - su[0] * sv[2],
+        su[0] * sv[1] - su[1] * sv[0],
+    ];
+    let len = dot(n, n).sqrt();
+    if len.is_nan() || len <= 0.0 {
+        return None;
+    }
+    let n = n.map(|x| x / len);
+    let (e, f, g) = (dot(su, su), dot(su, sv), dot(sv, sv));
+    let (l, m, nn) = (dot(d[2][0], n), dot(d[1][1], n), dot(d[0][2], n));
+    let area = e * g - f * f;
+    let h = (e * nn - 2.0 * f * m + g * l) / (2.0 * area);
+    let k = (l * nn - m * m) / area;
+    let split = (h * h - k).max(0.0).sqrt();
+    let p = d[0][0];
+    Some((
+        h.abs() + split,
+        [h + split, h - split],
+        Vec3::new(p[0], p[1], p[2]),
+    ))
+}
+
+/// A saved design's hexagonal pipe cap (one valence-6 star point, three sides fitted to pipes at
+/// G2) could be thickened by 0.5 mm but not by 1 mm, refused at a curvature radius of 0.65 mm
+/// inside a star face, about 5.5 mm from the star point, on a sheet whose cage turns gently. The
+/// star faces must curve like their cage: no principal curvature above 3 times the largest
+/// discrete (three-point circle) curvature of the charts' cage lines. That is a sanity bound, not a
+/// certified one: a cubic's curvature follows its control polygon's on the polygon's scale, and
+/// FP's spokes overshoot it somewhat (their curvature is not continuous across the spoke, design
+/// §5). The Step 5 index slip (`star.rs` module notes) gave a ripple round `(3, 3)` of every star
+/// face of nearly 8 times the cage's largest curvature here.
+#[test]
+fn pipe_cap_star_faces_curve_like_their_cage() {
+    let ts = pipe_cap();
+    let stars = ts.star_points();
+    assert_eq!(stars.len(), 1);
+    assert_eq!(stars[0].valence, 6);
+    let pts = ts.points();
+    let mut cage: (f64, String) = (0.0, String::new());
+    for k in 0..6 {
+        let ids = ts.chart_points(k).unwrap();
+        assert_eq!(ids.len(), 16, "chart {k} is 4 × 4 points");
+        let at = |s: usize, t: usize| pts[ids[t * 4 + s]];
+        for line in 0..4 {
+            for first in 0..2 {
+                for (what, [a, b, c]) in [
+                    ("row", [0, 1, 2].map(|x| at(first + x, line))),
+                    ("column", [0, 1, 2].map(|x| at(line, first + x))),
+                ] {
+                    let (ab, bc, ca) = (b - a, c - b, a - c);
+                    let len = |v: Vec3| (v.x * v.x + v.y * v.y + v.z * v.z).sqrt();
+                    let cross = Vec3::new(
+                        ab.y * ca.z - ab.z * ca.y,
+                        ab.z * ca.x - ab.x * ca.z,
+                        ab.x * ca.y - ab.y * ca.x,
+                    );
+                    let kappa = 2.0 * len(cross) / (len(ab) * len(bc) * len(ca));
+                    if kappa > cage.0 {
+                        cage = (kappa, format!("chart {k}, {what} {line} from {first}"));
+                    }
+                }
+            }
+        }
+    }
+    let surface = ts.star_surface().unwrap();
+    assert_eq!(surface.faces.len(), 6);
+    let mut per_face = Vec::new();
+    let mut worst: (f64, String) = (0.0, String::new());
+    for (fi, face) in surface.faces.iter().enumerate() {
+        let mut most = 0.0f64;
+        for su in 0..=36 {
+            for sv in 0..=36 {
+                let (u, v) = (0.25 * su as f64, 0.25 * sv as f64);
+                let Some((kappa, [k1, k2], p)) = star_face_curvature(face, u, v) else {
+                    continue;
+                };
+                most = most.max(kappa);
+                if kappa > worst.0 {
+                    worst = (
+                        kappa,
+                        format!(
+                            "face {fi} at (u, v) = ({u}, {v}), point {p}, principal curvatures \
+                             {k1:.4} and {k2:.4} (radius {:.3} mm)",
+                            1.0 / kappa
+                        ),
+                    );
+                }
+            }
+        }
+        per_face.push(format!("{most:.4}"));
+    }
+    assert!(
+        worst.0 <= 3.0 * cage.0,
+        "a star face curves at {:.4}, more than 3 × the cage's largest curvature {:.4} ({}): {}; \
+         largest per face: {}",
+        worst.0,
+        cage.0,
+        cage.1,
+        worst.1,
+        per_face.join(", ")
+    );
+}
+
+/// Star faces follow their sectors, the wrap from the last sector to the first included: on a
+/// hexagon start lifted onto a 3-fold symmetric bump, sector `k + 2`'s star face is sector `k`'s
+/// turned by 120°, coefficient by coefficient. The two sectors' cage points agree after the turn to
+/// the rounding of the kite map, the turn and the lift, a few ulps of the cage's size `M`, and FP's
+/// factors are below 10 in magnitude summed over a few dozen points; the allowance, `10⁻⁹ M`, is
+/// far above that. A ring point read from the wrong sector, or a ring turned the wrong way, moves
+/// coefficients by a good part of a span.
+#[test]
+fn star_faces_turn_with_their_sectors() {
+    let lift = |x: f64, y: f64| 0.01 * (x * x + y * y) + 0.0005 * (x * x * x - 3.0 * x * y * y);
+    let flat = TSpline::polygon_cage(6, [40.0, 40.0], 3, 3).unwrap();
+    let ctrl: Vec<HPoint> = flat
+        .points()
+        .iter()
+        .map(|p| HPoint::weighted(Vec3::new(p.x, p.y, lift(p.x, p.y)), 1.0))
+        .collect();
+    let size = ctrl
+        .iter()
+        .map(|h| h.x.abs().max(h.y.abs()).max(h.z.abs()))
+        .fold(0.0, f64::max);
+    let ts = TSpline::from_charts(flat.degree(), &flat.chart_defs(), flat.joins(), ctrl).unwrap();
+    let surface = ts.star_surface().unwrap();
+    let mut by_sector: Vec<Option<&star::StarFace>> = vec![None; 6];
+    for face in &surface.faces {
+        let c = face.corners[0];
+        assert_eq!(
+            surface.vertices[c.vertex].valence, 6,
+            "square {}: the star point is not its corner 0",
+            face.square
+        );
+        by_sector[c.sector] = Some(face);
+    }
+    let turn = std::f64::consts::TAU / 3.0;
+    let (cos, sin) = (cad_geom::det::cos(turn), cad_geom::det::sin(turn));
+    let tol = 1e-9 * size;
+    for k in 0..6 {
+        let (a, b) = (by_sector[k].unwrap(), by_sector[(k + 2) % 6].unwrap());
+        let mut worst = (0.0f64, (0, 0));
+        for i in 0..8 {
+            for j in 0..8 {
+                let (p, q) = (a.net[i][j].xyz(), b.net[i][j].xyz());
+                let turned = Vec3::new(cos * p.x - sin * p.y, sin * p.x + cos * p.y, p.z);
+                let off = max_coord(turned - q);
+                if off > worst.0 {
+                    worst = (off, (i, j));
+                }
+            }
+        }
+        assert!(
+            worst.0 <= tol,
+            "sector {}'s star face is not sector {k}'s turned by 120°: coefficient {:?} is {} off \
+             (allowance {tol})",
+            (k + 2) % 6,
+            worst.1,
+            worst.0
+        );
+    }
+}
+
 /// S17 and S6. Moving the star point moves the surface there by `n/(n + 5)` of the move (FP (5):
 /// its own factor in the Catmull–Clark limit point, the faces' corner coefficient `b00`, which is
 /// the surface there: the clamped corner's only function), to the two corner coefficients' counted

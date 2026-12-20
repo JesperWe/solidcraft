@@ -70,7 +70,7 @@
 
 use super::super::{grid_domain, invalid, Dir, Side, SplineError, SplineResult, TSpline};
 use super::run::SheetRun;
-use super::{solve_error, FitStrip};
+use super::{piece_orders_at, solve_error, FitOrders, FitStrip, Own};
 use crate::basis::basis_derivatives;
 use crate::ordered_solve::Normal;
 use cad_geom::bezier::HPoint;
@@ -175,6 +175,48 @@ impl Periodic {
     }
 }
 
+/// The orders of a closed strip's columns and stations from its pieces (`(interval of the run's
+/// parameter, order)`, step 3 design §5.3), as the open strip's are read: a column's the highest
+/// order of the pieces its function's support meets round the loop (the pieces read a period back
+/// and on too), a station's the highest of the pieces that hold it. `knots` are the run's column
+/// values and its end.
+///
+/// Refused: [`Periodic::new`]'s refusals.
+pub(super) fn closed_fit_orders(
+    knots: &[f64],
+    degree: usize,
+    pieces: &[([f64; 2], usize)],
+) -> SplineResult<FitOrders> {
+    let periodic = Periodic::new(knots, degree)?;
+    let (Some(&first), Some(&end)) = (knots.first(), knots.last()) else {
+        return invalid("a closed run with no knots");
+    };
+    let period = end - first;
+    let shifts = [-period, 0.0, period];
+    let n = periodic.n;
+    let mut columns = vec![0usize; n];
+    for j in 0..n + degree {
+        let (Some(&s0), Some(&s1)) = (periodic.ext.get(j), periodic.ext.get(j + degree + 1)) else {
+            continue;
+        };
+        let column = if j < periodic.h {
+            j + n - periodic.h
+        } else if j - periodic.h >= n {
+            j - periodic.h - n
+        } else {
+            j - periodic.h
+        };
+        if let Some(slot) = columns.get_mut(column) {
+            *slot = (*slot).max(piece_orders_at(pieces, [s0, s1], &shifts));
+        }
+    }
+    let stations = closed_stations(knots)
+        .into_iter()
+        .map(|x| piece_orders_at(pieces, [x, x], &[0.0]))
+        .collect();
+    Ok(FitOrders::PerColumn { columns, stations })
+}
+
 /// A closed run's stations (module notes): its `n` column values, the end (the anchor again) left
 /// out.
 pub(super) fn closed_stations(knots: &[f64]) -> Vec<f64> {
@@ -191,6 +233,7 @@ pub(super) fn interpolate_closed(
     column_weights: &[[f64; 3]],
     jets: &[[[f64; 3]; 3]],
     order: usize,
+    own: &Own<'_>,
     name: &str,
 ) -> SplineResult<Vec<Vec<Vec3>>> {
     let periodic = Periodic::new(strip.knots, strip.degree)?;
@@ -202,7 +245,7 @@ pub(super) fn interpolate_closed(
         .collect();
     let mut normal = Normal::blocks(owner).map_err(solve_error)?;
     let mut sums: Vec<Vec<Vec3>> = (0..=order).map(|_| vec![Vec3::ZERO; count]).collect();
-    for (&x, jet) in stations.iter().zip(jets) {
+    for (s, (&x, jet)) in stations.iter().zip(jets).enumerate() {
         let basis = periodic
             .basis(x, 0)
             .ok_or_else(|| SplineError::Invalid(format!("no basis at station {x} of {name}")))?;
@@ -220,11 +263,14 @@ pub(super) fn interpolate_closed(
         }
         let [w0, w1, w2] = wj;
         let [s0, s1, s2] = (*jet).map(Vec3::from);
-        let targets = [
+        let mut targets = [
             s0 * w0,
             s1 * w0 + s0 * w1,
             s2 * w0 + s1 * (2.0 * w1) + s0 * w2,
         ];
+        if own.mixed() {
+            own.keep(strip, s, &n, &mut targets);
+        }
         for &(a, na) in &n {
             for &(b, nb) in &n {
                 normal.add(a, b, na * nb);
