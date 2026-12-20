@@ -444,6 +444,13 @@ impl Lin for Size {
     }
 }
 
+/// A weight alone: the `w` coordinate of [`HPoint`]'s stages, in the same operations.
+impl Lin for f64 {
+    fn comb(terms: &[(f64, f64)]) -> f64 {
+        terms.iter().fold(0.0, |acc, &(a, x)| acc + x * a)
+    }
+}
+
 fn abs(p: HPoint) -> HPoint {
     HPoint {
         x: p.x.abs(),
@@ -1243,6 +1250,53 @@ pub fn build(net: &StarNet) -> SplineResult<StarSurface> {
         vertices,
         edges,
     })
+}
+
+/// The weight coefficients of every face of `net`, as [`build`] computes them from cage points of
+/// the weights `w` (one per point of [`StarNet::points`], of any sign): face by face in the order of
+/// [`StarNet::squares`], each face's 64 coefficients `net[a][b]` row by row. Every stage is a
+/// linear map of the homogeneous points, applied componentwise ([`Lin`]), so these are bit for bit
+/// the `w` coordinates [`build`] makes from points of those weights (module notes, Rational cages).
+/// Refused: a net [`build`] refuses for its structure, and a weight count other than the points'.
+pub(super) fn weight_values(net: &StarNet, w: &[f64]) -> SplineResult<Vec<f64>> {
+    let topo = topology(net)?;
+    if w.len() != net.points.len() {
+        return invalid("one weight per cage point");
+    }
+    let values = run::<f64>(net, &topo, w)?;
+    Ok(values
+        .faces
+        .iter()
+        .flat_map(|f| f.iter().flatten().copied())
+        .collect())
+}
+
+/// The rounding sizes ([`Size`], in its `w`) of [`weight_values`]' coefficients for cage weights of
+/// the magnitudes `m` (one per point), in the same order: `mag` the sum over paths of `|Π a| m`,
+/// `ops` the counted roundings.
+pub(super) fn weight_sizes(net: &StarNet, m: &[f64]) -> SplineResult<Vec<Size>> {
+    let topo = topology(net)?;
+    if m.len() != net.points.len() {
+        return invalid("one magnitude per cage point");
+    }
+    let sizes: Vec<Size> = m
+        .iter()
+        .map(|&x| Size {
+            mag: HPoint {
+                x: 0.0,
+                y: 0.0,
+                z: 0.0,
+                w: x.abs(),
+            },
+            ops: 0,
+        })
+        .collect();
+    let run = run::<Size>(net, &topo, &sizes)?;
+    Ok(run
+        .faces
+        .iter()
+        .flat_map(|f| f.iter().flatten().copied())
+        .collect())
 }
 
 /// A value with a bound on its distance from the exact one.

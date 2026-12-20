@@ -1,6 +1,7 @@
 //! The router's T-splines ([`solidcraft_kernel_api::TSplines`]), as `solidcraft_kernel::tspline`:
 //! a T-spline in the interface's plain form ([`TSplineDef`]) checked, its cage read, split and
-//! merged, its sides attached to edge chains, and its sheet built, by the kernel that runs the call. T-spline Surface saves and edits
+//! merged, its points' weights changed, its sides attached to edge chains or sketch curves, and its
+//! sheet built, by the kernel that runs the call. T-spline Surface saves and edits
 //! its T-spline through these; the stub build refuses every one.
 // The stub build answers without reading the arguments.
 #![cfg_attr(not(feature = "solidcore"), allow(unused_variables))]
@@ -12,8 +13,8 @@ use solidcraft_kernel_api::continuity::Continuity;
 use solidcraft_kernel_api::record::Vec3;
 
 pub use solidcraft_kernel_api::tspline::{
-    CageSquare, MAX_CHARTS, MAX_POINTS, MAX_VALENCE, TAddedLine, TAttached, TChart, TDir, TFlip, TJoin, TNet, TRuled, TRun, TSeam, TSheetSide, TSide,
-    TSplineDef, TSplineError, TSplit, TStar, TTie,
+    CageSquare, MAX_CHARTS, MAX_POINTS, MAX_VALENCE, MAX_WEIGHT, MIN_WEIGHT, TAddedLine, TAttached, TChain, TChart, TCurve, TDir, TFlip, TJoin, TNet,
+    TReweighted, TRuled, TRun, TSeam, TSheetSide, TSide, TSplineDef, TSplineError, TSplit, TStar, TTie, TWeightChange, TWeightRange, sentence,
 };
 
 #[cfg(not(feature = "solidcore"))]
@@ -182,6 +183,34 @@ pub fn edge_shares(ts: &TSplineDef, delta: &mut [Vec3]) -> std::result::Result<(
     }
 }
 
+/// The weights of `ts` with the picked control points' changed by `change`, and the hidden frame
+/// points' weights and places with their share ([`TReweighted`]).
+///
+/// # Errors
+/// As [`check`]; picks, a factor or weights the kernel refuses (a weight outside [`MIN_WEIGHT`] to
+/// [`MAX_WEIGHT`] among them); always in the stub build.
+pub fn weighted(ts: &TSplineDef, picks: &[usize], change: TWeightChange<'_>) -> std::result::Result<TReweighted, TSplineError> {
+    match which(OpKind::TSplines) {
+        #[cfg(feature = "solidcore")]
+        Which::Solidcore => Solidcore.tspline_weighted(ts, picks, change),
+        #[cfg(not(feature = "solidcore"))]
+        Which::Stub => no_kernel(),
+    }
+}
+
+/// The factors the picked control points' weights may be scaled by ([`TWeightRange`]).
+///
+/// # Errors
+/// As [`weighted`]'s picks; always in the stub build.
+pub fn weight_range(ts: &TSplineDef, picks: &[usize]) -> std::result::Result<TWeightRange, TSplineError> {
+    match which(OpKind::TSplines) {
+        #[cfg(feature = "solidcore")]
+        Which::Solidcore => Solidcore.tspline_weight_range(ts, picks),
+        #[cfg(not(feature = "solidcore"))]
+        Which::Stub => no_kernel(),
+    }
+}
+
 /// `ts` with the squares that hold the parameter points `squares` split in four, each square
 /// `(chart, [s, t])`; a square in a star point's rings splits its cluster's rings ([`TSplit`]).
 ///
@@ -272,7 +301,8 @@ pub fn locked(ts: &TSplineDef, sides: &[(usize, TSide, Continuity)]) -> std::res
     }
 }
 
-/// `ts` as a surface body with its sides tied to edge chains of other bodies (`ties`), with the
+/// `ts` as a surface body with its sides tied to edge chains of other bodies or to sketch curves
+/// (`ties`), with the
 /// cage as fitted, its locked points, how each side meets its chain, and the flip widgets. Marks
 /// the Loft operation's family used, as [`sheet`] does.
 ///

@@ -11,7 +11,7 @@ fn schemas_and_the_key_check_agree() {
     assert_keys(input_schema_for::<MovePointsParams>(), &["by", "feature", "points", "to"]);
     assert_keys(input_schema_for::<SquaresParams>(), &["feature", "squares"]);
     assert_keys(input_schema_for::<NetParams>(), &["feature"]);
-    assert_keys(input_schema_for::<AttachParams>(), &["body", "chart", "edges", "feature", "order", "side"]);
+    assert_keys(input_schema_for::<AttachParams>(), &["body", "chart", "curves", "edges", "feature", "order", "side"]);
     assert_keys(input_schema_for::<DetachParams>(), &["chart", "feature", "side"]);
     assert_keys(input_schema_for::<ContinueParams>(), &["chart", "edge", "face", "feature", "side"]);
 }

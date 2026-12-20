@@ -12,7 +12,14 @@
 //! A side of the cage may be attached to a chain of another body's edges ([`Attachment`], saved
 //! beside the definition): the kernel makes the side meet the chain, at G0, G1 or G2, and fits the
 //! locked rows of the cage again on every rebuild, so the sheet follows the chain. The saved cage
-//! keeps the last fit, so a detached side keeps its shape.
+//! keeps the last fit, so a detached side keeps its shape. A side may instead run along sketch
+//! curves, planar or 3D ([`AttachTo::Curves`]), found by sketch and curve id on every rebuild and
+//! read exactly: at G0 only, since a curve has no faces beside it.
+//!
+//! A cage point's weight can be changed ([`Definition::weighted`]), within [`MIN_WEIGHT`] to
+//! [`MAX_WEIGHT`]; the hidden frame points take their share so the sheet's edge follows its edge
+//! points, and the factors that keep the cage well formed are the kernel's to say
+//! ([`Definition::weight_range`]).
 //!
 //! A cage may be several charts, rectangles of grid lines glued side to side
 //! ([`Definition::charts`], [`Definition::joins`]; T-spline Surface step 2 design §2.5). A cage of
@@ -28,8 +35,9 @@ use solidcraft_kernel::api::Vec3;
 use solidcraft_kernel::tspline::{self as kt, TChart, TJoin, TRun, TSide, TSplineDef, TSplineError};
 use solidcraft_kernel::{Body, Construction, Continuity};
 
+use crate::construct::NotExact;
 use crate::forms::Placement;
-use crate::{BodyName, DocError, Position, Result};
+use crate::{BodyName, DocError, Position, Result, SketchId};
 
 /// A square of the cage ([`Definition::squares`]): its middle in parameters, the surface's point
 /// there and its outline as control point indices.
@@ -58,6 +66,15 @@ pub const MAX_VALENCE: usize = kt::MAX_VALENCE;
 /// The side counts a polygon start takes ([`Definition::polygon`]): a triangle to an octagon, 4
 /// being the plain rectangle ([`Definition::flat`]).
 pub const SIDES: std::ops::RangeInclusive<usize> = 3..=8;
+/// The least weight a cage point may have after an edit, the hidden frame points included: the
+/// kernel's own limit ([`kt::MIN_WEIGHT`]).
+pub const MIN_WEIGHT: f64 = kt::MIN_WEIGHT;
+/// The greatest weight a cage point may have after an edit, as [`MIN_WEIGHT`].
+pub const MAX_WEIGHT: f64 = kt::MAX_WEIGHT;
+
+/// A change of picked cage points' weights ([`Definition::weighted`]): each times one factor, or
+/// each set.
+pub use solidcraft_kernel::tspline::TWeightChange as WeightChange;
 
 /// A side of the cage's parameter rectangle: `s0` is s's first grid line, `s1` its last, `t0` and
 /// `t1` the same for t.
@@ -142,14 +159,10 @@ pub struct FacePin {
     pub face_name: String,
 }
 
-/// A side of the cage tied to a chain of `body`'s edges, meeting the chain at `order`: G0 the
-/// chain itself, G1 also the tangent planes of the faces beside it, G2 also their curvature. The
-/// edges are found on every rebuild by their persistent names (`edge_names`, one per pick), as a
-/// fillet finds its edges, so the side follows any change that keeps them; a name that finds no
-/// edge any more fails the sheet and asks for the side's edges to be picked again. `edges` are
-/// the picks themselves, in the feature's frame: where each name is looked for first (a name
-/// numbered among several edges between the same two faces is told apart by it), never used in
-/// place of a lost name.
+/// A side of the cage tied to a chain ([`AttachTo`]), meeting it at `order`: G0 the chain itself,
+/// G1 also the tangent planes of the faces beside it, G2 also their curvature (a chain of a body's
+/// edges only: sketch curves have no faces beside them). Saved with the chain's keys in place of
+/// `to`, so an attachment to edges saves exactly as before curves.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, solidcraft_derive::Walk)]
 pub struct Attachment {
     pub side: Side,
@@ -159,14 +172,79 @@ pub struct Attachment {
     /// ([`Definition::sheet_run`]).
     #[serde(default, skip_serializing_if = "is_first")]
     pub chart: usize,
-    pub body: BodyName,
-    pub edges: Vec<Position>,
-    /// The persistent name of the edge at each pick in `edges`.
-    #[serde(default)]
-    pub edge_names: Vec<String>,
+    /// What the side runs along: its keys are saved in the attachment's own (`body`, `edges` and
+    /// `edge_names`, or `curves`).
+    #[serde(flatten)]
+    pub to: AttachTo,
     pub order: Continuity,
+    /// Pinned faces of a chain of edges; none for curves.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pins: Vec<FacePin>,
+}
+
+/// What an attached side runs along: a chain of a body's edges, or sketch curves. Saved without a
+/// tag, by its keys; read by them ([`AttachTo`]'s `Deserialize`), so a saved attachment with both
+/// kinds of keys, or neither, is refused saying so.
+#[derive(Clone, Debug, PartialEq, Serialize, solidcraft_derive::Walk)]
+#[serde(untagged)]
+pub enum AttachTo {
+    /// A chain of `body`'s edges. The edges are found on every rebuild by their persistent names
+    /// (`edge_names`, one per pick), as a fillet finds its edges, so the side follows any change
+    /// that keeps them; a name that finds no edge any more fails the sheet and asks for the side's
+    /// edges to be picked again. `edges` are the picks themselves, in the feature's frame: where
+    /// each name is looked for first (a name numbered among several edges between the same two
+    /// faces is told apart by it), never used in place of a lost name.
+    Edges {
+        body: BodyName,
+        edges: Vec<Position>,
+        /// The persistent name of the edge at each pick in `edges` (none read where it is left
+        /// out).
+        edge_names: Vec<String>,
+    },
+    /// Sketch curves, planar or 3D, in any order and either way round: the kernel puts them end
+    /// to end. Each is found on every rebuild by its sketch and id, so the side follows edits of
+    /// the sketch; a curve that is gone fails the sheet, asking for the side's curves to be picked
+    /// again. At G0 only.
+    Curves { curves: Vec<AttachedCurve> },
+}
+
+impl<'de> Deserialize<'de> for AttachTo {
+    /// The chain by its keys: `body` and `edges` (and `edge_names`, empty where left out), or
+    /// `curves`. Both kinds at once, and neither, are refused in words that say which keys.
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+        use serde::de::Error as _;
+        #[derive(Deserialize)]
+        struct Keys {
+            #[serde(default)]
+            body: Option<BodyName>,
+            #[serde(default)]
+            edges: Option<Vec<Position>>,
+            #[serde(default)]
+            edge_names: Option<Vec<String>>,
+            #[serde(default)]
+            curves: Option<Vec<AttachedCurve>>,
+        }
+        let k = Keys::deserialize(d)?;
+        let edge_keys = k.body.is_some() || k.edges.is_some() || k.edge_names.is_some();
+        match (k.body, k.edges, k.curves) {
+            (_, _, Some(_)) if edge_keys => {
+                Err(D::Error::custom("an attachment ties a body's edges (`body`, `edges`) or sketch curves (`curves`), not both"))
+            }
+            (_, _, Some(curves)) => Ok(AttachTo::Curves { curves }),
+            (Some(body), Some(edges), None) => Ok(AttachTo::Edges { body, edges, edge_names: k.edge_names.unwrap_or_default() }),
+            (None, _, None) if edge_keys => Err(D::Error::custom("an attachment to edges needs `body`, the body whose edges it runs along")),
+            (_, None, None) if edge_keys => Err(D::Error::custom("an attachment to edges needs `edges`, points on its chain of edges")),
+            _ => Err(D::Error::custom("an attachment needs `body` and `edges` (a chain of a body's edges) or `curves` (sketch curves)")),
+        }
+    }
+}
+
+/// A sketch curve an attached side runs along: curve `curve` of sketch `sketch`, saved as
+/// `{"sketch": id, "curve": id}` (a sweep's path names a curve of another sketch so).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, solidcraft_derive::Walk)]
+pub struct AttachedCurve {
+    pub sketch: SketchId,
+    pub curve: String,
 }
 
 /// Whether a chart is chart 0, which an attachment does not save.
@@ -176,12 +254,24 @@ fn is_first(chart: &usize) -> bool {
 
 impl Attachment {
     /// Its names with features renumbered by `features` and bodies renamed by `bodies`, as a copy
-    /// renames the names it holds.
+    /// renames the names it holds. A curve is named by its sketch's id, which the walk renumbers.
     pub fn remap_names(&mut self, features: &std::collections::BTreeMap<u64, u64>, bodies: &std::collections::BTreeMap<String, String>) {
-        for n in self.edge_names.iter_mut().chain(self.pins.iter_mut().flat_map(|p| [&mut p.edge_name, &mut p.face_name])) {
+        let edge_names = match &mut self.to {
+            AttachTo::Edges { edge_names, .. } => Some(edge_names),
+            AttachTo::Curves { .. } => None,
+        };
+        for n in edge_names.into_iter().flatten().chain(self.pins.iter_mut().flat_map(|p| [&mut p.edge_name, &mut p.face_name])) {
             if !n.is_empty() {
                 *n = crate::remap_topology(n, features, bodies);
             }
+        }
+    }
+
+    /// The body whose edges the side runs along; none for curves.
+    pub fn body(&self) -> Option<&BodyName> {
+        match &self.to {
+            AttachTo::Edges { body, .. } => Some(body),
+            AttachTo::Curves { .. } => None,
         }
     }
 }
@@ -199,29 +289,107 @@ fn not_before(side: &str, body: &BodyName) -> DocError {
     ))
 }
 
+/// What `side`, attached to curves of `sketch`, is told when the model before the T-spline has no
+/// such sketch, as [`not_before`] says it of a body.
+fn not_before_sketch(side: &str, sketch: &str) -> DocError {
+    DocError::Unknown(format!(
+        "sketch `{sketch}` for {side}: it isn't in the model before this T-spline (it may now be made later in the timeline). Tip: move the T-spline after `{sketch}` in the timeline, or detach {side}"
+    ))
+}
+
+/// What a side tied to sketch curves (chart `chart`'s side `side`) is told when asked for Tangent
+/// or Curvature.
+pub fn curves_touch_only(chart: usize, side: Side) -> String {
+    format!(
+        "{} is attached to sketch curves, which have no faces beside them: Tangent and Curvature need a body's edges. Tip: keep Touch, or attach the side to the edges of a surface along the curve.",
+        kt::sentence(&side_name(chart, side))
+    )
+}
+
+/// `x` as a message shows a number: to 3 decimals, without trailing zeros.
+fn rounded(x: f64) -> String {
+    let shown = format!("{x:.3}");
+    let shown = shown.trim_end_matches('0').trim_end_matches('.');
+    if shown == "-0" { "0".into() } else { shown.into() }
+}
+
+/// How a message names sketch `sketch`: by its feature's name, else its id.
+fn sketch_label(doc: &crate::Document, sketch: SketchId) -> String {
+    doc.feature(sketch.0).map_or_else(|| format!("sketch {}", sketch.0), |f| f.name.clone())
+}
+
+/// Why `side`'s curve `curve` (named `label`, of the sketch named `sketch`) has no exact form for
+/// a side to follow, with the tip; a curve that is gone asks for the side's curves again.
+fn not_exact(side: &str, label: &str, sketch: &str, curve: &str, why: NotExact) -> DocError {
+    let label = kt::sentence(label);
+    match why {
+        NotExact::Missing => DocError::reselect(format!("{side}'s curve {curve} of {sketch}")),
+        NotExact::Brush => invalid(format!("{label} is a brush stroke, which a side doesn't follow. Tip: draw a 3D spline along it.")),
+        NotExact::Points => invalid(format!(
+            "{label} is known only as points (projected onto a face, or an iso curve), so a side can't follow it exactly. Tip: attach to the face's edges, or draw a 3D spline along it."
+        )),
+        NotExact::Degree => invalid(format!("{label} has no exact form here (a degree above 9). Tip: lower its degree.")),
+        NotExact::Intersection => {
+            invalid(format!("{label} is a traced intersection curve, which has no exact spline form. Tip: attach to an edge of the face it lies on."))
+        }
+    }
+}
+
+/// The sketch curves `curves` of `side`, read exactly in `st` (the model just before the feature),
+/// each sketch mapped into component `component`'s frame, where the sheet is built, as a sweep
+/// reads its path; each labelled for the kernel's refusals. A sketch not in `st` is refused with
+/// the timeline tip, a curve that is gone asks for the side's curves again, and one with no exact
+/// form says why.
+fn side_curves(doc: &crate::Document, st: &crate::ModelState, component: u64, side: &str, curves: &[AttachedCurve]) -> Result<Vec<kt::TCurve>> {
+    let mut out = Vec::with_capacity(curves.len());
+    for c in curves {
+        // A deleted sketch leaves the sheet (`FeatureKind::deleted_with_sketches`): the side asks
+        // for its curves again, as for a deleted curve.
+        if doc.feature(c.sketch.0).is_none() {
+            return Err(DocError::reselect(format!("{side}'s curve {} of deleted sketch {}", c.curve, c.sketch.0)));
+        }
+        let sketch = sketch_label(doc, c.sketch);
+        let solved = st.sketch(c.sketch.0).ok_or_else(|| not_before_sketch(side, &sketch))?;
+        let mapped = crate::eval::path_in_frame(doc, solved, component)?;
+        let label = format!("curve `{}` of {sketch}", c.curve);
+        let pieces = crate::construct::exact_sketch_curve(&mapped, &c.curve)?.map_err(|why| not_exact(side, &label, &sketch, &c.curve, why))?;
+        out.push(kt::TCurve { label, pieces });
+    }
+    Ok(out)
+}
+
 /// `attached` with every name it lacks given: each pick's edge name, and each pin's edge and face
 /// names, from the target bodies as component `component` sees them in `st` (the model just
-/// before the feature). Names it has are kept: an order-only change keeps the chain it named.
+/// before the feature). Names it has are kept: an order-only change keeps the chain it named. A
+/// side along sketch curves is named by its sketches and curve ids already: its curves are only
+/// read, so one that is gone, in a later sketch or not exact is refused here.
 pub fn named(doc: &crate::Document, st: &crate::ModelState, component: u64, attached: &[Attachment]) -> Result<Vec<Attachment>> {
     let shown = crate::state_in_frame(doc, st, component)?;
     let mut out = attached.to_vec();
     for a in &mut out {
         let side = side_name(a.chart, a.side);
-        let b = shown.body(&a.body).ok_or_else(|| not_before(&side, &a.body))?;
+        let (name, edges, edge_names) = match &mut a.to {
+            AttachTo::Edges { body, edges, edge_names } => (body, edges, edge_names),
+            AttachTo::Curves { curves } => {
+                side_curves(doc, st, component, &side, curves)?;
+                continue;
+            }
+        };
+        let b = shown.body(name).ok_or_else(|| not_before(&side, name))?;
         // Named as a fillet names its edges: the edge the kernel finds at each pick.
-        let body = Some(a.body.clone());
-        if a.edge_names.len() != a.edges.len() || a.edge_names.iter().any(String::is_empty) {
-            a.edge_names = crate::edge_names_for(&shown, &body, &crate::plain(&a.edges));
+        let body = Some(name.clone());
+        if edge_names.len() != edges.len() || edge_names.iter().any(String::is_empty) {
+            *edge_names = crate::edge_names_for(&shown, &body, &crate::plain(edges.as_slice()));
         }
-        if a.edge_names.len() != a.edges.len() || a.edge_names.iter().any(String::is_empty) {
-            return Err(invalid(format!("{side}: a point of `edges` is on no edge of body `{}`", a.body)));
+        if edge_names.len() != edges.len() || edge_names.iter().any(String::is_empty) {
+            return Err(invalid(format!("{side}: a point of `edges` is on no edge of body `{name}`")));
         }
         for pin in &mut a.pins {
             if pin.edge_name.is_empty() {
                 pin.edge_name = crate::edge_names_for(&shown, &body, &[pin.edge.0]).into_iter().next().unwrap_or_default();
             }
             if pin.edge_name.is_empty() {
-                return Err(invalid(format!("{side}: a pinned edge is on no edge of body `{}`", a.body)));
+                return Err(invalid(format!("{side}: a pinned edge is on no edge of body `{name}`")));
             }
             if pin.face_name.is_empty() {
                 pin.face_name = crate::naming::face_name_at_body(b, pin.face.0).unwrap_or_default();
@@ -234,12 +402,17 @@ pub fn named(doc: &crate::Document, st: &crate::ModelState, component: u64, atta
 /// `attached` as found in `shown` (the model as the feature's component sees it): each pick moved
 /// onto the edge its name finds now, and each pin onto its named edge and face. A name that finds
 /// nothing fails, asking for the side's edges to be picked again: the saved points never stand in
-/// for it.
+/// for it. A side along sketch curves is kept as it is: its curves are read where the sheet is
+/// built ([`build_attached`]).
 fn found_on(shown: &crate::ModelState, attached: &[Attachment]) -> Result<Vec<Attachment>> {
     let mut out = Vec::with_capacity(attached.len());
     for a in attached {
         let side = side_name(a.chart, a.side);
-        let b = shown.body(&a.body).ok_or_else(|| not_before(&side, &a.body))?;
+        let AttachTo::Edges { body, edges: picks, edge_names } = &a.to else {
+            out.push(a.clone());
+            continue;
+        };
+        let b = shown.body(body).ok_or_else(|| not_before(&side, body))?;
         let on_edge = |name: &str, near: Position| -> Result<Position> {
             if name.is_empty() {
                 return Err(invalid(format!("{side}'s edges have no names: {PICK_AGAIN}")));
@@ -248,23 +421,23 @@ fn found_on(shown: &crate::ModelState, attached: &[Attachment]) -> Result<Vec<At
                 .map(|hit| Position(hit.point))
                 .map_err(|_| DocError::reselect(format!("{side}'s edge {name}")))
         };
-        if a.edge_names.len() != a.edges.len() {
-            return Err(invalid(format!("{side} has {} edge names for {} picks: {PICK_AGAIN}", a.edge_names.len(), a.edges.len())));
+        if edge_names.len() != picks.len() {
+            return Err(invalid(format!("{side} has {} edge names for {} picks: {PICK_AGAIN}", edge_names.len(), picks.len())));
         }
-        let edges = a.edges.iter().zip(&a.edge_names).map(|(p, n)| on_edge(n, *p)).collect::<Result<Vec<Position>>>()?;
+        let edges = picks.iter().zip(edge_names).map(|(p, n)| on_edge(n, *p)).collect::<Result<Vec<Position>>>()?;
         let mut pins = Vec::with_capacity(a.pins.len());
         for pin in &a.pins {
             let edge = on_edge(&pin.edge_name, pin.edge)?;
             let face = if pin.face_name.is_empty() {
                 pin.face
             } else {
-                crate::naming::face_pick_on_body(shown, &a.body, &pin.face_name, pin.face.0)
+                crate::naming::face_pick_on_body(shown, body, &pin.face_name, pin.face.0)
                     .map(|(_, at)| Position(at))
                     .ok_or_else(|| DocError::reselect(format!("{side}'s pinned face {}", pin.face_name)))?
             };
             pins.push(FacePin { edge, face, ..pin.clone() });
         }
-        out.push(Attachment { edges, pins, ..a.clone() });
+        out.push(Attachment { to: AttachTo::Edges { body: body.clone(), edges, edge_names: edge_names.clone() }, pins, ..a.clone() });
     }
     Ok(out)
 }
@@ -313,17 +486,35 @@ fn check_attached(attached: &[Attachment], definition: &Definition) -> Result<()
         if attached.iter().take(k).any(|b| b.side == a.side && b.chart == a.chart) {
             return Err(invalid(format!("{side} is attached twice")));
         }
-        if a.edges.is_empty() || a.edges.len() > MAX_CHAIN_PICKS {
-            return Err(invalid(format!("{side}'s chain must be picked by 1 to {MAX_CHAIN_PICKS} points on its edges")));
-        }
-        if a.pins.len() > MAX_CHAIN_PICKS {
-            return Err(invalid(format!("{side} has more than {MAX_CHAIN_PICKS} pinned faces")));
-        }
-        if a.edges.iter().chain(a.pins.iter().flat_map(|p| [&p.edge, &p.face])).any(|p| !p.is_finite()) {
-            return Err(invalid(format!("{side}'s picks must be finite points")));
-        }
-        if a.edge_names.len() > a.edges.len() {
-            return Err(invalid(format!("{side} has more edge names than picks")));
+        match &a.to {
+            AttachTo::Edges { edges, edge_names, .. } => {
+                if edges.is_empty() || edges.len() > MAX_CHAIN_PICKS {
+                    return Err(invalid(format!("{side}'s chain must be picked by 1 to {MAX_CHAIN_PICKS} points on its edges")));
+                }
+                if a.pins.len() > MAX_CHAIN_PICKS {
+                    return Err(invalid(format!("{side} has more than {MAX_CHAIN_PICKS} pinned faces")));
+                }
+                if edges.iter().chain(a.pins.iter().flat_map(|p| [&p.edge, &p.face])).any(|p| !p.is_finite()) {
+                    return Err(invalid(format!("{side}'s picks must be finite points")));
+                }
+                if edge_names.len() > edges.len() {
+                    return Err(invalid(format!("{side} has more edge names than picks")));
+                }
+            }
+            AttachTo::Curves { curves } => {
+                if curves.is_empty() || curves.len() > MAX_CHAIN_PICKS {
+                    return Err(invalid(format!("{side} must run along 1 to {MAX_CHAIN_PICKS} sketch curves")));
+                }
+                if !a.pins.is_empty() {
+                    return Err(invalid(format!("{side} runs along sketch curves, which have no faces to pin")));
+                }
+                if a.order > Continuity::G0 {
+                    return Err(invalid(curves_touch_only(a.chart, a.side)));
+                }
+                if let Some(c) = curves.iter().enumerate().find_map(|(k, c)| curves.iter().take(k).any(|d| d == c).then_some(c)) {
+                    return Err(invalid(format!("{side} names curve `{}` of sketch {} twice: pick each curve once", c.curve, c.sketch.0)));
+                }
+            }
         }
         if a.order > Continuity::G0 && a.side.degree_across(definition.degree) == 1 {
             return Err(invalid(format!(
@@ -354,7 +545,8 @@ fn check_attached(attached: &[Attachment], definition: &Definition) -> Result<()
 /// The sheet of a T-spline Surface with attached sides, built in `st` (the model just before the
 /// feature) as component `component` sees it: each target body found where it is shown from
 /// there, as a blend finds its rims, each chain's edges and pins found by their names
-/// ([`found`]), and the T-spline placed in the same frame.
+/// ([`found`]), each side's sketch curves read exactly where their sketches are shown from there,
+/// and the T-spline placed in the same frame.
 pub fn build_attached(
     doc: &crate::Document,
     st: &crate::ModelState,
@@ -365,12 +557,24 @@ pub fn build_attached(
     check_attached(attached, definition)?;
     let shown = crate::state_in_frame(doc, st, component)?;
     let attached = found_on(&shown, attached)?;
-    let mut targets: Vec<&Body> = Vec::with_capacity(attached.len());
+    let mut chains: Vec<Chain<'_>> = Vec::with_capacity(attached.len());
     for a in &attached {
-        let b = shown.body(&a.body).ok_or_else(|| not_before(&side_name(a.chart, a.side), &a.body))?;
-        targets.push(&b.body);
+        let side = side_name(a.chart, a.side);
+        chains.push(match &a.to {
+            AttachTo::Edges { body, .. } => Chain::Body(&shown.body(body).ok_or_else(|| not_before(&side, body))?.body),
+            AttachTo::Curves { curves } => Chain::Curves(side_curves(doc, st, component, &side, curves)?),
+        });
     }
-    definition.attached_sheet(&attached, &targets)
+    definition.attached_sheet(&attached, chains)
+}
+
+/// What an attached side's chain is read from, one per attachment ([`Definition::attached_sheet`]):
+/// the body whose edges it runs along, or its sketch curves, read exactly.
+pub enum Chain<'a> {
+    /// The target body of a side along edges.
+    Body(&'a Body),
+    /// The curves of a side along sketch curves, in the attachment's order.
+    Curves(Vec<kt::TCurve>),
 }
 
 /// The note for the attached sides that the kernel met only as measured (`seams` not exact): each
@@ -976,26 +1180,88 @@ impl Definition {
     }
 
     /// The sheet with the sides `attached` ties met on their chains ([`kt::attached_sheet`]), one
-    /// target body per attachment, in the feature's frame as the sheet is.
-    pub fn attached_sheet(&self, attached: &[Attachment], targets: &[&Body]) -> Result<kt::TAttached<Body>> {
+    /// chain per attachment (its target body, or its curves), in the feature's frame as the sheet
+    /// is.
+    pub fn attached_sheet(&self, attached: &[Attachment], chains: Vec<Chain<'_>>) -> Result<kt::TAttached<Body>> {
         check_attached(attached, self)?;
-        if attached.is_empty() || targets.len() != attached.len() {
-            return Err(invalid("an attached T-spline needs one target body for each attached side"));
+        if attached.is_empty() || chains.len() != attached.len() {
+            return Err(invalid("an attached T-spline needs one chain for each attached side"));
         }
         let ts = self.placed_spline()?;
-        let ties: Vec<kt::TTie<'_, Body>> = attached
-            .iter()
-            .zip(targets)
-            .map(|(a, target)| kt::TTie {
-                side: a.side.kernel(),
-                chart: a.chart,
-                order: a.order,
-                target: *target,
-                edges: crate::plain(&a.edges),
-                pins: a.pins.iter().map(|p| (p.edge.0, p.face.0)).collect(),
-            })
-            .collect();
+        let mut ties: Vec<kt::TTie<'_, Body>> = Vec::with_capacity(attached.len());
+        for (a, chain) in attached.iter().zip(chains) {
+            let chain = match (&a.to, chain) {
+                (AttachTo::Edges { edges, .. }, Chain::Body(target)) => {
+                    kt::TChain::Edges { target, edges: crate::plain(edges), pins: a.pins.iter().map(|p| (p.edge.0, p.face.0)).collect() }
+                }
+                (AttachTo::Curves { .. }, Chain::Curves(curves)) => kt::TChain::Curves(curves),
+                _ => return Err(invalid(format!("{}'s chain is not of the kind it saves", side_name(a.chart, a.side)))),
+            };
+            ties.push(kt::TTie { side: a.side.kernel(), chart: a.chart, order: a.order, chain });
+        }
         Ok(kt::attached_sheet(&ts, &ties)?)
+    }
+
+    /// This T-spline with the picked cage points' weights (`picks`, points the user sees) changed
+    /// by `change`, each point keeping its place, and the hidden frame points taking their share
+    /// so the sheet's edge follows its edge points ([`kt::weighted`]). The grid does not change.
+    /// Refused, before the kernel is asked: no pick or too many, a factor or weight that is not a
+    /// positive number, a new weight outside [`MIN_WEIGHT`] to [`MAX_WEIGHT`], and a point a side of
+    /// `attached` locks (naming the side, and the point where `frame`, from the feature's frame into
+    /// the world, shows it); then the kernel's refusals, and a cage it will not build (star faces
+    /// whose weights are not provably positive).
+    pub fn weighted(&self, picks: &[usize], change: WeightChange<'_>, attached: &[Attachment], frame: &crate::Mat) -> Result<Definition> {
+        if picks.is_empty() || picks.len() > MAX_POINTS {
+            return Err(invalid(format!("pick 1 to {MAX_POINTS} control points to weight")));
+        }
+        let positive = |w: f64| w.is_finite() && w > 0.0;
+        let olds =
+            picks.iter().map(|&k| self.weights.get(k).copied().ok_or_else(|| invalid(format!("no cage point {k}")))).collect::<Result<Vec<f64>>>()?;
+        let news: Vec<f64> = match change {
+            WeightChange::By(f) if positive(f) => olds.iter().map(|w| w * f).collect(),
+            WeightChange::To(ws) if ws.len() != picks.len() => return Err(invalid("give one weight for each picked point")),
+            WeightChange::To(ws) if ws.iter().all(|w| positive(*w)) => ws.to_vec(),
+            _ => return Err(invalid("A weight must be a positive number.")),
+        };
+        if let Some(w) = news.iter().find(|w| !(MIN_WEIGHT..=MAX_WEIGHT).contains(*w)) {
+            return Err(invalid(format!("Weights go from 1/8 to 8; {} is past that. Tip: keep weights within that range.", rounded(*w))));
+        }
+        for a in attached {
+            let locked = self.locked(std::slice::from_ref(a))?;
+            if let Some(p) = picks.iter().find(|k| locked.get(**k).copied().unwrap_or(false)).and_then(|k| self.placed_points().get(*k).copied()) {
+                let side = side_name(a.chart, a.side);
+                let chain = if a.body().is_some() { "edges" } else { "curves" };
+                let at = crate::apply_point(frame, p);
+                return Err(invalid(format!(
+                    "Point ({}, {}, {}) follows {side}'s {chain}, so its weight is fixed. Tip: detach {side} to change it.",
+                    rounded(at.x),
+                    rounded(at.y),
+                    rounded(at.z)
+                )));
+            }
+        }
+        let made = kt::weighted(&self.local_spline()?, picks, change).map_err(spline_err)?;
+        if made.weights.len() != self.weights.len() {
+            return Err(invalid("the kernel gave back a weight count other than the cage's"));
+        }
+        let mut out = self.clone();
+        out.weights = made.weights;
+        for (k, p) in made.moved {
+            let slot = out.points.get_mut(k).ok_or_else(|| invalid(format!("no cage point {k}")))?;
+            *slot = p;
+        }
+        out.local_spline()?;
+        Ok(out)
+    }
+
+    /// The factors the picked cage points' weights may be scaled by ([`kt::weight_range`]): every
+    /// factor from `min` to `max` builds, with every weight within [`MIN_WEIGHT`] to
+    /// [`MAX_WEIGHT`].
+    pub fn weight_range(&self, picks: &[usize]) -> Result<kt::TWeightRange> {
+        if picks.is_empty() || picks.len() > MAX_POINTS {
+            return Err(invalid(format!("pick 1 to {MAX_POINTS} control points to weight")));
+        }
+        kt::weight_range(&self.local_spline()?, picks).map_err(spline_err)
     }
 
     /// This T-spline with the grid and points of `cage`, a fitted cage in the feature's frame (as
@@ -1127,9 +1393,7 @@ mod tests {
         let a = Attachment {
             side: Side::T0,
             chart: 0,
-            body: BodyName::from("Box1"),
-            edges: vec![at],
-            edge_names: vec!["F1:side:y0|F1:top".into()],
+            to: AttachTo::Edges { body: BodyName::from("Box1"), edges: vec![at], edge_names: vec!["F1:side:y0|F1:top".into()] },
             order: Continuity::G1,
             pins: vec![FacePin {
                 edge: at,
@@ -1145,12 +1409,17 @@ mod tests {
         assert!(json["pins"][0].get("face_name").is_none(), "a face without a name saves no key: {json}");
         assert!(json.get("chart").is_none(), "chart 0 saves no key: {json}");
         assert_eq!(serde_json::from_value::<Attachment>(json).unwrap(), a);
+        // An attachment to edges saves exactly as before curves: its keys in this order.
+        assert_eq!(
+            serde_json::to_string(&a).unwrap(),
+            r#"{"side":"t0","body":"Box1","edges":[[5.0,0.0,10.0]],"edge_names":["F1:side:y0|F1:top"],"order":"g1","pins":[{"edge":[5.0,0.0,10.0],"edge_name":"F1:side:y0|F1:top","face":[5.0,5.0,10.0]}]}"#
+        );
         let bare = Attachment { pins: Vec::new(), ..a.clone() };
         assert!(serde_json::to_value(&bare).unwrap().get("pins").is_none(), "no pins, no key");
         // A copy renumbers the features its names hold.
         let mut copied = a.clone();
         copied.remap_names(&[(1, 7)].into_iter().collect(), &Default::default());
-        assert_eq!(copied.edge_names, vec!["F7:side:y0|F7:top".to_string()], "{copied:?}");
+        assert!(matches!(&copied.to, AttachTo::Edges { edge_names, .. } if *edge_names == ["F7:side:y0|F7:top"]), "{copied:?}");
         assert_eq!(copied.pins[0].edge_name, "F7:side:y0|F7:top", "{copied:?}");
         assert!(copied.pins[0].face_name.is_empty(), "an empty name stays empty");
 
@@ -1162,6 +1431,46 @@ mod tests {
         let v = serde_json::to_value(&tied).unwrap();
         assert_eq!(v["attached"][0]["side"], "t0", "{v}");
         assert_eq!(serde_json::from_value::<crate::FeatureKind>(v).unwrap(), tied);
+
+        // A side along sketch curves (curve attach, T2) saves `curves` in place of the chain's
+        // keys, `{"sketch": id, "curve": id}` each, and reads back the same; it takes G0 only, no
+        // pins and no curve twice, refused before the kernel is asked. A copy renumbers its
+        // sketches, as a sweep's path's; a curve cut in its sketch is followed by its pieces.
+        let rail = |curve: &str| AttachedCurve { sketch: SketchId(3), curve: curve.into() };
+        let along =
+            Attachment { side: Side::T1, chart: 0, to: AttachTo::Curves { curves: vec![rail("w1")] }, order: Continuity::G0, pins: Vec::new() };
+        assert_eq!(serde_json::to_string(&along).unwrap(), r#"{"side":"t1","curves":[{"sketch":3,"curve":"w1"}],"order":"g0"}"#);
+        assert_eq!(serde_json::from_str::<Attachment>(r#"{"side":"t1","curves":[{"sketch":3,"curve":"w1"}],"order":"g0"}"#).unwrap(), along);
+        assert_eq!(along.body(), None);
+        for (bad, words) in [
+            (r#"{"side":"t1","body":"B","edges":[[0,0,0]],"curves":[{"sketch":3,"curve":"w1"}],"order":"g0"}"#, "not both"),
+            (r#"{"side":"t1","edges":[[0,0,0]],"order":"g0"}"#, "needs `body`"),
+            (r#"{"side":"t1","order":"g0"}"#, "needs `body` and `edges`"),
+        ] {
+            let read = serde_json::from_str::<Attachment>(bad).map_err(|e| e.to_string());
+            assert!(read.as_ref().is_err_and(|e| e.contains(words)), "{bad}: {read:?}");
+        }
+        let cubic = flat([2, 2]);
+        let refused = |a: Attachment| match check_attached(&[a], &cubic) {
+            Err(DocError::Invalid(m)) => m,
+            other => format!("not refused: {other:?}"),
+        };
+        assert!(refused(Attachment { order: Continuity::G1, ..along.clone() }).starts_with("Side t1 is attached to sketch curves"));
+        assert!(refused(Attachment { pins: a.pins.clone(), ..along.clone() }).contains("no faces to pin"));
+        assert!(refused(Attachment { to: AttachTo::Curves { curves: vec![rail("w1"), rail("w1")] }, ..along.clone() }).contains("twice"));
+        assert!(refused(Attachment { to: AttachTo::Curves { curves: Vec::new() }, ..along.clone() }).contains("1 to"));
+        let mut doc = crate::Document::new("Curves");
+        let kind = crate::FeatureKind::SurfaceTspline { definition: Box::new(flat([2, 2])), attached: vec![along.clone()] };
+        assert_eq!(kind.input_sketches(), vec![3], "the sheet is built from the curve's sketch");
+        let id = doc.add_feature(kind, None).unwrap();
+        let mut copied = doc.feature(id).unwrap().clone();
+        let none = std::collections::BTreeMap::new();
+        copied.remap_clone(&[(3, 9)].into_iter().collect(), &none, &none, &none, None).unwrap();
+        let crate::FeatureKind::SurfaceTspline { attached, .. } = &copied.kind else { panic!("a T-spline Surface") };
+        assert_eq!(attached[0].to, AttachTo::Curves { curves: vec![AttachedCurve { sketch: SketchId(9), curve: "w1".into() }] });
+        doc.follow_split_curve(3, "w1", &["w1".into(), "w4".into()]);
+        let crate::FeatureKind::SurfaceTspline { attached, .. } = &doc.feature(id).unwrap().kind else { panic!("a T-spline Surface") };
+        assert_eq!(attached[0].to, AttachTo::Curves { curves: vec![rail("w1"), rail("w4")] }, "the cut curve's pieces, in its place");
 
         assert_eq!(Side::parse("S1"), Some(Side::S1));
         assert_eq!(Side::parse("u0"), None);
@@ -1177,7 +1486,8 @@ mod tests {
         assert_eq!((Side::S1.degree_across([1, 3]), Side::T1.degree_across([1, 3])), (1, 3));
         let cubic = flat([2, 2]);
         assert!(cubic.attach_rule(&[bare.clone(), bare.clone()]).is_err(), "a side attached twice");
-        assert!(cubic.attach_rule(&[Attachment { edges: Vec::new(), ..bare.clone() }]).is_err(), "an empty chain");
+        let empty = AttachTo::Edges { body: BodyName::from("Box1"), edges: Vec::new(), edge_names: Vec::new() };
+        assert!(cubic.attach_rule(&[Attachment { to: empty, ..bare.clone() }]).is_err(), "an empty chain");
         let other = Attachment { chart: 1, ..bare.clone() };
         assert!(matches!(cubic.attach_rule(std::slice::from_ref(&other)), Err(DocError::Invalid(m)) if m.contains("no chart 1")));
         // On a cage of one chart each side is its own side of the sheet: attachments are saved as
@@ -1207,9 +1517,11 @@ mod tests {
         let a = Attachment {
             side: Side::S1,
             chart: 2,
-            body: BodyName::from("Box1"),
-            edges: vec![Position(Vec3::new(0.0, -8.0, 0.0))],
-            edge_names: vec!["F1:side:y0|F1:top".into()],
+            to: AttachTo::Edges {
+                body: BodyName::from("Box1"),
+                edges: vec![Position(Vec3::new(0.0, -8.0, 0.0))],
+                edge_names: vec!["F1:side:y0|F1:top".into()],
+            },
             order: Continuity::G1,
             pins: Vec::new(),
         };
@@ -1272,9 +1584,11 @@ mod tests {
         let a = Attachment {
             side: Side::S1,
             chart: 1,
-            body: BodyName::from("Box1"),
-            edges: vec![Position(Vec3::new(5.0, 0.0, 10.0))],
-            edge_names: vec!["F1:side:y0|F1:top".into()],
+            to: AttachTo::Edges {
+                body: BodyName::from("Box1"),
+                edges: vec![Position(Vec3::new(5.0, 0.0, 10.0))],
+                edge_names: vec!["F1:side:y0|F1:top".into()],
+            },
             order: Continuity::G0,
             pins: Vec::new(),
         };
@@ -1291,7 +1605,7 @@ mod tests {
         assert_eq!(**definition, two_charts(), "the charts and joins are copied as they are");
         assert_eq!(attached.len(), 1);
         assert_eq!((attached[0].side, attached[0].chart), (Side::S1, 1), "{attached:?}");
-        assert_eq!(attached[0].edge_names, vec!["F7:side:y0|F7:top".to_string()], "{attached:?}");
+        assert!(matches!(&attached[0].to, AttachTo::Edges { edge_names, .. } if *edge_names == ["F7:side:y0|F7:top"]), "{attached:?}");
         let pasted: crate::FeatureKind = serde_json::from_value(serde_json::to_value(&copied.kind).unwrap()).unwrap();
         assert_eq!(pasted, copied.kind);
     }

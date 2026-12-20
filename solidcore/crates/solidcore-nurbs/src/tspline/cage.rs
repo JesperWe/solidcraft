@@ -231,12 +231,19 @@ impl TSpline {
     }
 
     /// The frame points' share of a move of the cage, added to `delta` (one move per vertex, the
-    /// frame's own zero). Along a line, the edge of the surface there is `N_f·P_f + N_e·P_e +
-    /// N_i·P_i`: the frame point, the edge point and the one inside it, weighted by their blending
-    /// functions at the edge. The frame point moves by `a·Δe + b·Δi` with `a = (1 − N_e)/N_f` and
-    /// `b = −N_i/N_f`, so the edge moves with its edge point and not with the point inside. A
-    /// move, not a new position: frame points stay where nothing near them moved. Rows first (the
-    /// side frames), then every column (the bottom and top frames, and the corners through the side
+    /// frame's own zero). Along a line, the edge of the surface there is, homogeneously,
+    /// `N_f·B_f + N_e·B_e + N_i·B_i` with `B = (w·P, w)`: the frame point, the edge point and the one
+    /// inside it, weighted by their blending functions at the edge. The frame point's weighted point
+    /// moves by `a·ΔB_e + b·ΔB_i` with `a = (1 − N_e)/N_f` and `b = −N_i/N_f`, so the edge's
+    /// weighted point moves by `(N_f a + N_e) ΔB_e + (N_f b + N_i) ΔB_i = ΔB_e`: the edge moves
+    /// with its edge point and not with the point inside, whatever the weights. A move keeps the
+    /// weights, `ΔB = (w·ΔP, 0)`, so the frame point's weight stays and it moves by
+    /// `(a·w_e·ΔP_e + b·w_i·ΔP_i)/w_f`. With every weight 1 that is `a·ΔP_e + b·ΔP_i` in the same
+    /// floating-point operations as the rule in ordinary points (each `·1` and `/1` exact), so
+    /// cages of weights 1 move bit for bit as they did before the rule was homogeneous. Only the
+    /// frame points' moves are written back; every other move stays exactly as given. A move, not
+    /// a new position: frame points stay where nothing near them moved. Rows first (the side
+    /// frames), then every column (the bottom and top frames, and the corners through the side
     /// frames' points). One frame line each side (a cubic); a linear cage has none.
     ///
     /// The rule holds on lines that reach the frame, which includes the lines of a split square on
@@ -247,17 +254,59 @@ impl TSpline {
     /// no frame point to move. On an atlas `delta` is per sheet-wide point and the charts' rows
     /// come first, then their columns (module notes).
     pub fn edge_shares(&self, delta: &mut [Vec3]) {
+        let weight = |k: usize| self.ctrl.get(k).map_or(1.0, |h| h.w);
+        let mut moves: Vec<HPoint> = delta
+            .iter()
+            .enumerate()
+            .map(|(k, d)| {
+                let w = weight(k);
+                HPoint {
+                    x: d.x * w,
+                    y: d.y * w,
+                    z: d.z * w,
+                    w: 0.0,
+                }
+            })
+            .collect();
+        let touched = self.shares(&mut moves, Share::Rule);
+        for (k, ((d, b), t)) in delta.iter_mut().zip(&moves).zip(&touched).enumerate() {
+            if t.is_some() {
+                *d = b.xyz() / weight(k);
+            }
+        }
+    }
+
+    /// [`TSpline::edge_shares`] on homogeneous changes `delta` of the weighted points (one per
+    /// vertex): each frame point's `a·ΔB_e + b·ΔB_i` added to its own, its weight's share too
+    /// ([`Share::Rule`]); or, for a rounding bound, the magnitudes `|a|·ΔB_e + |b|·ΔB_i` of
+    /// non-negative `delta` ([`Share::Magnitude`]). Per point, whether it took a share: the edge
+    /// point of the line it took its last share from (itself a frame point at a corner, whose
+    /// share came along a side's frame line).
+    pub(super) fn shares(&self, delta: &mut [HPoint], mode: Share) -> Vec<Option<usize>> {
+        let mut touched = vec![None; delta.len()];
         let Some(atlas) = self.atlas.as_deref() else {
             let knots = |v: usize, along_s: bool| -> Vec<f64> {
                 self.local_knots(v)
                     .map(|(s, t)| if along_s { s.to_vec() } else { t.to_vec() })
                     .unwrap_or_default()
             };
-            chart_shares(&self.mesh, None, true, &knots, delta, None);
-            chart_shares(&self.mesh, None, false, &knots, delta, None);
-            return;
+            let mut out = Shares {
+                delta,
+                touched: &mut touched,
+                mode,
+                seen: None,
+            };
+            chart_shares(&self.mesh, None, true, &knots, &mut out);
+            chart_shares(&self.mesh, None, false, &knots, &mut out);
+            return touched;
         };
         let mut seen = BTreeSet::new();
+        let mut out = Shares {
+            delta,
+            touched: &mut touched,
+            mode,
+            seen: Some(&mut seen),
+        };
         for rows in [true, false] {
             for (c, (m, ids)) in atlas.charts.iter().zip(&atlas.points).enumerate() {
                 let knots = |v: usize, along_s: bool| -> Vec<f64> {
@@ -266,16 +315,10 @@ impl TSpline {
                         .map(|b| if along_s { b.sv.clone() } else { b.tv.clone() })
                         .unwrap_or_default()
                 };
-                chart_shares(
-                    m,
-                    Some(ids.as_slice()),
-                    rows,
-                    &knots,
-                    delta,
-                    Some(&mut seen),
-                );
+                chart_shares(m, Some(ids.as_slice()), rows, &knots, &mut out);
             }
         }
+        touched
     }
 
     /// This T-spline with the squares that hold the parameter points `squares` split in four
@@ -1017,17 +1060,34 @@ fn lines_of(mesh: &TMesh, hidden: &[bool], ids: Option<&[usize]>) -> Vec<[usize;
     out
 }
 
-/// One pass of [`TSpline::edge_shares`] over a chart: its rows inside the frames, along s
-/// (`rows`), or every column, along t. `knots(v, along_s)` gives vertex `v`'s local knots along the
-/// line; `ids` maps the chart's vertices to the sheet-wide points `delta` is indexed by; `seen`, on
-/// an atlas, the frame points that have taken their share from a line through an edge point.
+/// How [`TSpline::shares`] adds a frame point's share.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Share {
+    /// The rule: `a·ΔB_e + b·ΔB_i`.
+    Rule,
+    /// The magnitudes `|a|·ΔB_e + |b|·ΔB_i` of non-negative changes, which bound the rule's terms.
+    Magnitude,
+}
+
+/// What a pass of [`TSpline::shares`] writes: the changes, which points took a share (from which
+/// edge point), how, and on an atlas the frame points that have taken their share from a line
+/// through an edge point.
+struct Shares<'a> {
+    delta: &'a mut [HPoint],
+    touched: &'a mut [Option<usize>],
+    mode: Share,
+    seen: Option<&'a mut BTreeSet<(usize, usize)>>,
+}
+
+/// One pass of [`TSpline::shares`] over a chart: its rows inside the frames, along s (`rows`), or
+/// every column, along t. `knots(v, along_s)` gives vertex `v`'s local knots along the line; `ids`
+/// maps the chart's vertices to the sheet-wide points the changes are indexed by.
 fn chart_shares(
     mesh: &TMesh,
     ids: Option<&[usize]>,
     rows: bool,
     knots: &dyn Fn(usize, bool) -> Vec<f64>,
-    delta: &mut [Vec3],
-    mut seen: Option<&mut BTreeSet<(usize, usize)>>,
+    out: &mut Shares<'_>,
 ) {
     let [s0, s1, t0, t1] = mesh.grid.frames;
     let (ks, kt) = (mesh.s_knots(), mesh.t_knots());
@@ -1039,7 +1099,7 @@ fn chart_shares(
             let row: Vec<(usize, usize, usize)> = (0..ns)
                 .filter_map(|i| mesh.vertex_at(i, j).map(|v| (i, v, id(v))))
                 .collect();
-            edge_share_line(&row, [s0, s1], ks, &local, delta, seen.as_deref_mut());
+            edge_share_line(&row, [s0, s1], ks, &local, out);
         }
     } else {
         let local = |v: usize| knots(v, false);
@@ -1047,15 +1107,15 @@ fn chart_shares(
             let column: Vec<(usize, usize, usize)> = (0..nt)
                 .filter_map(|j| mesh.vertex_at(i, j).map(|v| (j, v, id(v))))
                 .collect();
-            edge_share_line(&column, [t0, t1], kt, &local, delta, seen.as_deref_mut());
+            edge_share_line(&column, [t0, t1], kt, &local, out);
         }
     }
 }
 
 /// The frame points at both ends of one line, given as its vertices `(line index, vertex, point)`
-/// in order (`vertex` for its local knots, `point` its index in `delta`), with `frames[0]` frame
-/// lines at its low end and `frames[1]` at its high end of the lines `knots`; `local` gives a
-/// vertex's local knots along the line. An end with one frame line (a cubic's sheet side): its
+/// in order (`vertex` for its local knots, `point` its index in the changes), with `frames[0]`
+/// frame lines at its low end and `frames[1]` at its high end of the lines `knots`; `local` gives
+/// a vertex's local knots along the line. An end with one frame line (a cubic's sheet side): its
 /// point takes the share [`TSpline::edge_shares`] says, once per frame and edge point when `seen`
 /// keeps count. An end with none (a linear cage, or a side to be joined) has no frame point.
 fn edge_share_line(
@@ -1063,8 +1123,7 @@ fn edge_share_line(
     frames: [usize; 2],
     knots: &[f64],
     local: &dyn Fn(usize) -> Vec<f64>,
-    delta: &mut [Vec3],
-    mut seen: Option<&mut BTreeSet<(usize, usize)>>,
+    out: &mut Shares<'_>,
 ) {
     let n = knots.len();
     if n < 3 {
@@ -1098,7 +1157,7 @@ fn edge_share_line(
         else {
             continue;
         };
-        if let Some(seen) = seen.as_deref_mut() {
+        if let Some(seen) = out.seen.as_deref_mut() {
             if !seen.insert((frame_at, edge_at)) {
                 continue;
             }
@@ -1114,10 +1173,18 @@ fn edge_share_line(
         if !(nf > 0.0) {
             continue;
         }
-        let at = |v: usize| delta.get(v).copied().unwrap_or(Vec3::ZERO);
-        let share = at(edge_at) * ((1.0 - ne) / nf) - at(inner_at) * (ni / nf);
-        if let Some(d) = delta.get_mut(frame_at) {
+        let at = |v: usize| out.delta.get(v).copied().unwrap_or(HPoint::ZERO);
+        let share = match out.mode {
+            Share::Rule => at(edge_at) * ((1.0 - ne) / nf) - at(inner_at) * (ni / nf),
+            Share::Magnitude => {
+                at(edge_at) * ((1.0 - ne) / nf).abs() + at(inner_at) * (ni / nf).abs()
+            }
+        };
+        if let Some(d) = out.delta.get_mut(frame_at) {
             *d += share;
+        }
+        if let Some(t) = out.touched.get_mut(frame_at) {
+            *t = Some(edge_at);
         }
     }
 }

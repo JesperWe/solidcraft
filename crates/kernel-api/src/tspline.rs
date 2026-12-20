@@ -13,6 +13,7 @@ use cad_values::Vec3;
 
 use crate::Backend;
 use crate::continuity::Continuity;
+use crate::record::brep;
 
 /// The most charts a T-spline's cage may have: the kernel's own limit (solidcore's, from its open
 /// maths crate), which every kernel refuses past.
@@ -22,6 +23,12 @@ pub const MAX_VALENCE: usize = solidcore_nurbs::tspline::MAX_VALENCE;
 /// The most control points a cage may have: the kernel's own limit, which a polygon start
 /// ([`TSplines::tspline_polygon_cage`]) and the ring splits of an edit are held to.
 pub const MAX_POINTS: usize = solidcore_nurbs::tspline::MAX_POINTS;
+/// The least weight an edit may give a cage point, the hidden frame points included: the kernel's
+/// own limit ([`TSplines::tspline_weighted`]), the owner's range of 1/8 to 8.
+pub const MIN_WEIGHT: f64 = solidcore_nurbs::tspline::MIN_WEIGHT;
+/// The greatest weight an edit may give a cage point, the hidden frame points included, as
+/// [`MIN_WEIGHT`].
+pub const MAX_WEIGHT: f64 = solidcore_nurbs::tspline::MAX_WEIGHT;
 
 /// A run of grid edges on one grid line, by line indices ([`TSplineDef::runs`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -160,7 +167,8 @@ pub enum TSide {
     T1,
 }
 
-/// A side of a T-spline tied to a chain of edges of another body ([`TSplines::tspline_attached_sheet`]).
+/// A side of a T-spline tied to a chain of edges of another body, or to sketch curves
+/// ([`TSplines::tspline_attached_sheet`]).
 #[derive(Clone, Debug)]
 pub struct TTie<'a, F> {
     /// The side tied.
@@ -168,15 +176,82 @@ pub struct TTie<'a, F> {
     /// The chart whose side it is: 0 for a cage of one chart. On a cage of several charts, any
     /// chart side of the sheet's side names the whole of it ([`TSplines::tspline_sheet_run`]).
     pub chart: usize,
-    /// How it meets the faces beside the chain: G0, G1 or G2.
+    /// How it meets the faces beside the chain: G0, G1 or G2 (G0 only for curves).
     pub order: Continuity,
-    /// The body whose edges the side meets.
-    pub target: &'a F,
-    /// Points on the chain's edges, one or more per edge, found as the nearest edges as Patch's are.
-    pub edges: Vec<Vec3>,
-    /// Edges with two faces whose continued face is pinned: a point on the edge and a point on the
-    /// face to continue. Edges not listed continue the face the cage points away from.
-    pub pins: Vec<(Vec3, Vec3)>,
+    /// What the side runs along.
+    pub chain: TChain<'a, F>,
+}
+
+/// What a tied side runs along ([`TTie::chain`]): a chain of a body's edges, or sketch curves.
+#[derive(Clone, Debug)]
+pub enum TChain<'a, F> {
+    /// A chain of edges of another body.
+    Edges {
+        /// The body whose edges the side meets.
+        target: &'a F,
+        /// Points on the chain's edges, one or more per edge, found as the nearest edges as Patch's
+        /// are.
+        edges: Vec<Vec3>,
+        /// Edges with two faces whose continued face is pinned: a point on the edge and a point on
+        /// the face to continue. Edges not listed continue the face the cage points away from.
+        pins: Vec<(Vec3, Vec3)>,
+    },
+    /// Sketch curves, planar or 3D, in any order and either way round, put end to end by the
+    /// kernel. A curve has no faces beside it, so the side meets them at G0 only.
+    Curves(Vec<TCurve>),
+}
+
+/// A picked sketch curve a side runs along ([`TChain::Curves`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct TCurve {
+    /// How a refusal names it, such as "curve `s2` of Sketch1".
+    pub label: String,
+    /// Its exact pieces in order along it, each a record curve on its interval, each running on
+    /// from where the one before ends.
+    pub pieces: Vec<(brep::Curve, [f64; 2])>,
+}
+
+/// `s` with its first letter in capitals: a [`TCurve::label`] (or a side's name) that starts a
+/// sentence of a refusal, worded the same by the kernel and by the document.
+#[must_use]
+pub fn sentence(s: &str) -> String {
+    let mut chars = s.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => String::new(),
+    }
+}
+
+/// A change of picked cage points' weights ([`TSplines::tspline_weighted`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum TWeightChange<'a> {
+    /// Every picked point's weight times this factor (positive, finite).
+    By(f64),
+    /// Each picked point's new weight, one per pick in order (positive, finite).
+    To(&'a [f64]),
+}
+
+/// A cage's weights after a change ([`TSplines::tspline_weighted`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct TReweighted {
+    /// Every control point's weight, in point order: the picked points' new ones, the hidden frame
+    /// points' after their share, every other as it was.
+    pub weights: Vec<f64>,
+    /// The hidden frame points that took a share, each with its new place: a frame point's weight
+    /// and place change together so the sheet's edge follows its edge points. Every other point
+    /// keeps its place.
+    pub moved: Vec<(usize, Vec3)>,
+}
+
+/// The factors picked cage points' weights may be scaled by ([`TSplines::tspline_weight_range`]):
+/// every factor from `min` to `max` keeps every weight the change gives within [`MIN_WEIGHT`] to
+/// [`MAX_WEIGHT`] and the sheet's star faces well formed. `0 < min <= 1 <= max`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TWeightRange {
+    /// The smallest safe factor.
+    pub min: f64,
+    /// The largest safe factor.
+    pub max: f64,
 }
 
 /// How an attached side meets its chain, as measured at stations ([`TAttached::seams`]).
@@ -401,6 +476,24 @@ pub trait TSplines: Backend {
     ///
     /// As [`TSplines::tspline_check`].
     fn tspline_edge_shares(&self, ts: &TSplineDef, delta: &mut [Vec3]) -> Result<(), TSplineError>;
+    /// The weights of `ts` with the picked control points' (`picks`, none a frame point, none
+    /// twice) changed by `change`, each keeping its place, and the hidden frame points' weights and
+    /// places with their share, so the sheet's edge follows its edge points. The caller builds the
+    /// cage from them, which refuses star faces whose weights are not provably positive.
+    ///
+    /// # Errors
+    ///
+    /// As [`TSplines::tspline_check`]; no pick, a pick that is no cage point or a frame point, a
+    /// point picked twice, a factor that is not a positive number, a weight count other than the
+    /// picks', and a new weight outside [`MIN_WEIGHT`] to [`MAX_WEIGHT`].
+    fn tspline_weighted(&self, ts: &TSplineDef, picks: &[usize], change: TWeightChange<'_>) -> Result<TReweighted, TSplineError>;
+    /// The factors the picked control points' weights may be scaled by ([`TWeightChange::By`]):
+    /// exact to rounding, every factor inside building.
+    ///
+    /// # Errors
+    ///
+    /// As [`TSplines::tspline_weighted`]'s picks; a star net the construction refuses.
+    fn tspline_weight_range(&self, ts: &TSplineDef, picks: &[usize]) -> Result<TWeightRange, TSplineError>;
     /// `ts` with the squares that hold the parameter points `squares` split in four: a cross in
     /// each, the new points on the cage. Each square is `(chart, [s, t])`, the point in that
     /// chart's parameters. A square in a star point's rings splits its cluster's rings instead, and
@@ -439,17 +532,19 @@ pub trait TSplines: Backend {
     ///
     /// As [`TSplines::tspline_check`]; an order past G2.
     fn tspline_locked(&self, ts: &TSplineDef, sides: &[(usize, TSide, Continuity)]) -> Result<Vec<bool>, TSplineError>;
-    /// `ts` as a surface body with its sides tied to edge chains: each tied side meets its chain
-    /// exactly in position, and in tangent plane (G1) or normal curvature (G2) with the faces beside
-    /// it, exactly where the neighbour allows and as measured otherwise ([`TSeam`]). `ts` is in the
-    /// targets' coordinates.
+    /// `ts` as a surface body with its sides tied to edge chains or sketch curves: each tied side
+    /// meets its chain exactly in position, and in tangent plane (G1) or normal curvature (G2) with
+    /// the faces beside it, exactly where the neighbour allows and as measured otherwise
+    /// ([`TSeam`]). `ts` is in the targets' and the curves' coordinates.
     ///
     /// # Errors
     ///
     /// The kernel's refusal, naming its cause: a closed chain, chains that do not meet at a corner
     /// of the sheet, a sheet that would wrap around the outside of a corner, an edge pick off the
     /// target, a side of the sheet tied twice (through two of its chart sides), and what
-    /// [`TSplines::tspline_attach_rule`] refuses.
+    /// [`TSplines::tspline_attach_rule`] refuses; for curves, G1 or G2, curves that leave a gap,
+    /// branch or close on themselves (naming the curves by their labels), and a traced
+    /// intersection curve.
     fn tspline_attached_sheet(&self, ts: &TSplineDef, ties: &[TTie<'_, Self::Form>]) -> Result<TAttached<Self::Form>, Self::Error>;
     /// `ts` as a surface body: an open shell of faces whose normals follow `∂S/∂s × ∂S/∂t`. With
     /// `one_face`, the grid lines are first carried across so the sheet is one tensor face.

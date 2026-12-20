@@ -803,6 +803,13 @@ fn a_flat_cage_is_its_rectangle_with_a_hidden_frame() {
 /// leaves the edge where it was. Grid lines −1…5 each way, vertex (i, j) number 7j + i: the corner
 /// is vertex (1, 1), number 8; the edge point (2, 0) is (3, 1), number 10; the point inside it is
 /// (3, 2), number 17.
+///
+/// With weights other than 1 the rule is homogeneous (`edge_shares`, design Part 2 W2): the edge's
+/// weighted point at `(2, 0)` gains `N ΔB_e`, `N = 2/3` the edge point's column's weight there and
+/// `ΔB_e` the change of its weighted point, and nothing from the point inside. So a lift by 10 of
+/// the edge point of weight `w_e` puts the edge at `z = 10 w_e N / D`, `D = Σ w_k B_k(2, 0)` the
+/// denominator there; doubling its weight puts it at `(S D + N B_e) / (D + N w_e)`, `S` the edge's
+/// point before; lifting the point inside or doubling its weight leaves the edge where it was.
 #[test]
 fn the_edge_is_the_curve_of_the_cage_edge_points() {
     let ts = cage([4, 4]);
@@ -814,6 +821,34 @@ fn the_edge_is_the_curve_of_the_cage_edge_points() {
             "vertex {k}: the edge at ({s}, 0) is at {p:?}, not z = {z}"
         );
     }
+
+    let weights: Vec<f64> = (0..ts.points().len())
+        .map(|k| 0.5 + 0.25 * (k % 5) as f64)
+        .collect();
+    let heavy = TSpline::new(ts.mesh().clone(), [3, 3], &ts.points(), &weights).unwrap();
+    let n = 2.0 / 3.0;
+    let d: f64 = (0..weights.len())
+        .map(|k| weights[k] * heavy.blending(k, 2.0, 0.0).unwrap())
+        .sum();
+    let before = heavy.eval(2.0, 0.0).unwrap();
+    let z = lifted(&heavy, 10, up).eval(2.0, 0.0).unwrap().z;
+    let want = 10.0 * weights[10] * n / d;
+    assert!((z - want).abs() < 1e-12, "the edge at z = {z}, not {want}");
+    assert!(lifted(&heavy, 17, up).eval(2.0, 0.0).unwrap().z.abs() < 1e-12);
+    let doubled = |k: usize| {
+        let r = heavy.weighted_by(&[k], WeightChange::By(2.0)).unwrap();
+        let mut points = heavy.points();
+        for &(f, p) in &r.moved {
+            points[f] = p;
+        }
+        TSpline::new(heavy.mesh().clone(), [3, 3], &points, &r.weights).unwrap()
+    };
+    let b = heavy.homogeneous()[10];
+    let want = (before * d + b.xyz() * n) / (d + n * b.w);
+    let got = doubled(10).eval(2.0, 0.0).unwrap();
+    assert!(max_coord(got - want) < 1e-12, "{got:?}, not {want:?}");
+    let got = doubled(17).eval(2.0, 0.0).unwrap();
+    assert!(max_coord(got - before) < 1e-12, "{got:?}, not {before:?}");
 }
 
 /// Splitting a square puts a cross in it and nowhere else: its middle and a point on each side, 5
@@ -2061,7 +2096,9 @@ fn star_cages_join_smoothly_and_evaluate_on_their_faces() {
 /// the surface there: the clamped corner's only function), to the two corner coefficients' counted
 /// bounds and the test's subtractions. A split outside the rings is a plain split; a split in them
 /// splits the rings round the star point (its spacing halves, the result is analysis-suitable and
-/// keeps (Z)), and merging them back gives the cage back bit for bit.
+/// keeps (Z)), and merging them back gives the cage back bit for bit, on a cage whose weights are
+/// not 1 (from 0.9 to 1.1; design Part 2 W6: a split places its points' weights, a merge drops
+/// them and keeps every other weighted point as it was).
 #[test]
 fn moving_a_star_point_and_splitting_round_it() {
     let n = 5;
@@ -2110,14 +2147,21 @@ fn moving_a_star_point_and_splitting_round_it() {
     assert!(report.round_star.is_empty());
     assert_eq!(plain.star_points()[0].spacing, 1.0);
 
-    let (split, report) = base.split_squares_report(&[(0, [0.5, 0.5])]).unwrap();
+    let ctrl = base
+        .points()
+        .iter()
+        .enumerate()
+        .map(|(k, p)| HPoint::weighted(*p, 1.0 + 0.05 * ((k % 5) as f64 - 2.0)))
+        .collect();
+    let heavy = TSpline::from_charts([3, 3], &base.chart_defs(), base.joins(), ctrl).unwrap();
+    let (split, report) = heavy.split_squares_report(&[(0, [0.5, 0.5])]).unwrap();
     let after = split.star_points()[0];
     assert_eq!(report.round_star, vec![after.point]);
     assert_eq!(after.spacing, 0.5);
     assert!(split.is_analysis_suitable());
     let merged = split.merge_squares_in(&[(0, [0.25, 0.25])]).unwrap();
-    assert_eq!(merged.chart_defs(), base.chart_defs());
-    assert_eq!(merged.homogeneous(), base.homogeneous());
+    assert_eq!(merged.chart_defs(), heavy.chart_defs());
+    assert_eq!(merged.homogeneous(), heavy.homogeneous());
     // Merging squares of the rings that no ring split made is refused, naming the star point.
     let r = base.merge_squares_in(&[(0, [0.5, 0.5]), (0, [1.5, 0.5])]);
     assert!(
@@ -2309,17 +2353,15 @@ fn forced_lines_split_the_rings_first_counted_in_advance() {
     assert!(closed.is_analysis_suitable());
 }
 
-/// S16, S18, S15 and S29. A ring of coincident points (every star square's corner on the star
+/// S16 and S18. A ring of coincident points (every star square's corner on the star
 /// point) builds and says there is no tangent plane there. A linear star cage has no star squares
 /// (the `star_atlas` module notes): each chart is one face, and the square at the star point is
 /// bilinear, its middle the mean of its four corners to the rounding of a sum of four (`γ_8` of
 /// their magnitudes; the hat functions are exactly `1/2` at the middle). A split there is a plain
-/// split, a cage point then inside that square's side, and it builds. Weights that make a star
-/// face's weight coefficient `≤ 0` are refused at once, naming the star point by its number: FP's
-/// map is not convex (design §4.2), so the point whose doubled weight lowers a coefficient's weight
-/// most is raised until that weight is `−1` by linearity.
+/// split, a cage point then inside that square's side, and it builds. S15 and S29 are in
+/// [`a_ring_points_weight_range_is_its_nearest_limit`].
 #[test]
-fn degenerate_linear_and_heavy_star_cages() {
+fn degenerate_linear_and_star_cages() {
     let base = TSpline::polygon_cage(5, [40.0, 30.0], 3, 3).unwrap();
     let p = base.star_points()[0].point;
     let mut ctrl = base.homogeneous().to_vec();
@@ -2363,53 +2405,108 @@ fn degenerate_linear_and_heavy_star_cages() {
     let (split, report) = linear.split_squares_report(&[(0, [0.5, 0.5])]).unwrap();
     assert!(report.round_star.is_empty(), "no rings in a linear cage");
     assert_edges_pair(&split);
+}
 
-    let small = TSpline::polygon_cage(5, [40.0, 30.0], 2, 3).unwrap();
-    let rebuild =
-        |ctrl: Vec<HPoint>| TSpline::from_charts([3, 3], &small.chart_defs(), small.joins(), ctrl);
-    let least = |ts: &TSpline| {
-        ts.star_surface()
+/// `ts` with the picked points' weights times `f` (`weighted_by`), the frame points moved, built
+/// again.
+fn reweighted(ts: &TSpline, picks: &[usize], f: f64) -> SplineResult<TSpline> {
+    let r = ts.weighted_by(picks, WeightChange::By(f))?;
+    let mut points = ts.points();
+    for &(k, p) in &r.moved {
+        points[k] = p;
+    }
+    let ctrl = points
+        .iter()
+        .zip(&r.weights)
+        .map(|(p, w)| HPoint::weighted(*p, *w))
+        .collect();
+    TSpline::from_charts(ts.degree(), &ts.chart_defs(), ts.joins(), ctrl)
+}
+
+/// WT1 (design Part 2), with S15 and S29. A pentagon start of two spans per sector: the face point
+/// `(1, 1)` of chart 0 is a ring point of the star point and the point inside the edge points
+/// `(2, 1)` and `(1, 2)`, the frame points `(3, 1)` and `(1, 3)` beyond them. By hand: along each
+/// line the knots are even, `[1, 2, 3, 3, 3]`, `[0, 1, 2, 3, 3]` and `[−1, 0, 1, 2, 3]` for the
+/// frame, edge and inner points, so at the edge `u = 2` their cubics are `1/4`, `7/12` and `1/6`, and
+/// the frame point takes `b = −(1/6)/(1/4) = −2/3` of the inner weight's change: scaling its weight
+/// 1 by `f` leaves those two frame weights at `1 − 2/3 (f − 1)`, which reaches the least weight
+/// `1/8` at `f − 1 = (7/8)(3/2) = 21/16`, `f = 37/16`. The corner frame `(3, 3)` takes `b` of `(3, 1)`'s
+/// change, `1 + 4/9 (f − 1)`, in the range for `f` from `1 − 63/32 < 0` to `1 + 63/4`; the two
+/// frame weights reach 8 only at `f = 1 − 21/2 < 0`; the picked weight `f` itself is in the range
+/// for `f` from `1/8` to `8`. So the weights' range bounds `f` to `[1/8, 37/16]`. Each star face's
+/// weight coefficient is affine in `f` (FP's map is linear in the cage weights), so its root follows
+/// from its values at `f = 1` and `f = 17/16`, read from two builds. The range's ends are the nearer
+/// limits, each to the rounding the range certifies: a factor at either end is accepted and builds,
+/// one a millionth past it is refused, by a weight outside the range (naming the point, or for a
+/// frame point the edge point beyond which it lies) or, naming the star point, by a star face's
+/// weight (S15, S29: FP's map is not convex, design §4.2).
+#[test]
+fn a_ring_points_weight_range_is_its_nearest_limit() {
+    let ts = TSpline::polygon_cage(5, [40.0, 30.0], 2, 3).unwrap();
+    let mesh = ts.chart_mesh(0).unwrap();
+    let at = |ij: (usize, usize)| {
+        let v = mesh.vertices().iter().position(|&x| x == ij).unwrap();
+        ts.chart_points(0).unwrap()[v]
+    };
+    let k = at((1, 1));
+    let least = |t: &TSpline| -> Vec<f64> {
+        t.star_surface()
             .unwrap()
             .faces
             .iter()
             .flat_map(|f| f.net.iter().flatten().map(|h| h.w))
-            .fold(f64::INFINITY, f64::min)
+            .collect()
     };
-    let star = format!("star point {}", small.star_points()[0].point);
-    let refused = |r: SplineResult<TSpline>| match r {
-        Err(SplineError::Unsupported(m)) => {
-            assert!(
-                m.contains("not provably positive") && m.contains(&star),
-                "{m}"
-            );
-            true
-        }
-        Err(e) => panic!("{e}"),
-        Ok(_) => false,
-    };
-    let mut lowest = (1.0, 0);
-    for i in 0..small.homogeneous().len() {
-        let mut ctrl = small.homogeneous().to_vec();
-        ctrl[i] = ctrl[i] * 2.0;
-        let r = rebuild(ctrl);
-        if let Ok(ts) = &r {
-            let l = least(ts);
-            if l < lowest.0 {
-                lowest = (l, i);
-            }
-        } else {
-            assert!(refused(r));
-            return;
+    let (w0, w1) = (
+        least(&ts),
+        least(&reweighted(&ts, &[k], 17.0 / 16.0).unwrap()),
+    );
+    let (mut star_hi, mut star_lo) = (f64::INFINITY, 0.0_f64);
+    for (a, b) in w0.iter().zip(&w1) {
+        let slope = (b - a) * 16.0;
+        if slope < 0.0 {
+            star_hi = star_hi.min(1.0 + a / -slope);
+        } else if slope > 0.0 {
+            star_lo = star_lo.max(1.0 - a / slope);
         }
     }
-    let (l, i) = lowest;
+    let hi = star_hi.min(37.0 / 16.0);
+    let lo = star_lo.max(MIN_WEIGHT);
+    let range = ts.weight_range(&[k]).unwrap();
     assert!(
-        l < 1.0,
-        "no coefficient's weight fell when one cage weight rose"
+        range.max <= hi * (1.0 + 1e-10) && range.max >= hi * (1.0 - 1e-9),
+        "{range:?} against {hi} (star faces {star_hi})"
     );
-    let mut ctrl = small.homogeneous().to_vec();
-    ctrl[i] = ctrl[i] * (1.0 + 2.0 / (1.0 - l));
-    assert!(refused(rebuild(ctrl)), "the weights were not refused");
+    assert!(
+        range.min >= lo * (1.0 - 1e-10) && range.min <= lo * (1.0 + 1e-9),
+        "{range:?} against {lo} (star faces {star_lo})"
+    );
+    let star = format!("star point {}", ts.star_points()[0].point);
+    let edges = [at((2, 1)), at((1, 2))].map(|e| format!("point {e} at"));
+    let refused = |r: SplineResult<TSpline>| match r {
+        Err(SplineError::Unsupported(m)) => {
+            m.contains("not provably positive") && m.contains(&star)
+        }
+        Err(SplineError::Invalid(m)) => {
+            m.contains("outside 1/8 to 8")
+                && (m.contains(&format!("point {k} at")) || edges.iter().any(|e| m.contains(e)))
+        }
+        _ => false,
+    };
+    assert!(reweighted(&ts, &[k], range.max).is_ok());
+    assert!(reweighted(&ts, &[k], range.min).is_ok());
+    assert!(
+        refused(reweighted(&ts, &[k], hi * (1.0 + 1e-6))),
+        "past {hi}"
+    );
+    assert!(
+        refused(reweighted(&ts, &[k], lo * (1.0 - 1e-6))),
+        "below {lo}"
+    );
+    assert!(
+        ts.weight_range(&[ts.star_points()[0].point, k, k]).is_err(),
+        "a point picked twice"
+    );
 }
 
 /// The sheet's sides and the star points as `net` lists them: a pentagon start has ten sheet sides,

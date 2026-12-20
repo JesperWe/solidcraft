@@ -4211,9 +4211,9 @@ pub enum FeatureKind {
     /// (`surface.tspline`, #446): a T-spline, saved whole ([`crate::tspline_surface`]).
     SurfaceTspline {
         definition: Box<crate::tspline_surface::Definition>,
-        /// Sides of the cage tied to edge chains of other bodies, at most one per side
-        /// ([`crate::tspline_surface::Attachment`]). Saved only when there is one; a sheet without
-        /// one is built as it always was.
+        /// Sides of the cage tied to edge chains of other bodies or to sketch curves, at most one
+        /// per side ([`crate::tspline_surface::Attachment`]). Saved only when there is one; a sheet
+        /// without one is built as it always was.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         attached: Vec<crate::tspline_surface::Attachment>,
     },
@@ -9781,7 +9781,8 @@ impl Document {
         }
     }
 
-    /// Delete features `ids` and the features whose sketches they are, and a deleted flange's
+    /// Delete features `ids` and the features whose sketches they are (but a T-spline Surface
+    /// whose sides run along them: [`FeatureKind::deleted_with_sketches`]), and a deleted flange's
     /// profile sketch that nothing else uses. Returns every deleted id, `ids` first.
     pub(crate) fn delete_features(&mut self, ids: &[u64]) -> Result<Vec<u64>> {
         let mut gone: Vec<u64> = Vec::with_capacity(ids.len());
@@ -9796,7 +9797,7 @@ impl Document {
         let dependants: Vec<u64> = self
             .features
             .iter()
-            .filter(|f| !gone.contains(&f.id) && f.kind.input_sketches().iter().any(|sketch| gone.contains(sketch)))
+            .filter(|f| !gone.contains(&f.id) && f.kind.deleted_with_sketches().iter().any(|sketch| gone.contains(sketch)))
             .map(|f| f.id)
             .collect();
         gone.extend(dependants);

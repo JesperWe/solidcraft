@@ -8,7 +8,10 @@
 //! corner). On sheets of several charts (step 2, M3): a polygon's side across its join (S14), a
 //! chain vertex on the join, a compatible corner at a polygon's vertex, and G2 next to a star
 //! point, C2 onto its faces (S13). For filled sheets (step 3): a ring's closed side round a circle,
-//! its wrap pair one curve, and a stop pinning a chain vertex to a join.
+//! its wrap pair one curve, and a stop pinning a chain vertex to a join. A side tied to sketch
+//! curves at Touch beside a Tangent edge side, and its refusal at Tangent (attach to curves, T1).
+//! A hexagon's side to either half of a pipe split along its length, at G0, G1 and G2 (the
+//! owner's report: the halves mirror in shape, not in parametrisation).
 
 // Test oracles: closed forms and measures of the result, not ops geometry.
 #![allow(clippy::disallowed_methods)]
@@ -24,6 +27,7 @@ use solidcore_nurbs::spline::HPoint;
 use solidcore_nurbs::tspline::attach::StopPin;
 use solidcore_nurbs::tspline::{ChartDef, Join, Segment};
 use std::f64::consts::PI;
+use std::fmt::Write as _;
 
 /// The record edge between the vertices at `a` and `b`, and whether it runs from `a` to `b`.
 fn edge_between(rec: &Brep, a: [f64; 3], b: [f64; 3]) -> (usize, bool) {
@@ -1508,4 +1512,364 @@ fn an_open_box_rim_takes_four_corners_in_the_degenerate_band() {
         assert_eq!(sides, 12, "G{order}");
         assert!(gap < 1e-9, "G{order}: faces part by {gap}");
     }
+}
+
+/// T1 (attach to curves, design Part 1 §9). The cage in the plane `x = 0`, its `s` along `+y` and
+/// its `t` down `−z`; `S0` at G1 to the box's front left edge, down from its top corner at the
+/// origin, so the sheet continues the box's left face (`x = 0`); `T0` at G0 to two curves picked in
+/// reverse order: a 3D cubic spline of two Bézier pieces (each on `[0, 1]`, so the second is moved
+/// on to `[1, 2]` when they are joined), given from its far end, and a rational quarter circle in
+/// the plane `x = 0` from the box's corner, up to where the spline starts `1e-7` away. The chain
+/// is put end to end and turned to run from the corner (ordering, orientation, the join
+/// tolerance); one picked curve makes one strip, so the faces along `T0` are the corner face and
+/// two strips; the side lies on both curves at every station, to the half gap at their joint
+/// (their ends made one point there); the corner is shared and both sides hold there (the arc
+/// leaves the corner along `+y`, in the left face's plane); `S0`'s G1 is exact. The same curves
+/// at Tangent are refused: a curve has no faces beside it.
+#[test]
+fn a_side_follows_picked_curves_at_touch_beside_a_tangent_edge_side() {
+    let rec = block();
+    let (e, r) = edge_between(&rec, [0.0, 0.0, 0.0], [0.0, 0.0, -10.0]);
+    let flat = TSpline::flat_cage([10.0, 5.0], [4, 2], 3).unwrap();
+    let points: Vec<solidcore_record::Vec3> = flat
+        .points()
+        .iter()
+        .map(|p| solidcore_record::Vec3::new(0.0, p.x, -2.0 * p.y))
+        .collect();
+    let cage = TSpline::new(flat.mesh().clone(), flat.degree(), &points, &flat.weights()).unwrap();
+    let arc = Curve::Circle {
+        frame: RecordFrame {
+            origin: [0.0, 0.0, 5.0],
+            x_axis: [0.0, 1.0, 0.0],
+            y_axis: [0.0, 0.0, 1.0],
+        },
+        radius: 5.0,
+    };
+    let start = [0.0, 5.0, 5.0 + 1e-7];
+    let (b1, b2, mid) = ([0.0, 5.0, 6.5], [0.3, 6.5, 7.5], [0.5, 7.5, 7.8]);
+    let (c1, c2, far) = ([0.7, 8.5, 8.1], [0.8, 9.5, 8.0], [0.8, 10.0, 7.5]);
+    let bezier = |points: Vec<[f64; 3]>| {
+        (
+            Curve::Spline {
+                knots: vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
+                points,
+            },
+            [0.0, 1.0],
+        )
+    };
+    let spline = vec![
+        bezier(vec![far, c2, c1, mid]),
+        bezier(vec![mid, b2, b1, start]),
+    ];
+    let curves = vec![spline, vec![(arc, [-PI / 2.0, 0.0])]];
+    let s0 = Tie {
+        side: Side::S0,
+        order: 1,
+        target: &rec,
+        chain: vec![(e, r)],
+        pins: Vec::new(),
+    };
+    let t0 = |order: usize| CurveTie {
+        side: Side::T0,
+        order,
+        curves: curves.clone(),
+        tolerance: 1e-5,
+    };
+    assert_eq!(
+        curve_chain(&t0(0)).unwrap(),
+        Ok(vec![(0, true), (1, false)]),
+        "from the spline's free end, the arc run backwards"
+    );
+    let ties = [(0, Tied::Edges(s0.clone())), (0, Tied::Curves(t0(0)))];
+    let out = attached_sheet_tied(&cage, &ties, &[]).unwrap();
+    let (edge, touch) = (&out.seams[0], &out.seams[1]);
+    assert_eq!((edge.side, touch.side), (Side::S0, Side::T0));
+    assert!(
+        edge.exact && edge.gap < 1e-9 && edge.angle < 1e-7,
+        "S0 holds G1 exactly: {edge:?}"
+    );
+    assert!(
+        touch.exact && touch.gap <= 1e-7,
+        "T0 lies on its curves: {touch:?}"
+    );
+    let (Some(a), Some(b)) = (edge.corners[0], touch.corners[0]) else {
+        panic!("the corner of S0 and T0 is shared: {edge:?}, {touch:?}");
+    };
+    assert!(a.full() && b.full(), "{a:?}, {b:?}");
+    assert_eq!(
+        along_t0(&out).len(),
+        3,
+        "the corner face and one strip per picked curve"
+    );
+    let ties = [(0, Tied::Edges(s0)), (0, Tied::Curves(t0(1)))];
+    let refused = attached_sheet_tied(&cage, &ties, &[]).unwrap_err();
+    assert!(
+        matches!(refused, Error::Refused { reason, .. } if reason.contains("side T0") && reason.contains("no faces beside")),
+        "Tangent to curves: {refused:?}"
+    );
+}
+
+// ---- the halves of a pipe split along its length (owner's report, 2026-12-20) -----------------
+
+/// How far below z = 0 the owner's flat hexagon (`TSpline2`) lies.
+const HEXAGON_DROP: f64 = 4.241948793884578;
+
+/// The owner's hexagon: the cubic hexagon start of 2 spans a kite, its sides 20 long, lowered to
+/// z = −[`HEXAGON_DROP`]. Kite 0's `T1` runs from the side's middle `(−10√3, 0)` to the vertex
+/// `(−10√3, 10)`; its run goes on into kite 1's `S1`, so it is the whole side along x = −10√3, from
+/// y = −10 to 10.
+fn hexagon() -> TSpline {
+    let ts = TSpline::polygon_cage(6, [40.0, 40.0], 2, 3).unwrap();
+    let lowered: Vec<solidcore_record::Vec3> = ts
+        .points()
+        .iter()
+        .map(|p| solidcore_record::Vec3::new(p.x, p.y, p.z - HEXAGON_DROP))
+        .collect();
+    let ctrl = solidcore_nurbs::tspline::weighted_points(&lowered, &ts.weights()).unwrap();
+    TSpline::from_charts(ts.degree(), &ts.chart_defs(), ts.joins(), ctrl).unwrap()
+}
+
+/// The chain of `rec`'s edges at x = −20 from its vertex at y = 10 to the one at y = −10 (a pipe
+/// half's end arc), each with whether the chain runs along the edge's own direction.
+fn end_arc(rec: &Brep) -> Vec<(usize, bool)> {
+    let near = |p: [f64; 3], q: [f64; 3]| (0..3).all(|k| (p[k] - q[k]).abs() < 1e-6);
+    let at = |v: u32| rec.vertices[v as usize].point;
+    let on_end = |e: &Edge| {
+        e.vertices[0] != e.vertices[1] && e.vertices.iter().all(|&v| (at(v)[0] + 20.0).abs() < 1e-6)
+    };
+    let (mut from, goal) = ([-20.0, 10.0, 0.0], [-20.0, -10.0, 0.0]);
+    let mut chain: Vec<(usize, bool)> = Vec::new();
+    while !near(from, goal) {
+        let next = rec.edges.iter().enumerate().find_map(|(i, e)| {
+            if chain.iter().any(|&(c, _)| c == i) || !on_end(e) {
+                return None;
+            }
+            let [v0, v1] = e.vertices;
+            if near(at(v0), from) {
+                Some((i, true, at(v1)))
+            } else if near(at(v1), from) {
+                Some((i, false, at(v0)))
+            } else {
+                None
+            }
+        });
+        let (i, runs, to) = next.unwrap_or_else(|| panic!("no edge of the end arc from {from:?}"));
+        chain.push((i, runs));
+        from = to;
+        assert!(chain.len() <= 8, "the end arc does not reach y = -10");
+    }
+    chain
+}
+
+/// The owner's pipe, its two halves: a sheet cylinder of radius 10 round the x axis from x = −50
+/// to −20, extruded from a whole circle drawn from `+y` about `+x` (a sketch circle on a plane
+/// parallel to YZ), split along its length by the plane z = 0, as the owner's Split cut it: both
+/// halves on one cylinder's parametrisation, cut where its circle passes y = ±10 (at its start,
+/// and half way round). Each half's name ("top", "bottom": the side of z = 0 its end arc lies
+/// on), its record and the chain of its end arc at x = −20. Where the split fails, the halves are
+/// the half circles extruded on their own, on the same parametrisation, and the note says so.
+/// Each half of the split pipe: its name, its record and the chain of its end arc.
+type PipeHalf = (&'static str, Brep, Vec<(usize, bool)>);
+
+fn pipe_halves() -> (Vec<PipeHalf>, String) {
+    let arc = |start: f64, end: f64| Profile::Arc {
+        center: [-50.0, 0.0, 0.0],
+        axis: [1.0, 0.0, 0.0],
+        reference: [0.0, 1.0, 0.0],
+        radius: 10.0,
+        start,
+        end,
+    };
+    let wall = |profile: Profile| {
+        extrude(
+            &[profile],
+            [1.0, 0.0, 0.0],
+            30.0,
+            0.0,
+            DraftCorner::Round,
+            false,
+        )
+        .unwrap()
+    };
+    let square = [
+        [-60.0, -20.0, 0.0],
+        [0.0, -20.0, 0.0],
+        [0.0, 20.0, 0.0],
+        [-60.0, 20.0, 0.0],
+    ];
+    let lines: Vec<Profile> = (0..4)
+        .map(|i| Profile::Line {
+            start: square[i],
+            end: square[(i + 1) % 4],
+        })
+        .collect();
+    let plane = crate::sweep::planar_faces(&lines).unwrap();
+    let own = || vec![wall(arc(0.0, PI)), wall(arc(PI, 2.0 * PI))];
+    let (parts, note) = match crate::trim::split_sheet(&wall(arc(0.0, 2.0 * PI)), &plane) {
+        Ok(parts) if parts.len() == 2 => (parts, "the whole pipe split by z = 0".to_string()),
+        Ok(parts) => (
+            own(),
+            format!(
+                "the split gave {} parts, so each half circle is extruded on its own",
+                parts.len()
+            ),
+        ),
+        Err(e) => (
+            own(),
+            format!("the split failed ({e}), so each half circle is extruded on its own"),
+        ),
+    };
+    let mut out = Vec::new();
+    for part in &parts {
+        let rec = part.to_record().unwrap().0;
+        let chain = end_arc(&rec);
+        let (c, _) = edge_curve(&rec.edges[chain[0].0]).unwrap();
+        let (a, b) = c.param_bounds();
+        let mid = c.derivs((a + b) / 2.0, Span::Left, 0).unwrap()[0];
+        let name = if mid.z > 0.0 { "top" } else { "bottom" };
+        out.push((name, rec, chain));
+    }
+    out.sort_by_key(|h| h.0 != "top");
+    (out, note)
+}
+
+/// The variant name of a record value.
+fn kind<T: std::fmt::Debug>(x: &T) -> String {
+    format!("{x:?}")
+        .split([' ', '{', '('])
+        .next()
+        .unwrap_or_default()
+        .to_string()
+}
+
+/// A record curve's knots, or its kind.
+fn curve_knots(c: &Curve) -> String {
+    match c {
+        Curve::Spline { knots, .. } | Curve::RationalSpline { knots, .. } => format!("{knots:?}"),
+        other => kind(other),
+    }
+}
+
+/// A record surface's knots, or its kind.
+fn surface_knots(s: &Surface) -> String {
+    match s {
+        Surface::Spline {
+            u_knots, v_knots, ..
+        }
+        | Surface::RationalSpline {
+            u_knots, v_knots, ..
+        } => format!("u {u_knots:?}, v {v_knots:?}"),
+        other => kind(other),
+    }
+}
+
+/// A pcurve's end points (u, v) and its knots.
+fn pcurve_ends(c: &Curve2) -> String {
+    let (knots, ends) = match c {
+        Curve2::Spline { knots, points } => {
+            (knots, [points.first().copied(), points.last().copied()])
+        }
+        Curve2::RationalSpline { knots, homogeneous } => {
+            let flat = |p: Option<&[f64; 3]>| p.map(|&[u, v, w]| [u / w, v / w]);
+            (knots, [homogeneous.first(), homogeneous.last()].map(flat))
+        }
+    };
+    format!("{ends:?} on {knots:?}")
+}
+
+/// What a half's record says of its end arc, for the failure message: per edge its interval,
+/// its knots (its NURBS form's), its tolerance, and per use its face, the loop's way along it,
+/// its pcurve's ends and the face's knots and domain.
+fn arc_record(rec: &Brep, chain: &[(usize, bool)]) -> String {
+    let mut out = String::new();
+    for &(e, runs) in chain {
+        let edge = &rec.edges[e];
+        write!(
+            out,
+            "\n    edge {e} ({}, the chain runs along it: {runs}): interval {:?}, knots {}, tolerance {:e} (body {:e})",
+            kind(&edge.curve),
+            edge.interval,
+            curve_knots(edge.parameters()),
+            edge.tolerance,
+            rec.tolerance
+        )
+        .unwrap();
+        for u in &edge.uses {
+            let face = &rec.faces[u.face as usize];
+            let Loop::Edges { edges } = &face.loops[u.r#loop as usize] else {
+                continue;
+            };
+            let used = &edges[u.position as usize];
+            write!(
+                out,
+                "\n      on face {} ({}): forward {}, pcurve {}, face knots {}, domain {:?}",
+                u.face,
+                kind(&face.surface),
+                used.forward,
+                pcurve_ends(&used.pcurve),
+                surface_knots(face.parameters()),
+                face.domain
+            )
+            .unwrap();
+        }
+    }
+    out
+}
+
+/// The owner's report (2026-12-20): the hexagon's side attached to the end arc of either half of
+/// a pipe split along its length (X1: an iso line of the cylinder's NURBS form; at G0 the edge's
+/// own curve). The halves are mirror images in shape, though not in parametrisation, and every
+/// half and order must behave alike: one half failed at G0 ("status 1001"), the other at G2 (the
+/// weights' halving bound), while their mirror images built. Each of the six cases must build and
+/// hold exactly; the failure message lists every case's outcome and what the records say of the
+/// end arcs.
+#[test]
+fn a_side_attaches_to_either_half_of_a_split_pipe_at_every_order() {
+    let ts = hexagon();
+    let (halves, note) = pipe_halves();
+    let mut lines = vec![format!("the halves: {note}")];
+    let mut fine = halves.len() == 2;
+    for (name, rec, chain) in &halves {
+        lines.push(format!("{name} half:{}", arc_record(rec, chain)));
+        for order in 0..=2 {
+            let tie = Tie {
+                side: Side::T1,
+                order,
+                target: rec,
+                chain: chain.clone(),
+                pins: Vec::new(),
+            };
+            match attached_sheet_on(&ts, &[(0, tie)]) {
+                Ok(out) => {
+                    let s = &out.seams[0];
+                    let holds = s.exact
+                        && s.gap < 1e-9
+                        // The angle is read from the cosine of two unit normals that agree to
+                        // rounding: acos(1 − u) ≈ √(2u) ≈ 1.5e-8 for u = 2⁻⁵³·2, so no bound below
+                        // that can hold; 1e-7, as the other attach tests use.
+                        && (order < 1 || s.angle < 1e-7)
+                        && (order < 2 || s.curvature < 1e-7);
+                    fine &= holds;
+                    lines.push(format!(
+                        "  G{order}: {} (exact {}, gap {:.1e}, angle {:.1e}, curvature jump {:.1e}, join mismatch {:.1e})",
+                        if holds { "builds and holds" } else { "builds but does not hold" },
+                        s.exact,
+                        s.gap,
+                        s.angle,
+                        s.curvature,
+                        s.join_mismatch
+                    ));
+                }
+                Err(e) => {
+                    fine = false;
+                    lines.push(format!("  G{order}: refused: {e}"));
+                }
+            }
+        }
+    }
+    assert!(
+        fine,
+        "a side attached to each half of the split pipe:\n{}",
+        lines.join("\n")
+    );
 }

@@ -58,6 +58,7 @@ mod refine;
 pub mod sheet;
 pub mod star;
 mod star_atlas;
+mod weight;
 
 pub use atlas::{AddedLine, ChartDef, Join, MAX_CHARTS, MAX_POINTS, MAX_VALENCE};
 pub use cage::CageSquare;
@@ -70,6 +71,7 @@ pub use mesh::MAX_GRID_POINTS;
 pub use mesh::MAX_INDEX_LINES;
 pub use refine::Cut;
 pub use star_atlas::{SheetSide, SplitReport, StarPoint};
+pub use weight::{Reweighted, WeightChange, WeightRange, MAX_WEIGHT, MIN_WEIGHT};
 
 /// Why a T-spline could not be built or used: the categories of the parameter-line maths it
 /// shares its knot insertion with.

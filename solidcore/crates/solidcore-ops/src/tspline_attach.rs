@@ -25,7 +25,17 @@
 //!    orientation.
 //! 4. Per side, its plan (`side_plan`) over the side's pieces, one per stretch between chain
 //!    vertices and the corner faces' ends, with the free row's vector and one cage span of fade
-//!    at each piece end; its ends where the adjacent side is attached too are corners. Then each
+//!    at each piece end; its ends where the adjacent side is attached too are corners. A piece's
+//!    ends in the field's parameter (the affine image of its side range, the field's own ends
+//!    included) move onto a knot of the field's curve they lie a sliver short of or past, when the
+//!    curve between lies within the edge's tolerance (or its body's, the larger; a curve chain's
+//!    tie tolerance) of the end (`chain::onto_knot`): a split's cut computed beside a joint of a
+//!    circle's arcs, or a join of the run mapped onto a symmetric arc's middle knot, would
+//!    otherwise leave a span of rounding size in the piece, whose derivatives are rounding
+//!    magnified, so which half of a split cylinder built depended on which side of the joint its
+//!    cut was rounded to. A piece end on a knot, or away from every knot, is kept bit for bit. A
+//!    kernel failure along a side that names no cause of its own is told in words naming the
+//!    side, with a tip, not as a bare status. Then each
 //!    corner of two attached sides solved from both plans (`corner_solve`, the T side as `a`):
 //!    one corner point, the conditions the two neighbours share, C2 fades of what no surface
 //!    holds (M2). Then each side's rows (`side_rows`), and the pieces' `T_0` end points made one
@@ -109,13 +119,29 @@
 //! that are kinks of the loop, with the loop's G0 bisector there, which the G1/G2 cross direction
 //! follows (design §5.5).
 //!
+//! **Sides tied to sketch curves** ([`attached_sheet_tied`], [`CurveTie`]; attach to curves,
+//! design Part 1 §5.1). A side may follow a chain of sketch curves, planar or 3D, in place of a
+//! body's edges, at Touch (G0) only: a curve has no faces beside it, so a tie above G0 is refused
+//! before anything is built. Each picked curve's record pieces are read as exact splines on their
+//! intervals (as an edge's curve is, `record_curve`) and joined into one spline
+//! (`chain::join_pieces`), so one picked curve gives one strip; the curves are put end to end by
+//! `chain::curve_order` within the tie's tolerance (a branch, a gap or a closed chain refused,
+//! naming the curves; [`curve_chain`] gives the same answer to a caller that names them its own
+//! way), and the side's ends paired with the chain's ends as an edge chain's. The chain's ends are
+//! points with the tie's tolerance, so a corner with an edge side meets within the larger of that
+//! and the edge's vertex tolerance. The field is the curve alone (`FieldKind::None`), as at G0 on
+//! an edge, and the seam's gap is measured from the curve to the sheet's strips at the same stations
+//! (the kernel's `gap_over_surface`). A closed run (a ring's side) is not tied to curves yet.
+//!
 //! Not upstream. Deviations: none (no upstream counterpart). A rational pcurve is not read as
 //! an iso line (its edge is then classified by its surface kind). A converted conic's spline
 //! parameter is its angle only at its knots, so a sampled field reads the pcurve at the angle
 //! `chain::conic_angle` gives; the seam is measured over the same fractions of the edge's
 //! interval. An edge on a traced intersection curve is refused: it has no exact spline form.
 
+use solidcore::geom::extent1d::Extent1d;
 use solidcore::kernel::CancelToken;
+use solidcore::nurbs::b_spline_curve::BSplineCurve;
 use solidcore::nurbs::b_spline_surface::BSplineSurface;
 use solidcore::nurbs::crv_basic::Curve as NurbsCurve;
 use solidcore::nurbs::geom::Rectangle;
@@ -137,7 +163,7 @@ use solidcore::nurbs::srf_attach::{CrossField, FieldKind, PieceTargets};
 use solidcore::nurbs::srf_basic::{Direction, Surface as Net};
 use solidcore::nurbs::srf_tool::p1::extract_patch;
 use solidcore::nurbs::srf_tool::p3::join;
-use solidcore::query::continuity::continuity_over_surfaces;
+use solidcore::query::continuity::{continuity_over_surfaces, gap_over_surface};
 use solidcore::query::edge_turn::{angle_between_deg, directions_aligned};
 use solidcore::SolidError;
 use solidcore::Vec3;
@@ -174,6 +200,66 @@ pub struct Tie<'a> {
     /// (index into `target.faces`) it continues. Edges not listed choose automatically.
     pub pins: Vec<(usize, usize)>,
 }
+
+/// One side tied to a chain of sketch curves, planar or 3D, in place of a body's edges (module
+/// notes): at Touch (G0) only.
+#[derive(Clone, Debug)]
+pub struct CurveTie {
+    /// The side tied.
+    pub side: Side,
+    /// The order: 0 (G0). An order above it is refused: a curve has no faces beside it.
+    pub order: usize,
+    /// The picked curves, in any order and either way round: each picked curve's pieces in order
+    /// along it, each a record curve on its interval, running on from where the one before ends.
+    pub curves: Vec<Vec<(Curve, [f64; 2])>>,
+    /// Where two picked curves meet, and two pieces of one curve: their ends within this. Also
+    /// the chain ends' tolerance where a corner is shared with another attached side.
+    pub tolerance: f64,
+}
+
+/// A tie by the source of its chain: a body's edges or sketch curves.
+#[derive(Clone, Debug)]
+pub enum Tied<'a> {
+    /// A chain of a body's edges.
+    Edges(Tie<'a>),
+    /// A chain of sketch curves.
+    Curves(CurveTie),
+}
+
+impl Tied<'_> {
+    /// The side tied.
+    #[must_use]
+    pub fn side(&self) -> Side {
+        match self {
+            Tied::Edges(t) => t.side,
+            Tied::Curves(c) => c.side,
+        }
+    }
+
+    /// The order: 0 (G0), 1 (G1) or 2 (G2).
+    #[must_use]
+    pub fn order(&self) -> usize {
+        match self {
+            Tied::Edges(t) => t.order,
+            Tied::Curves(c) => c.order,
+        }
+    }
+}
+
+impl<'a> From<Tie<'a>> for Tied<'a> {
+    fn from(t: Tie<'a>) -> Self {
+        Tied::Edges(t)
+    }
+}
+
+impl From<CurveTie> for Tied<'_> {
+    fn from(c: CurveTie) -> Self {
+        Tied::Curves(c)
+    }
+}
+
+/// Why picked curves make no open chain: re-exported from the kernel's `srf_attach::chain`.
+pub use solidcore::nurbs::srf_attach::chain::ChainBreak;
 
 /// One face of the attached sheet: a rectangle of the T-spline's (s, t) domain (`rect`) and its
 /// exact surface on it, `s` along the surface's u and `t` along its v, its sides keyed sheet-wide
@@ -318,6 +404,28 @@ pub fn attached_sheet_with(
     ties: &[(usize, Tie<'_>)],
     layouts: &[TieLayout],
 ) -> Result<AttachedSheet> {
+    let tied: Vec<(usize, Tied<'_>)> = ties
+        .iter()
+        .map(|(c, t)| (*c, Tied::Edges(t.clone())))
+        .collect();
+    attached_sheet_tied(ts, &tied, layouts)
+}
+
+/// [`attached_sheet_with`] with ties of either source (module notes): a body's edges, as
+/// [`Tie`], or sketch curves, as [`CurveTie`], at G0.
+///
+/// # Errors
+/// As [`attached_sheet_with`], and for a side tied to curves: an order above G0 (naming the side:
+/// no faces beside a curve), a run that goes round a loop (not built yet), curves whose chain
+/// closes on itself (naming the side), curves that branch or leave a gap (in owned words naming
+/// the curves by their places in [`CurveTie::curves`], as [`curve_chain`] answers), a piece's
+/// interval that is not finite and increasing, a traced intersection curve, and pieces of one
+/// curve that do not meet end to end ([`Error::Refused`], the kernel's).
+pub fn attached_sheet_tied(
+    ts: &TSpline,
+    ties: &[(usize, Tied<'_>)],
+    layouts: &[TieLayout],
+) -> Result<AttachedSheet> {
     let token = crate::cancel::current();
     let cancel = token.as_ref();
     cancelled()?;
@@ -354,17 +462,19 @@ pub fn attached_sheet_with(
     let mut plans = Vec::new();
     for i in 0..work.len() {
         cancelled()?;
-        plans.push(plan_of(&ruled, &work, i, cancel)?);
+        let plan = plan_of(&ruled, &work, i, cancel);
+        let w = work.get(i).ok_or(Error::Argument)?;
+        plans.push(plan.map_err(|e| explained_err(w, e))?);
     }
     let corners = solve_corners(&work, &plans, cancel)?;
     let mut targets = Vec::new();
     for ((plan, ends), w) in plans.iter().zip(&corners).zip(work.iter_mut()) {
         cancelled()?;
-        let mut t =
-            side_rows(plan, [ends[0].as_ref(), ends[1].as_ref()], cancel).map_err(status)?;
-        meet_at_vertices(&mut t.pieces).map_err(status)?;
+        let mut t = side_rows(plan, [ends[0].as_ref(), ends[1].as_ref()], cancel)
+            .map_err(|e| failed(w, e))?;
+        meet_at_vertices(&mut t.pieces).map_err(|e| failed(w, e))?;
         if let Some(k) = plan.wrap() {
-            meet_at_wrap(&mut t.pieces, k).map_err(status)?;
+            meet_at_wrap(&mut t.pieces, k).map_err(|e| failed(w, e))?;
         }
         w.wrap = plan.wrap();
         targets.push(t);
@@ -373,7 +483,7 @@ pub fn attached_sheet_with(
     // 5. the cage fit
     let mut jets = Vec::new();
     for (w, t) in work.iter().zip(&targets) {
-        jets.push(jets_of(&ruled, w, &t.pieces)?);
+        jets.push(jets_of(&ruled, w, &t.pieces).map_err(|e| explained_err(w, e))?);
     }
     let fits: Vec<RunFit<'_>> = work
         .iter()
@@ -386,7 +496,9 @@ pub fn attached_sheet_with(
     let mut made = Vec::new();
     for (w, t) in work.iter().zip(&targets) {
         cancelled()?;
-        made.push(exact_faces(&fitted, &sides, w, &t.pieces, cancel)?);
+        made.push(
+            exact_faces(&fitted, &sides, w, &t.pieces, cancel).map_err(|e| explained_err(w, e))?,
+        );
     }
     let (faces, nets, along, in_corner) = assemble(&fitted, &sides, &work, &made)?;
 
@@ -396,7 +508,8 @@ pub fn attached_sheet_with(
     for (((((_, tie), w), on), t), m) in ties.iter().zip(&work).zip(&along).zip(&targets).zip(&made)
     {
         cancelled()?;
-        let (mut seam, mut f) = measure_side(tie, w, t, &faces, &nets, &in_corner, on)?;
+        let (mut seam, mut f) = measure_side(tie, w, t, &faces, &nets, &in_corner, on)
+            .map_err(|e| explained_err(w, e))?;
         seam.join_mismatch = m.join_mismatch;
         seams.push(seam);
         flips.append(&mut f);
@@ -454,6 +567,12 @@ enum Cause {
     Order,
     /// Its weights stay non-positive past the halving bound.
     Weights,
+    /// It is tied to curves above G0: a curve has no faces beside it.
+    NoFaces,
+    /// Its chain of curves closes on itself.
+    CurvesClosed,
+    /// Its run goes round a loop, and its chain is of curves (not built yet).
+    CurvesRound,
 }
 
 /// A refusal on a sheet of several charts (`chart` given) in owned words that name the chart too:
@@ -537,18 +656,74 @@ fn side_refusal(side: Side, cause: Cause) -> Error {
         (Side::T0, Cause::Order) => "side T0: an order above G2 (G0 to G2)",
         (Side::T1, Cause::Order) => "side T1: an order above G2 (G0 to G2)",
         (Side::S0, Cause::Weights) => {
-            "side S0: the weights next to the side stay non-positive past the halving bound"
+            "side S0: the sheet cannot follow the face beside the edge this closely here: the strip next to the side would need negative weights, however thin it is made. Tip: attach this side with a lower continuity (Tangent instead of Curvature, or Touch), or move the sheet's points next to the side so the sheet already turns the way that face does"
         }
         (Side::S1, Cause::Weights) => {
-            "side S1: the weights next to the side stay non-positive past the halving bound"
+            "side S1: the sheet cannot follow the face beside the edge this closely here: the strip next to the side would need negative weights, however thin it is made. Tip: attach this side with a lower continuity (Tangent instead of Curvature, or Touch), or move the sheet's points next to the side so the sheet already turns the way that face does"
         }
         (Side::T0, Cause::Weights) => {
-            "side T0: the weights next to the side stay non-positive past the halving bound"
+            "side T0: the sheet cannot follow the face beside the edge this closely here: the strip next to the side would need negative weights, however thin it is made. Tip: attach this side with a lower continuity (Tangent instead of Curvature, or Touch), or move the sheet's points next to the side so the sheet already turns the way that face does"
         }
         (Side::T1, Cause::Weights) => {
-            "side T1: the weights next to the side stay non-positive past the halving bound"
+            "side T1: the sheet cannot follow the face beside the edge this closely here: the strip next to the side would need negative weights, however thin it is made. Tip: attach this side with a lower continuity (Tangent instead of Curvature, or Touch), or move the sheet's points next to the side so the sheet already turns the way that face does"
+        }
+        (Side::S0, Cause::NoFaces) => {
+            "side S0: it is tied to sketch curves, which have no faces beside them: Tangent (G1) and Curvature (G2) need a body's edges; keep Touch (G0)"
+        }
+        (Side::S1, Cause::NoFaces) => {
+            "side S1: it is tied to sketch curves, which have no faces beside them: Tangent (G1) and Curvature (G2) need a body's edges; keep Touch (G0)"
+        }
+        (Side::T0, Cause::NoFaces) => {
+            "side T0: it is tied to sketch curves, which have no faces beside them: Tangent (G1) and Curvature (G2) need a body's edges; keep Touch (G0)"
+        }
+        (Side::T1, Cause::NoFaces) => {
+            "side T1: it is tied to sketch curves, which have no faces beside them: Tangent (G1) and Curvature (G2) need a body's edges; keep Touch (G0)"
+        }
+        (Side::S0, Cause::CurvesClosed) => {
+            "side S0: its chain of curves closes on itself, and a side has two ends: split the curve in its sketch"
+        }
+        (Side::S1, Cause::CurvesClosed) => {
+            "side S1: its chain of curves closes on itself, and a side has two ends: split the curve in its sketch"
+        }
+        (Side::T0, Cause::CurvesClosed) => {
+            "side T0: its chain of curves closes on itself, and a side has two ends: split the curve in its sketch"
+        }
+        (Side::T1, Cause::CurvesClosed) => {
+            "side T1: its chain of curves closes on itself, and a side has two ends: split the curve in its sketch"
+        }
+        (Side::S0, Cause::CurvesRound) => {
+            "side S0: it goes round a loop, which a chain of sketch curves does not follow yet"
+        }
+        (Side::S1, Cause::CurvesRound) => {
+            "side S1: it goes round a loop, which a chain of sketch curves does not follow yet"
+        }
+        (Side::T0, Cause::CurvesRound) => {
+            "side T0: it goes round a loop, which a chain of sketch curves does not follow yet"
+        }
+        (Side::T1, Cause::CurvesRound) => {
+            "side T1: it goes round a loop, which a chain of sketch curves does not follow yet"
         }
     })
+}
+
+/// A side's chain of curves that is no open chain ([`ChainBreak`]), in owned words naming the
+/// curves by their places in [`CurveTie::curves`] (and the chart, on a sheet of several).
+fn chain_break(side: Side, chart: Option<usize>, b: &ChainBreak) -> Error {
+    let at = chart.map_or_else(String::new, |c| format!("chart {c}: "));
+    let words = match b {
+        ChainBreak::Gap {
+            curves: [a, c],
+            distance,
+        } => format!(
+            "{at}side {side:?}: curves {a} and {c} do not meet end to end ({distance} apart)"
+        ),
+        ChainBreak::Branch { curves } => format!(
+            "{at}side {side:?}: the picked curves do not make one chain: curves {curves:?} meet at one point"
+        ),
+        ChainBreak::Closed => return charted(chart, side_refusal(side, Cause::CurvesClosed)),
+        ChainBreak::Unreadable => return Error::Argument,
+    };
+    Error::Declined { kind: KIND, words }
 }
 
 /// The refusal of two chains that do not meet at the corner `[S side, T side]` of the sheet.
@@ -616,7 +791,40 @@ fn side_error_in(w: &SideWork, e: SolidError) -> Error {
         }
         _ => None,
     };
-    named.unwrap_or_else(|| status(e))
+    named.unwrap_or_else(|| failed(w, e))
+}
+
+/// A kernel error along a side as [`status`] types it, a bare status in words ([`explained`]).
+fn failed(w: &SideWork, e: SolidError) -> Error {
+    let words = e.to_string();
+    explained(w, status(e), &words)
+}
+
+/// A kernel failure along a side that names no cause of its own (a bare status, which a user
+/// cannot act on) in words naming the side (and its chart, on a sheet of several), with the
+/// kernel's own words `detail` and a tip; any other error as it is.
+fn explained(w: &SideWork, e: Error, detail: &str) -> Error {
+    if !e.is_generic_kernel_failure() {
+        return e;
+    }
+    let at = if w.atlas {
+        format!("chart {}: ", w.run.chart)
+    } else {
+        String::new()
+    };
+    Error::Declined {
+        kind: KIND,
+        words: format!(
+            "{at}side {:?}: the kernel could not build the sheet along this side ({detail}). Tip: attach the side with another continuity, or move the sheet's points next to the side nearer the edge; if it still fails, report it with the design",
+            w.side
+        ),
+    }
+}
+
+/// [`explained`] with the error's own words as the detail.
+fn explained_err(w: &SideWork, e: Error) -> Error {
+    let words = e.to_string();
+    explained(w, e, &words)
 }
 
 /// A record the kernel's evaluator cannot read.
@@ -642,10 +850,39 @@ struct Neighbour {
     into: Vec3,
 }
 
-/// One edge of a side's chain.
+/// What a link of a side's chain is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Link {
+    /// An edge (index into the target's edges).
+    Edge(usize),
+    /// A picked curve (index into [`CurveTie::curves`]).
+    Curve(usize),
+}
+
+/// An end of a link of a side's chain: a record vertex of an edge chain's target (index into its
+/// vertices), or a curve chain's point (its tolerance the tie's).
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum End {
+    Vertex(usize),
+    Point([f64; 3]),
+}
+
+/// A link of a tie's chain as read: its place in the chain as the tie gives it (an edge chain's
+/// order; a curve chain's order once put end to end), what it is, whether the chain runs along its
+/// own direction, and its ends in the chain's direction.
+#[derive(Clone, Copy)]
+struct ChainLink {
+    place: usize,
+    link: Link,
+    runs: bool,
+    from: End,
+    to: End,
+}
+
+/// One link (an edge or a curve) of a side's chain.
 struct EdgeWork {
-    /// The edge (index into the target's edges).
-    edge: usize,
+    /// The edge or curve.
+    link: Link,
     /// Whether the edge's own direction runs with the side.
     with_side: bool,
     /// The edge's interval.
@@ -657,7 +894,7 @@ struct EdgeWork {
     conic: bool,
     /// The middle of the interval.
     middle: f64,
-    /// The faces that use the edge, each once, in order.
+    /// The faces that use the edge, each once, in order (none for a curve).
     faces: Vec<usize>,
     /// The face continued (at G0, the first use, for measuring the gap).
     neighbour: Option<Neighbour>,
@@ -667,6 +904,9 @@ struct EdgeWork {
     field_range: [f64; 2],
     /// Whether the field's parameter runs with the side.
     field_with_side: bool,
+    /// How far a piece's end may move onto a knot of the field's curve (`chain::onto_knot`): an
+    /// edge's tolerance or its body's, the larger; a curve chain's tie tolerance.
+    tolerance: f64,
 }
 
 /// One tie as it is worked.
@@ -680,8 +920,8 @@ struct SideWork {
     edges: Vec<EdgeWork>,
     /// The side's parameter at the chain's vertices, its ends included (edges + 1 values).
     splits: Vec<f64>,
-    /// The record vertices at those parameters.
-    vertices: Vec<usize>,
+    /// The chain's ends and joints at those parameters.
+    vertices: Vec<End>,
     /// The ends of the side's pieces: the splits and the corner faces' ends, in order.
     breaks: Vec<f64>,
     /// The chain's interior vertices as the pieces cut them: per part of the run (its chart and
@@ -698,21 +938,27 @@ struct SideWork {
 
 /// The sides as `(chart, side, order)`, each named by its run (its lowest chart), refusing an
 /// order above G2.
-fn sides_of(ts: &TSpline, ties: &[(usize, Tie<'_>)]) -> Result<Vec<(usize, Side, usize)>> {
+fn sides_of(ts: &TSpline, ties: &[(usize, Tied<'_>)]) -> Result<Vec<(usize, Side, usize)>> {
     let mut out: Vec<(usize, Side, usize)> = Vec::new();
     let atlas = ts.chart_count() > 1;
     for (chart, t) in ties {
-        if t.order > 2 {
+        if t.order() > 2 {
             return Err(charted(
                 atlas.then_some(*chart),
-                side_refusal(t.side, Cause::Order),
+                side_refusal(t.side(), Cause::Order),
             ));
         }
-        let run = ts.sheet_run(*chart, t.side).map_err(|e| cage(&e))?;
+        if t.order() > 0 && matches!(t, Tied::Curves(_)) {
+            return Err(charted(
+                atlas.then_some(*chart),
+                side_refusal(t.side(), Cause::NoFaces),
+            ));
+        }
+        let run = ts.sheet_run(*chart, t.side()).map_err(|e| cage(&e))?;
         if out.iter().any(|&(c, s, _)| (c, s) == (run.chart, run.side)) {
             return Err(Error::Argument);
         }
-        out.push((run.chart, run.side, t.order));
+        out.push((run.chart, run.side, t.order()));
     }
     if out.is_empty() {
         return Err(Error::Argument);
@@ -750,10 +996,26 @@ fn conic(frame: &RecordFrame, radii: [f64; 2], interval: [f64; 2]) -> Result<(Nu
     Ok((c, true))
 }
 
-/// The edge's curve on its interval as an exact homogeneous spline with explicit weights, and
-/// whether it is a converted conic (its parameter then the record's only at its knots).
+/// An attached edge's refusal of a traced intersection curve.
+const TRACED_EDGE: &str =
+    "an attached edge on a traced intersection curve, which has no exact spline form";
+/// An attached curve's refusal of a traced intersection curve.
+const TRACED_CURVE: &str =
+    "an attached curve that is a traced intersection curve, which has no exact spline form";
+
+/// The edge's curve on its interval ([`record_curve`]).
 fn edge_curve(edge: &Edge) -> Result<(NurbsCurve, bool)> {
-    let [a, b] = edge.interval;
+    record_curve(edge.parameters(), edge.interval, TRACED_EDGE)
+}
+
+/// A record curve on `[a, b]` as an exact homogeneous spline with explicit weights, and whether
+/// it is a converted conic (its parameter then the record's only at its knots). A traced
+/// intersection curve is refused in the words `traced`.
+fn record_curve(
+    curve: &Curve,
+    [a, b]: [f64; 2],
+    traced: &'static str,
+) -> Result<(NurbsCurve, bool)> {
     let spline = |knots: &[f64], pts: Vec<CPoint>| -> Result<NurbsCurve> {
         let p = knots
             .len()
@@ -761,59 +1023,56 @@ fn edge_curve(edge: &Edge) -> Result<(NurbsCurve, bool)> {
             .ok_or(Error::Argument)?;
         NurbsCurve::new(pts, p, knots.to_vec()).map_err(status)
     };
-    let whole =
-        match edge.parameters() {
-            Curve::Spline { knots, points } => spline(
+    let whole = match curve {
+        Curve::Spline { knots, points } => spline(
+            knots.as_slice(),
+            points
+                .iter()
+                .map(|&[x, y, z]| CPoint::new(x, y, z, 1.0))
+                .collect(),
+        )?,
+        Curve::RationalSpline { knots, homogeneous } => spline(
+            knots.as_slice(),
+            homogeneous
+                .iter()
+                .map(|&[x, y, z, w]| CPoint::new(x, y, z, w))
+                .collect(),
+        )?,
+        Curve::Polyline { points } => {
+            // segment i spans [i, i + 1]: a degree-1 spline on the integers
+            let mut knots = vec![0.0];
+            for i in 0..points.len() {
+                knots.push(i as f64);
+            }
+            knots.push(points.len().saturating_sub(1) as f64);
+            spline(
                 knots.as_slice(),
                 points
                     .iter()
                     .map(|&[x, y, z]| CPoint::new(x, y, z, 1.0))
                     .collect(),
-            )?,
-            Curve::RationalSpline { knots, homogeneous } => spline(
-                knots.as_slice(),
-                homogeneous
-                    .iter()
-                    .map(|&[x, y, z, w]| CPoint::new(x, y, z, w))
-                    .collect(),
-            )?,
-            Curve::Polyline { points } => {
-                // segment i spans [i, i + 1]: a degree-1 spline on the integers
-                let mut knots = vec![0.0];
-                for i in 0..points.len() {
-                    knots.push(i as f64);
-                }
-                knots.push(points.len().saturating_sub(1) as f64);
-                spline(
-                    knots.as_slice(),
-                    points
-                        .iter()
-                        .map(|&[x, y, z]| CPoint::new(x, y, z, 1.0))
-                        .collect(),
-                )?
-            }
-            line @ Curve::Line { .. } => {
-                // affine in its parameter: the segment between its points at the interval's ends
-                let exact = ExactCurve::new(line)?;
-                let (p, _) = exact.at([a, b], 0.0).ok_or(Error::Degenerate)?;
-                let (q, _) = exact.at([a, b], 1.0).ok_or(Error::Degenerate)?;
-                let line = NurbsCurve::new(
-                    vec![
-                        CPoint::new(p.x, p.y, p.z, 1.0),
-                        CPoint::new(q.x, q.y, q.z, 1.0),
-                    ],
-                    1,
-                    vec![a, a, b, b],
-                )
-                .map_err(status)?;
-                return Ok((line, false));
-            }
-            Curve::Circle { frame, radius } => return conic(frame, [*radius, *radius], [a, b]),
-            Curve::Ellipse { frame, radii } => return conic(frame, *radii, [a, b]),
-            Curve::SurfaceIntersection { .. } => return Err(Error::Unsupported(
-                "an attached edge on a traced intersection curve, which has no exact spline form",
-            )),
-        };
+            )?
+        }
+        line @ Curve::Line { .. } => {
+            // affine in its parameter: the segment between its points at the interval's ends
+            let exact = ExactCurve::new(line)?;
+            let (p, _) = exact.at([a, b], 0.0).ok_or(Error::Degenerate)?;
+            let (q, _) = exact.at([a, b], 1.0).ok_or(Error::Degenerate)?;
+            let line = NurbsCurve::new(
+                vec![
+                    CPoint::new(p.x, p.y, p.z, 1.0),
+                    CPoint::new(q.x, q.y, q.z, 1.0),
+                ],
+                1,
+                vec![a, a, b, b],
+            )
+            .map_err(status)?;
+            return Ok((line, false));
+        }
+        Curve::Circle { frame, radius } => return conic(frame, [*radius, *radius], [a, b]),
+        Curve::Ellipse { frame, radii } => return conic(frame, *radii, [a, b]),
+        Curve::SurfaceIntersection { .. } => return Err(Error::Unsupported(traced)),
+    };
     let curve = if whole.param_bounds() == (a, b) {
         whole
     } else {
@@ -867,49 +1126,173 @@ fn edge_uses<'b>(target: &'b Brep, edge: &Edge) -> Result<Vec<(usize, &'b Orient
     Ok(out)
 }
 
-/// Step 2 for one tie: its chain read, closed chains refused on an open run (and open ones on a
-/// closed or self-meeting run), its edges in the side's direction (an open side's ends paired with
-/// the chain's ends by the smaller sum of distances; a cycle's way round by `runs_with_cycle`,
-/// module notes), and the chain's vertices placed on the side by arc length, proportional between
-/// the layout's stops.
-fn read_side(
-    ts: &TSpline,
-    tie: &Tie<'_>,
-    run: SheetRun,
-    layout: Option<&TieLayout>,
-) -> Result<SideWork> {
+/// An edge tie's chain as links: each edge with its record vertices in the chain's direction,
+/// checked to join one to the next.
+fn edge_links(tie: &Tie<'_>) -> Result<Vec<ChainLink>> {
     let target = tie.target;
     if tie.chain.is_empty() {
         return Err(Error::Argument);
     }
-    // each edge with its vertices in the chain's direction, and its place in the chain
     let mut links = Vec::new();
     for (k, &(e, runs)) in tie.chain.iter().enumerate() {
         let edge = target.edges.get(e).ok_or(Error::Argument)?;
         let [a, b] = edge.vertices;
         let (a, b) = (index(a)?, index(b)?);
         let (from, to) = if runs { (a, b) } else { (b, a) };
-        links.push((k, e, runs, from, to));
+        links.push(ChainLink {
+            place: k,
+            link: Link::Edge(e),
+            runs,
+            from: End::Vertex(from),
+            to: End::Vertex(to),
+        });
     }
     for pair in links.windows(2) {
-        if let [(_, _, _, _, to), (_, _, _, from, _)] = pair {
-            if to != from {
+        if let [x, y] = pair {
+            if x.to != y.from {
                 return Err(Error::Argument);
             }
         }
     }
-    let (Some(&(_, _, _, start, _)), Some(&(_, _, _, _, end))) = (links.first(), links.last())
+    Ok(links)
+}
+
+/// The picked curves as one exact spline each, and each one's ends `[start, end]`.
+type ReadCurves = (Vec<NurbsCurve>, Vec<[Vec3; 2]>);
+
+/// A chain's links' splines by place, each with whether it is a converted conic (its parameter
+/// the record's only at its knots); `None` where not made yet.
+type ChainSplines = Vec<Option<(NurbsCurve, bool)>>;
+
+/// The picked curves' order end to end ([`curve_chain`]): each curve's place in
+/// [`CurveTie::curves`] and whether the chain runs along its own direction; or why they make no
+/// open chain.
+pub type CurveOrder = std::result::Result<Vec<(usize, bool)>, ChainBreak>;
+
+/// Each picked curve of `tie` as one exact spline (its pieces read as record curves and joined,
+/// `chain::join_pieces`) and its ends `[start, end]`.
+fn read_curves(tie: &CurveTie) -> Result<ReadCurves> {
+    if tie.curves.is_empty() {
+        return Err(Error::Argument);
+    }
+    let mut made = Vec::new();
+    let mut ends = Vec::new();
+    for pieces in &tie.curves {
+        cancelled()?;
+        if pieces.is_empty() {
+            return Err(Error::Argument);
+        }
+        let mut list = Vec::new();
+        for (curve, [a, b]) in pieces {
+            if !a.is_finite() || !b.is_finite() || a >= b {
+                return Err(Error::Argument);
+            }
+            list.push(record_curve(curve, [*a, *b], TRACED_CURVE)?.0);
+        }
+        let joined = chain::join_pieces(list, tie.tolerance).map_err(status)?;
+        let (lo, hi) = joined.param_bounds();
+        let at = |t: f64, span: Span| -> Result<Vec3> {
+            let d = joined.derivs(t, span, 0).map_err(status)?;
+            d.first().copied().ok_or(Error::Degenerate)
+        };
+        ends.push([at(lo, Span::Left)?, at(hi, Span::Right)?]);
+        made.push(joined);
+    }
+    Ok((made, ends))
+}
+
+/// The picked curves of `tie` put end to end (`chain::curve_order`; module notes): each curve's
+/// place in [`CurveTie::curves`] and whether the chain runs along its own direction, from the
+/// chain's start; or why they make no open chain, naming the curves. A side tied to curves reads
+/// its chain by this, so a caller that names the curves its own way (by their sketches) can ask
+/// first.
+///
+/// # Errors
+/// A curve with no pieces, a piece's interval that is not finite and increasing, a traced
+/// intersection curve, pieces of one curve that do not meet end to end (the kernel's).
+pub fn curve_chain(tie: &CurveTie) -> Result<CurveOrder> {
+    let (_, ends) = read_curves(tie)?;
+    Ok(chain::curve_order(&ends, tie.tolerance))
+}
+
+/// A curve tie's chain as links, in the order the curves run end to end, with their splines by
+/// place; a break of the chain refused by `refuse_break`.
+fn curve_links(
+    tie: &CurveTie,
+    refuse_break: &dyn Fn(&ChainBreak) -> Error,
+) -> Result<(Vec<ChainLink>, ChainSplines)> {
+    let (made, ends) = read_curves(tie)?;
+    let order = chain::curve_order(&ends, tie.tolerance).map_err(|b| refuse_break(&b))?;
+    let point = |p: Vec3| End::Point([p.x, p.y, p.z]);
+    let mut links = Vec::new();
+    let mut curves = Vec::new();
+    for (k, &(i, runs)) in order.iter().enumerate() {
+        let (Some(&[a, b]), Some(c)) = (ends.get(i), made.get(i)) else {
+            return Err(Error::Argument);
+        };
+        let (from, to) = if runs { (a, b) } else { (b, a) };
+        links.push(ChainLink {
+            place: k,
+            link: Link::Curve(i),
+            runs,
+            from: point(from),
+            to: point(to),
+        });
+        curves.push(Some((c.clone(), false)));
+    }
+    Ok((links, curves))
+}
+
+/// A chain end's point and tolerance: a record vertex's, or a curve chain's point with the tie's
+/// tolerance.
+fn end_place(tie: &Tied<'_>, end: End) -> Result<([f64; 3], f64)> {
+    match (tie, end) {
+        (Tied::Edges(t), End::Vertex(v)) => vertex(t.target, v),
+        (Tied::Curves(c), End::Point(p)) => Ok((p, c.tolerance)),
+        _ => Err(Error::Argument),
+    }
+}
+
+/// Step 2 for one tie: its chain read, closed chains refused on an open run (and open ones on a
+/// closed or self-meeting run), its edges in the side's direction (an open side's ends paired with
+/// the chain's ends by the smaller sum of distances; a cycle's way round by `runs_with_cycle`,
+/// module notes), and the chain's vertices placed on the side by arc length, proportional between
+/// the layout's stops. A chain of curves is put end to end first (module notes); it is never
+/// closed, and a closed run refuses it.
+#[allow(clippy::too_many_lines)]
+fn read_side(
+    ts: &TSpline,
+    tie: &Tied<'_>,
+    run: SheetRun,
+    layout: Option<&TieLayout>,
+) -> Result<SideWork> {
+    let atlas = ts.chart_count() > 1;
+    let side = tie.side();
+    let refuse = |cause: Cause| charted(atlas.then_some(run.chart), side_refusal(side, cause));
+    // each link with its ends in the chain's direction, and its place in the chain
+    let (mut links, made) = match tie {
+        Tied::Edges(t) => (edge_links(t)?, None),
+        Tied::Curves(c) => {
+            let (links, curves) =
+                curve_links(c, &|b| chain_break(side, atlas.then_some(run.chart), b))?;
+            (links, Some(curves))
+        }
+    };
+    let (Some(&ChainLink { from: start, .. }), Some(&ChainLink { to: end, .. })) =
+        (links.first(), links.last())
     else {
         return Err(Error::Argument);
     };
-    let atlas = ts.chart_count() > 1;
-    let refuse = |cause: Cause| charted(atlas.then_some(run.chart), side_refusal(tie.side, cause));
     // a run from a corner round to it is wired (module notes) but not built until its layout is
     if run.meets_itself() {
         return Err(refuse(Cause::MeetsItself));
     }
     let cycle = run.closed;
-    if (start == end) != cycle {
+    if made.is_some() {
+        if cycle {
+            return Err(refuse(Cause::CurvesRound));
+        }
+    } else if (start == end) != cycle {
         let cause = if start == end {
             Cause::Closed
         } else {
@@ -971,65 +1354,92 @@ fn read_side(
         }
     }
     // a cycle's way round, from its edges' curves (module notes); an open side's ends paired with
-    // the chain's ends. `curves` are by the edges' places in the chain as the tie gives it.
-    let (with_chain, mut curves) = if cycle {
-        let mut curves: Vec<Option<(NurbsCurve, bool)>> = tie.chain.iter().map(|_| None).collect();
-        for &(k, e, _, _, _) in &links {
-            let edge = target.edges.get(e).ok_or(Error::Argument)?;
-            if let Some(slot) = curves.get_mut(k) {
-                *slot = Some(edge_curve(edge)?);
+    // the chain's ends. `curves` are by the links' places in the chain as the tie gives it.
+    let (with_chain, mut curves) = match (tie, made) {
+        (Tied::Edges(t), _) if cycle => {
+            let mut curves: ChainSplines = t.chain.iter().map(|_| None).collect();
+            for l in &links {
+                let Link::Edge(e) = l.link else {
+                    return Err(Error::Argument);
+                };
+                let edge = t.target.edges.get(e).ok_or(Error::Argument)?;
+                if let Some(slot) = curves.get_mut(l.place) {
+                    *slot = Some(edge_curve(edge)?);
+                }
             }
+            let Some(with_chain) = cycle_runs_with_chain(ts, &run, &links, &curves)? else {
+                return Err(refuse(Cause::Orientation));
+            };
+            (with_chain, curves)
         }
-        let Some(with_chain) = cycle_runs_with_chain(ts, &run, &links, &curves)? else {
-            return Err(refuse(Cause::Orientation));
-        };
-        (with_chain, curves)
-    } else {
-        let (p0, p1) = (side_point(ts, &run, lo)?, side_point(ts, &run, hi)?);
-        let ((c0, _), (c1, _)) = (vertex(target, start)?, vertex(target, end)?);
-        let with_chain = chain::runs_with_chain(
-            [Vec3::from(p0), Vec3::from(p1)],
-            [Vec3::from(c0), Vec3::from(c1)],
-        );
-        (with_chain, links.iter().map(|_| None).collect())
+        (_, made) => {
+            let (p0, p1) = (side_point(ts, &run, lo)?, side_point(ts, &run, hi)?);
+            let ((c0, _), (c1, _)) = (end_place(tie, start)?, end_place(tie, end)?);
+            let with_chain = chain::runs_with_chain(
+                [Vec3::from(p0), Vec3::from(p1)],
+                [Vec3::from(c0), Vec3::from(c1)],
+            );
+            let curves = made.unwrap_or_else(|| links.iter().map(|_| None).collect());
+            (with_chain, curves)
+        }
     };
     if !with_chain {
         links.reverse();
     }
-    // the edges and their curves
+    // the edges (or curves) and their splines
     let mut edges = Vec::new();
     let mut vertices = Vec::new();
-    for &(k, e, runs, from, to) in &links {
-        let edge = target.edges.get(e).ok_or(Error::Argument)?;
-        let (first, last) = if with_chain { (from, to) } else { (to, from) };
+    for l in &links {
+        let (first, last) = if with_chain {
+            (l.from, l.to)
+        } else {
+            (l.to, l.from)
+        };
         if vertices.is_empty() {
             vertices.push(first);
         }
         vertices.push(last);
-        let (curve, is_conic) = match curves.get_mut(k).and_then(Option::take) {
-            Some(made) => made,
-            None => edge_curve(edge)?,
+        let (interval, curve, is_conic, faces, tolerance) = match (tie, l.link) {
+            (Tied::Edges(t), Link::Edge(e)) => {
+                let edge = t.target.edges.get(e).ok_or(Error::Argument)?;
+                let (curve, is_conic) = match curves.get_mut(l.place).and_then(Option::take) {
+                    Some(made) => made,
+                    None => edge_curve(edge)?,
+                };
+                let mut faces: Vec<usize> = edge
+                    .uses
+                    .iter()
+                    .map(|u| index(u.face))
+                    .collect::<Result<_>>()?;
+                faces.sort_unstable();
+                faces.dedup();
+                let tolerance = edge.tolerance.max(t.target.tolerance);
+                (edge.interval, curve, is_conic, faces, tolerance)
+            }
+            (Tied::Curves(c), Link::Curve(_)) => {
+                let (curve, is_conic) = curves
+                    .get_mut(l.place)
+                    .and_then(Option::take)
+                    .ok_or(Error::Argument)?;
+                let (a, b) = curve.param_bounds();
+                ([a, b], curve, is_conic, Vec::new(), c.tolerance)
+            }
+            _ => return Err(Error::Argument),
         };
-        let [a, b] = edge.interval;
-        let mut faces: Vec<usize> = edge
-            .uses
-            .iter()
-            .map(|u| index(u.face))
-            .collect::<Result<_>>()?;
-        faces.sort_unstable();
-        faces.dedup();
+        let [a, b] = interval;
         edges.push(EdgeWork {
-            edge: e,
-            with_side: runs == with_chain,
-            interval: edge.interval,
+            link: l.link,
+            with_side: l.runs == with_chain,
+            interval,
             curve,
             conic: is_conic,
             middle: params::mid(a, b),
             faces,
             neighbour: None,
             field: None,
-            field_range: edge.interval,
-            field_with_side: runs == with_chain,
+            field_range: interval,
+            field_with_side: l.runs == with_chain,
+            tolerance,
         });
     }
     // the layout's vertices in the side's order: the chain's vertex `i` is the side's `i`, or
@@ -1057,14 +1467,14 @@ fn read_side(
         pins.push((k, u));
     }
     pins.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
-    let curves: Vec<&NurbsCurve> = edges.iter().map(|e| &e.curve).collect();
-    let placed = chain::split_points_pinned(&curves, [lo, hi], &pins).map_err(status)?;
+    let splines: Vec<&NurbsCurve> = edges.iter().map(|e| &e.curve).collect();
+    let placed = chain::split_points_pinned(&splines, [lo, hi], &pins).map_err(status)?;
     let (splits, cuts) = cut_at(&run, &placed);
     Ok(SideWork {
         side: run.side,
-        atlas: ts.chart_count() > 1,
+        atlas,
         run,
-        order: tie.order,
+        order: tie.order(),
         edges,
         splits,
         vertices,
@@ -1082,20 +1492,19 @@ const EIGHTHS: [f64; 8] = [0.0, 0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875];
 /// [`EIGHTHS`] of each edge, in the chain's order and the other way round, against the side's
 /// points where the split puts them each way, compared by the kernel's `runs_with_cycle`, and
 /// the two loops' turning, compared by `cycles_turn_alike`. `None` when the two disagree.
-/// `links` are `(place, edge, runs, from, to)` in the chain's order from its anchor; `curves`
-/// their curves by place.
+/// `links` are in the chain's order from its anchor; `curves` their curves by place.
 fn cycle_runs_with_chain(
     ts: &TSpline,
     run: &SheetRun,
-    links: &[(usize, usize, bool, usize, usize)],
+    links: &[ChainLink],
     curves: &[Option<(NurbsCurve, bool)>],
 ) -> Result<Option<bool>> {
     let [lo, hi] = run.range();
     let list: Vec<&NurbsCurve> = links
         .iter()
-        .map(|&(k, ..)| {
+        .map(|l| {
             curves
-                .get(k)
+                .get(l.place)
                 .and_then(|c| c.as_ref())
                 .map(|(c, _)| c)
                 .ok_or(Error::Argument)
@@ -1112,7 +1521,7 @@ fn cycle_runs_with_chain(
         for i in 0..n {
             // the edge the side meets `i`-th this way round, and whether it runs with the side
             let k = if way == 0 { i } else { n - 1 - i };
-            let (Some(&(_, _, runs, _, _)), Some(curve), Some(&u0), Some(&u1)) =
+            let (Some(&ChainLink { runs, .. }), Some(curve), Some(&u0), Some(&u1)) =
                 (links.get(k), list.get(k), placed.get(i), placed.get(i + 1))
             else {
                 return Err(Error::Argument);
@@ -1226,8 +1635,8 @@ fn corner_name(run: &SheetRun, end: usize) -> Option<(usize, [Side; 2])> {
     Some((c, corner_of(end_part(run, end)?.side, across)))
 }
 
-/// The vertex of a side's chain at its start (`end` 0) or its end.
-fn chain_end(w: &SideWork, end: usize) -> Option<usize> {
+/// The end of a side's chain at its start (`end` 0) or its end.
+fn chain_end(w: &SideWork, end: usize) -> Option<End> {
     if end == 0 {
         w.vertices.first().copied()
     } else {
@@ -1236,8 +1645,8 @@ fn chain_end(w: &SideWork, end: usize) -> Option<usize> {
 }
 
 /// Every two attached sides that share a sheet corner have chains that meet there: one vertex,
-/// or two within the larger of their tolerances.
-fn check_corners(ties: &[(usize, Tie<'_>)], work: &[SideWork]) -> Result<()> {
+/// or two ends within the larger of their tolerances (a curve chain's end with its tie's).
+fn check_corners(ties: &[(usize, Tied<'_>)], work: &[SideWork]) -> Result<()> {
     for i in 0..work.len() {
         for end in 0..2 {
             let Some((j, f)) = corner_at(work, i, end) else {
@@ -1254,10 +1663,14 @@ fn check_corners(ties: &[(usize, Tie<'_>)], work: &[SideWork]) -> Result<()> {
             let (Some(va), Some(vb)) = (chain_end(a, end), chain_end(b, f)) else {
                 return Err(Error::Argument);
             };
-            if std::ptr::eq(ta.target, tb.target) && va == vb {
-                continue;
+            if let (Tied::Edges(x), Tied::Edges(y), End::Vertex(p), End::Vertex(q)) =
+                (ta, tb, va, vb)
+            {
+                if std::ptr::eq(x.target, y.target) && p == q {
+                    continue;
+                }
             }
-            let ((pa, toa), (pb, tob)) = (vertex(ta.target, va)?, vertex(tb.target, vb)?);
+            let ((pa, toa), (pb, tob)) = (end_place(ta, va)?, end_place(tb, vb)?);
             if !crate::measure::points_meet(pa, pb, toa.max(tob))? {
                 let (c, name) = corner_name(&a.run, end).unwrap_or((0, [Side::S0, Side::T0]));
                 return Err(charted(a.atlas.then_some(c), corner_refusal(name)));
@@ -1318,27 +1731,45 @@ fn into_face(face: &Face, pc: &NurbsCurve, forward: bool, t: f64) -> Result<Vec3
 /// field.
 fn neighbours(
     ts: &TSpline,
-    tie: &Tie<'_>,
+    tie: &Tied<'_>,
     w: &mut SideWork,
     cancel: Option<&CancelToken>,
 ) -> Result<()> {
+    let Tied::Edges(tie) = tie else {
+        // a curve has no face: its field is the curve alone, as at G0 on an edge (a tie above G0
+        // was refused before anything was built)
+        for ew in &mut w.edges {
+            cancelled()?;
+            ew.field = Some(CrossField {
+                kind: FieldKind::None,
+                e: ew.curve.clone(),
+                n_u: None,
+                n_uu: None,
+                n_us: None,
+            });
+        }
+        return Ok(());
+    };
     let target = tie.target;
     if tie
         .pins
         .iter()
-        .any(|&(e, _)| !w.edges.iter().any(|x| x.edge == e))
+        .any(|&(e, _)| !w.edges.iter().any(|x| x.link == Link::Edge(e)))
     {
         return Err(Error::Argument);
     }
     let (chart, side, order) = (w.run.chart, w.side, w.order);
     for (i, ew) in w.edges.iter_mut().enumerate() {
         cancelled()?;
-        let edge = target.edges.get(ew.edge).ok_or(Error::Argument)?;
+        let Link::Edge(edge_at) = ew.link else {
+            return Err(Error::Argument);
+        };
+        let edge = target.edges.get(edge_at).ok_or(Error::Argument)?;
         let uses = edge_uses(target, edge)?;
         let pin = tie
             .pins
             .iter()
-            .find(|&&(e, _)| e == ew.edge)
+            .find(|&&(e, _)| e == edge_at)
             .map(|&(_, f)| f);
         if let Some(f) = pin {
             if !uses.iter().any(|&(face, _)| face == f) {
@@ -1756,7 +2187,8 @@ fn edge_holding(w: &SideWork, lo: f64, hi: f64) -> Result<usize> {
         .ok_or_else(|| Error::Internal(format!("{OP}: a piece of the side outside its edges")))
 }
 
-/// The field's parameter at the side's parameter `u` on edge `ew`, whose side range is `range`.
+/// The field's parameter at the side's parameter `u` on edge `ew`, whose side range is `range`:
+/// the affine map, before a piece's end moves onto a knot ([`plan_of`]).
 fn field_param(ew: &EdgeWork, [u0, u1]: [f64; 2], u: f64) -> f64 {
     let f = params::fraction(u, u0, u1);
     let [f0, f1] = ew.field_range;
@@ -1788,6 +2220,14 @@ fn plan_of(
         };
         let field = ew.field.as_ref().ok_or(Error::Degenerate)?;
         let (a, b) = (field_param(ew, [u0, u1], lo), field_param(ew, [u0, u1], hi));
+        // each end onto the knot of the field's curve it lies a sliver short of or past (module
+        // notes); the two pieces at a break map it alike, so they move it alike
+        let onto =
+            |x: f64| chain::onto_knot(&field.e, x, ew.tolerance).map_err(|e| side_error(w, e));
+        let (a, b) = match (onto(a)?, onto(b)?) {
+            (c, d) if c != d && (c < d) == (a < b) => (c, d),
+            _ => (a, b),
+        };
         pieces.push(TargetPiece {
             field,
             range: if ew.field_with_side { [a, b] } else { [b, a] },
@@ -2437,7 +2877,7 @@ fn along_of(rect: [[f64; 2]; 2], side: Side) -> [f64; 2] {
 /// measured at more stations (`CORNER_STATIONS`).
 #[allow(clippy::too_many_arguments)]
 fn measure_side(
-    tie: &Tie<'_>,
+    tie: &Tied<'_>,
     w: &SideWork,
     targets: &SideTargets,
     faces: &[SheetFace],
@@ -2489,6 +2929,9 @@ fn measure_side(
             (part.side, part.reversed),
         ));
     }
+    let Tied::Edges(tie) = tie else {
+        return measure_curves(w, &jobs, exact, corners);
+    };
     let (body, order) = Body::from_record(tie.target, true)?;
     let (chart, side, ord) = (w.run.chart, w.side, w.order);
     with_body(OP, &body, |k, b| {
@@ -2510,8 +2953,11 @@ fn measure_side(
             let Some(n) = &ew.neighbour else {
                 continue;
             };
+            let Link::Edge(edge_at) = ew.link else {
+                continue;
+            };
             let (eid, fid) = match (
-                crate::order::edge(&order, ew.edge),
+                crate::order::edge(&order, edge_at),
                 crate::order::face(&order, n.face),
             ) {
                 (Ok(x), Ok(y)) => (x, y),
@@ -2573,10 +3019,13 @@ fn measure_side(
                 };
                 let pa = solidcore::query::api_queries::face_internal_point(k, b, fa)?;
                 let pb = solidcore::query::api_queries::face_internal_point(k, b, fb)?;
+                let Link::Edge(edge_at) = ew.link else {
+                    continue;
+                };
                 flips.push(Flip {
                     chart,
                     side,
-                    edge: ew.edge,
+                    edge: edge_at,
                     faces: [n.face, other],
                     at: [at.x, at.y, at.z],
                     into: [into.x, into.y, into.z],
@@ -2587,6 +3036,60 @@ fn measure_side(
         }
         Ok(Ok((seam, flips)))
     })?
+}
+
+/// One face's seam job of [`measure_side`]: the link it lies along, the part of the link's
+/// interval, the face, its stations and its side of the run (the side and whether the run goes
+/// against its chart).
+type SeamJob<'n> = (usize, [f64; 2], &'n Net, usize, (Side, bool));
+
+/// Step 7 for a side tied to curves: its gap at the stations of each face along it, from the
+/// curve to the face (the kernel's `gap_over_surface`: a curve has no face to compare with). G0
+/// holds by construction, so the seam is exact; it has no angle, curvature or flip.
+fn measure_curves(
+    w: &SideWork,
+    jobs: &[SeamJob<'_>],
+    exact: bool,
+    corners: [Option<CornerHold>; 2],
+) -> Result<(SideSeam, Vec<Flip>)> {
+    let gap = crate::session::run(OP, |k| {
+        let mut gap = 0.0_f64;
+        for (e, part, net, stations, _) in jobs {
+            k.check_cancelled(OP)?;
+            let Some(ew) = w.edges.get(*e) else {
+                continue;
+            };
+            let curve =
+                solidcore::curve::curve::Curve::from(BSplineCurve::from_gw_nurb(3, &ew.curve));
+            let [a, b] = ew.interval;
+            let sheet =
+                solidcore::surface::surface::Surface::from(BSplineSurface::from_gw_nurb(net));
+            for g in gap_over_surface(
+                k,
+                &curve,
+                Extent1d::from_min_max(a, b),
+                *part,
+                &sheet,
+                *stations,
+            )? {
+                gap = gap.max(g);
+            }
+        }
+        Ok(gap)
+    })?;
+    Ok((
+        SideSeam {
+            chart: w.run.chart,
+            side: w.side,
+            exact,
+            gap,
+            angle: 0.0,
+            curvature: 0.0,
+            corners,
+            join_mismatch: 0.0,
+        },
+        Vec::new(),
+    ))
 }
 
 // ---- parameter arithmetic ---------------------------------------------------------------------

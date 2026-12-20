@@ -4,7 +4,10 @@
 //! `surface.tspline.merge`
 //! change one in place and return a [`TsplineEdited`], as do `surface.tspline.attach`,
 //! `surface.tspline.detach` and `surface.tspline.continue`, which tie a side of the cage to a chain
-//! of another body's edges, untie it, and choose the face an attached edge continues.
+//! of another body's edges or to sketch curves, untie it, and choose the face an attached edge
+//! continues, and `surface.tspline.weight`, which changes control points' weights;
+//! `surface.tspline.weight_range` reads the factors those weights may take
+//! ([`TsplineWeightRange`]).
 //!
 //! A cage may have several charts (T-spline Surface step 2): a square is then named in its chart,
 //! `{chart, at}`, as `surface.tspline.net` lists it, and a plain `[s, t]` is chart 0's. Where 3, or
@@ -133,10 +136,21 @@ fn side_schema(_: &mut SchemaGenerator) -> Schema {
 /// (`Construction::TsplineAttach`, through `built_by`), and G0 only across a linear side.
 fn order_schema(_: &mut SchemaGenerator) -> Schema {
     json_schema!({"type": "string", "enum": ["g0", "g1", "g2"],
-        "description": "g0: the side runs along the chain; g1: also tangent to the faces beside it; g2: also matching their curvature. The orders the kernel builds, and g0 only where the cage is linear across the side (s0 and s1 by its degree along s, t0 and t1 along t)."})
+        "description": "g0: the side runs along the chain; g1: also tangent to the faces beside it; g2: also matching their curvature. The orders the kernel builds, g0 only where the cage is linear across the side (s0 and s1 by its degree along s, t0 and t1 along t), and g0 only for sketch curves, which have no faces beside them."})
 }
 
-/// Attach a side of a T-spline Surface to a chain of another body's edges.
+/// A sketch curve a side runs along: a curve of a sketch, by the sketch and the curve's id.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AttachCurve {
+    /// The sketch, planar or 3D, by id or name. It must be in the model before the T-spline in
+    /// the timeline (the net's `attachable_sketches`).
+    pub sketch: IdOrName,
+    /// The curve's id in that sketch, as the sketch names it (`l1`, `s2`, `w3`).
+    pub curve: String,
+}
+
+/// Attach a side of a T-spline Surface to a chain of another body's edges, or to sketch curves.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(deny_unknown_fields)]
 pub struct AttachParams {
@@ -155,13 +169,63 @@ pub struct AttachParams {
     pub body: Option<String>,
     /// World points on the chain's edges, one or more per edge, in mm. Each picks the edge it lies
     /// on, kept by its persistent name, so the side follows any change that keeps the edge. Left
-    /// out, an attached side keeps its body, edges and pinned faces, and only `order` changes.
+    /// out with `curves`, an attached side keeps its chain (and pinned faces), and only `order`
+    /// changes.
     #[serde(default)]
     #[schemars(length(min = 1, max = MAX_CHAIN_PICKS))]
     pub edges: Option<Vec<Point3>>,
+    /// Sketch curves (planar or 3D) the side runs along, in place of `edges` and `body`, in any
+    /// order and either way round: they must run end to end as one open chain. At g0 only: a curve
+    /// has no faces beside it. Each is kept by its sketch and id, so the side follows edits of the
+    /// sketch; a curve that is gone asks for the side's curves to be picked again.
+    #[serde(default)]
+    #[schemars(length(min = 1, max = MAX_CHAIN_PICKS))]
+    pub curves: Option<Vec<AttachCurve>>,
     /// How the side meets the chain.
     #[schemars(schema_with = "order_schema")]
     pub order: String,
+}
+
+/// Change the weights of control points of a T-spline Surface.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct WeightParams {
+    /// The T-spline Surface feature, by id or name.
+    pub feature: IdOrName,
+    /// The control points to weight, each picked by a world point: the control point nearest it
+    /// (not one an attached side locks).
+    #[schemars(length(min = 1, max = MAX_POINTS))]
+    pub points: Vec<Point3>,
+    /// One factor for every picked point's weight, more than 0: above 1 pulls the surface towards
+    /// the points, below 1 loosens it (give this or `to`).
+    #[serde(default)]
+    pub by: Option<f64>,
+    /// Each picked point's new weight, one per pick, more than 0 (give this or `by`).
+    #[serde(default)]
+    #[schemars(length(min = 1, max = MAX_POINTS))]
+    pub to: Option<Vec<f64>>,
+}
+
+/// Read the factors control points' weights of a T-spline Surface may be scaled by.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct WeightRangeParams {
+    /// The T-spline Surface feature, by id or name.
+    pub feature: IdOrName,
+    /// The control points, each picked by a world point: the control point nearest it.
+    #[schemars(length(min = 1, max = MAX_POINTS))]
+    pub points: Vec<Point3>,
+}
+
+/// The factors picked control points' weights may be scaled by (`surface.tspline.weight`'s `by`):
+/// every factor from `min` to `max` keeps every weight within 1/8 to 8, the hidden frame points'
+/// included, and the cage well formed. `min` is at most 1 and `max` at least 1.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct TsplineWeightRange {
+    /// The smallest factor.
+    pub min: f64,
+    /// The largest factor.
+    pub max: f64,
 }
 
 /// Detach a side of a T-spline Surface.
@@ -274,8 +338,12 @@ pub struct TsplineNet {
     /// The sides of the sheet, chart by chart in the order s0, s1, t0, t1: a cage of one chart has
     /// its four.
     pub sides: Vec<TsplineSide>,
-    /// Whether each control point is locked: set by an attached side, so a move may not take it.
+    /// Whether each control point is locked: set by an attached side, so a move or a weight change
+    /// may not take it.
     pub locked: Vec<bool>,
+    /// Each control point's weight, in the order of `points`, frame points included: 1 leaves the
+    /// surface as the points alone shape it, more pulls it towards the point, less loosens it.
+    pub weights: Vec<f64>,
     /// The attached sides.
     pub attached: Vec<TsplineAttached>,
     /// One widget per attached edge with two faces beside it, at G1 and G2: the face it continues.
@@ -285,6 +353,9 @@ pub struct TsplineNet {
     /// timeline, which is what the sheet is built from (a body made after it is not there yet).
     /// Mesh bodies, which have no exact edges, are left out.
     pub attachable: Vec<String>,
+    /// The sketches whose curves a side may attach to, by feature id: those in the model just
+    /// before this feature in the timeline (a sketch made after it is not there yet).
+    pub attachable_sketches: Vec<u64>,
 }
 
 /// An attached side of the cage.
@@ -296,6 +367,8 @@ pub struct TsplineAttached {
     pub side: String,
     /// How it meets its chain: g0, g1 or g2.
     pub order: String,
+    /// What it runs along: `edges` (a body's) or `curves` (sketch curves, at g0 only).
+    pub to: String,
 }
 
 /// The face an attached edge with two faces continues, for the cage editor's flip widget.

@@ -1523,6 +1523,19 @@ impl TSpline {
             .collect()
     }
 
+    /// The cage round the star squares as Fan and Peters' construction reads it, for a cubic atlas
+    /// with star points (the weight range reads its weight coefficients again, `weight` module);
+    /// `None` on any other cage.
+    pub(super) fn fp_net(&self) -> SplineResult<Option<StarNet>> {
+        let Some(a) = self.atlas.as_deref() else {
+            return Ok(None);
+        };
+        if !a.star.cubic || a.star.stars.is_empty() {
+            return Ok(None);
+        }
+        star_net(&a.star, &a.ext, &self.ctrl).map(Some)
+    }
+
     /// The Fan–Peters construction of a cubic cage's star faces ([`super::star::build`]), for its
     /// checks: one face per star square in the order the star points' sectors name them.
     pub fn star_surface(&self) -> Option<&StarSurface> {

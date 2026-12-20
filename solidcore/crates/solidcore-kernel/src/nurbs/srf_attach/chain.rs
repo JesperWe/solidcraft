@@ -25,6 +25,19 @@
 //! **Which way the side runs** ([`runs_with_chain`]): the pairing of the side's ends with the
 //! chain's ends whose distances add up to less (design §3.3).
 //!
+//! **A piece's end on a knot** ([`onto_knot`]). A side's piece ends at a parameter of its
+//! curve that is read from the record or mapped onto the curve: an edge's interval from a split
+//! whose cut was computed beside a joint of the curve's arcs, a pcurve's end, the affine image of a
+//! join of the sheet's charts. Such a parameter can fall a sliver short of or past one of the
+//! curve's knots, and a piece ending there holds a span as short as the sliver: its control points
+//! differ by rounding, so its derivatives (a strip's cross derivatives, a stretch's lean) are
+//! rounding magnified by the span's inverse length or its square, and the strip built on it folds
+//! or its weights cannot be made positive. So the end moves onto that knot when the curve between
+//! the two lies within the tolerance of the end's point (its control points do, by the convex
+//! hull: positive weights): the piece then ends where the curve's own pieces do, at most the
+//! tolerance from where it was read, and a parameter on a knot, or far from every knot, is kept
+//! bit for bit.
+//!
 //! **Where the vertices fall** ([`split_points`]): proportional to arc length along the side's
 //! range, each edge then an affine change of parameter of its piece (design §3.3). The lengths
 //! need only be close: the faces are exact whatever the split. With stops
@@ -41,7 +54,32 @@
 //! far from its loop or turned against it, in different ways, so the caller refuses where they
 //! disagree.
 //!
-//! Deviations: none (no upstream counterpart). Bounded: at most [`MAX_ARCS`] arcs.
+//! **Picked curves in order** ([`curve_order`]; attach to curves, design Part 1 §5.1). Curves a
+//! user picks one by one, in any order and either way round, are put end to end: two curves'
+//! ends meet when they are within the chain's tolerance (the sketch's own joins, which a solve
+//! leaves within rounding). Each end meets at most one other curve's end; the chain is walked from
+//! the free end of the lowest-numbered curve that has one. A curve end that meets two others is a
+//! branch, curves left over are a gap (named by the two nearest ends across it, with their
+//! distance), and a chain whose ends meet, or that has no free end, is closed: each refused with
+//! the curves it names ([`ChainBreak`]).
+//!
+//! **One picked curve's pieces as one spline** ([`join_pieces`]). A sketch curve is read as exact
+//! pieces (a fit spline's Béziers, a circle's halves), each a clamped spline on its own parameter
+//! range. Each piece after the first is moved onto the parameter where the one before ends (an
+//! affine change of parameter: the curve does not change), its homogeneous points scaled by one
+//! factor so its first weight is the last weight before (homogeneous scaling changes no point; as
+//! `targets` makes its pieces' weights agree), and the two end points, which meet within the
+//! tolerance, made one point, their homogeneous mean (as `targets`' `meet_at_vertices` does at a
+//! chain's vertices). The pieces are then joined by `field`'s joiner with a knot of multiplicity
+//! the degree at each join: one control point shared, so the curve, and a strip along it, is one
+//! `C0` spline there, as a converted conic's arcs are ([`conic_nurbs`]). The kernel's
+//! `BSplineCurve::create_by_joining` is not used: it joins within its own fixed tolerance
+//! (`1000 √ε (1 + max|P|)`), not the chain's, shifts every later knot by an offset (rounding each
+//! knot, not only an affine map with exact ends), and keeps the earlier end point without
+//! checking that the two are one.
+//!
+//! Deviations: none (no upstream counterpart). Bounded: at most [`MAX_ARCS`] arcs; [`curve_order`]
+//! compares every two curves' ends (quadratic in the curves, which a caller bounds).
 
 #![allow(clippy::neg_cmp_op_on_partial_ord)] // NaN-refusing tests
 
@@ -49,7 +87,8 @@ use crate::error::{Result, SolidError};
 use crate::math::{det, Vec3};
 use crate::nurbs::crv_basic::Curve;
 use crate::nurbs::crv_geom::ToleranceKind;
-use crate::nurbs::math::CPoint;
+use crate::nurbs::geom::Interval;
+use crate::nurbs::math::{CPoint, NOW, NOZ};
 
 const OP: &str = "nurbs::srf_attach::chain";
 
@@ -169,6 +208,66 @@ pub fn conic_angle(c: &Curve, s: f64) -> Result<[f64; 3]> {
     let dt = 4.0 * q / (g * d);
     let ddt = -16.0 * q * q * x / (g * g * d * d);
     Ok([t, dt, ddt])
+}
+
+/// The parameter `s` of `c` moved onto the nearest of `c`'s knots strictly inside its range when
+/// the curve between the two lies within `tol` of its point at `s` (module notes): every control
+/// point of that segment is within `tol` of its end at `s`. `s` itself when it is such a knot
+/// already, when no knot is that near, when `s` lies outside the curve, and when `tol` is not a
+/// positive finite number. Where a knot on each side is that near, the one whose segment reaches
+/// less far is taken.
+///
+/// Refused: the segment's extraction's own refusals.
+pub fn onto_knot(c: &Curve, s: f64, tol: f64) -> Result<f64> {
+    let (lo, hi) = c.param_bounds();
+    if !((lo..=hi).contains(&s) && tol.is_finite() && tol > 0.0) {
+        return Ok(s);
+    }
+    let inner = || c.knots().iter().copied().filter(move |&k| lo < k && k < hi);
+    if inner().any(|k| k == s) {
+        return Ok(s);
+    }
+    let below = inner().filter(|&k| k < s).reduce(f64::max);
+    let above = inner().filter(|&k| k > s).reduce(f64::min);
+    let mut best: Option<(f64, f64)> = None;
+    for k in [below, above].into_iter().flatten() {
+        let at_start = k > s;
+        let segment = if at_start {
+            c.extract_seg(s, k)?
+        } else {
+            c.extract_seg(k, s)?
+        };
+        let pts = segment.cpts();
+        let end = if at_start { pts.first() } else { pts.last() };
+        let Some(o) = end.copied().and_then(euclidean) else {
+            continue;
+        };
+        let mut reach = Some(0.0f64);
+        for &p in pts {
+            reach = match (reach, euclidean(p)) {
+                (Some(r), Some(q)) => Some(r.max((q - o).length())),
+                _ => None,
+            };
+        }
+        let nearer = |r: &f64| *r <= tol && best.is_none_or(|(b, _)| *r < b);
+        if let Some(r) = reach.filter(nearer) {
+            best = Some((r, k));
+        }
+    }
+    Ok(best.map_or(s, |(_, k)| k))
+}
+
+/// A control point's place: its coordinates over its weight (a polynomial curve's points carry
+/// no weight, a 2D curve's no `z`); `None` for a weight that is not positive or a place that is
+/// not finite.
+fn euclidean(p: CPoint) -> Option<Vec3> {
+    let w = if p.w == NOW { 1.0 } else { p.w };
+    if !(w > 0.0 && w.is_finite()) {
+        return None;
+    }
+    let z = if p.z == NOZ { 0.0 } else { p.z };
+    let v = Vec3::new(p.x / w, p.y / w, z / w);
+    finite(v).then_some(v)
 }
 
 /// Whether a side runs along a chain: its start `side[0]` paired with the chain's start
@@ -336,6 +435,244 @@ pub fn cycles_turn_alike(side: &[Vec3], chain: &[Vec3]) -> Option<bool> {
         None
     } else {
         Some(d > 0.0)
+    }
+}
+
+/// Why picked curves do not make one open chain ([`curve_order`]). Curves are named by their
+/// places in the list given.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ChainBreak {
+    /// No curve, a curve's end that is not finite, or a tolerance that is not a finite number
+    /// `≥ 0`.
+    Unreadable,
+    /// The curves do not all run end to end: the chain from the first free end stops, and the
+    /// nearest two ends across the break are those of `curves`, `distance` apart.
+    Gap {
+        /// A curve of the chain walked, and the nearest curve left over.
+        curves: [usize; 2],
+        /// The distance between their nearest ends.
+        distance: f64,
+    },
+    /// Three or more curves' ends meet at one point: those curves, the first being the one whose
+    /// end meets the others.
+    Branch {
+        /// The curves that meet there.
+        curves: Vec<usize>,
+    },
+    /// The chain's two ends meet, or it has no free end: it closes on itself.
+    Closed,
+}
+
+/// The picked curves, each by its ends `[start, end]`, put end to end (module notes): each curve's
+/// place in `ends` and whether the chain runs along its own direction, from the chain's start, the
+/// free end of the lowest-numbered curve that has one. Two ends meet within `tol`.
+///
+/// Refused, naming the curves ([`ChainBreak`]): no curve, an end not finite, a tolerance that is
+/// not a finite number `≥ 0`, a branch, a gap and a closed chain.
+pub fn curve_order(
+    ends: &[[Vec3; 2]],
+    tol: f64,
+) -> std::result::Result<Vec<(usize, bool)>, ChainBreak> {
+    if ends.is_empty()
+        || !(tol.is_finite() && tol >= 0.0)
+        || ends.iter().flatten().any(|&p| !finite(p))
+    {
+        return Err(ChainBreak::Unreadable);
+    }
+    let n = ends.len();
+    let at = |c: usize, e: usize| ends.get(c).and_then(|x| x.get(e)).copied();
+    let d = |a: Vec3, b: Vec3| (a - b).length();
+    // each end's partner: the other curves' ends within `tol`
+    let mut partner = vec![[None::<(usize, usize)>, None]; n];
+    for (c, slot) in partner.iter_mut().enumerate() {
+        for (e, mine) in slot.iter_mut().enumerate() {
+            let Some(p) = at(c, e) else {
+                return Err(ChainBreak::Unreadable);
+            };
+            let mut meets = Vec::new();
+            for (o, other) in ends.iter().enumerate() {
+                if o == c {
+                    continue;
+                }
+                for (f, &q) in other.iter().enumerate() {
+                    if d(p, q) <= tol {
+                        meets.push((o, f));
+                    }
+                }
+            }
+            match meets.as_slice() {
+                [] => {}
+                [one] => *mine = Some(*one),
+                more => {
+                    let mut curves = vec![c];
+                    curves.extend(more.iter().map(|&(o, _)| o));
+                    return Err(ChainBreak::Branch { curves });
+                }
+            }
+        }
+    }
+    // the walk from the first free end
+    let Some((first, from)) = partner
+        .iter()
+        .enumerate()
+        .find_map(|(c, p)| p.iter().position(Option::is_none).map(|e| (c, e)))
+    else {
+        return Err(ChainBreak::Closed);
+    };
+    let mut order = Vec::new();
+    let mut seen = vec![false; n];
+    let (mut c, mut e) = (first, from);
+    loop {
+        let Some(s) = seen.get_mut(c) else {
+            return Err(ChainBreak::Unreadable);
+        };
+        if *s {
+            return Err(ChainBreak::Closed);
+        }
+        *s = true;
+        order.push((c, e == 0));
+        let out = usize::from(e == 0);
+        let Some((o, f)) = partner.get(c).and_then(|p| p.get(out)).copied().flatten() else {
+            break;
+        };
+        c = o;
+        e = f;
+    }
+    if order.len() < n {
+        // the nearest two ends across the break
+        let mut best: Option<([usize; 2], f64)> = None;
+        for &(a, _) in &order {
+            for (b, other) in ends.iter().enumerate() {
+                if seen.get(b).copied().unwrap_or(true) {
+                    continue;
+                }
+                for p in ends.get(a).into_iter().flatten() {
+                    for &q in other {
+                        let x = d(*p, q);
+                        if best.is_none_or(|(_, y)| x < y) {
+                            best = Some(([a, b], x));
+                        }
+                    }
+                }
+            }
+        }
+        let Some((curves, distance)) = best else {
+            return Err(ChainBreak::Unreadable);
+        };
+        return Err(ChainBreak::Gap { curves, distance });
+    }
+    // a lone curve, or a chain, whose two ends meet
+    let (Some(&(c0, f0)), Some(&(c1, f1))) = (order.first(), order.last()) else {
+        return Err(ChainBreak::Unreadable);
+    };
+    let start = at(c0, usize::from(!f0));
+    let end = at(c1, usize::from(f1));
+    if let (Some(p), Some(q)) = (start, end) {
+        if d(p, q) <= tol {
+            return Err(ChainBreak::Closed);
+        }
+    }
+    Ok(order)
+}
+
+/// Whether `c`'s knots are clamped: its first `p + 1` knots one value, and its last `p + 1`.
+fn clamped(c: &Curve) -> bool {
+    let (u, p) = (c.knots(), c.degree());
+    let (Some(&a), Some(&b)) = (u.first(), u.last()) else {
+        return false;
+    };
+    u.iter().take(p + 1).all(|&x| x == a) && u.iter().rev().take(p + 1).all(|&x| x == b)
+}
+
+/// `c` as a clamped spline on its domain: itself when clamped, else its segment from knot `p` to
+/// knot `m − p` (knot insertion, exact).
+fn as_clamped(c: Curve) -> Result<Curve> {
+    if clamped(&c) {
+        return Ok(c);
+    }
+    let (u, p) = (c.knots(), c.degree());
+    let lo = u.get(p).copied();
+    let hi = u.len().checked_sub(p + 1).and_then(|i| u.get(i)).copied();
+    let (Some(lo), Some(hi)) = (lo, hi) else {
+        return Err(invalid("a curve with fewer knots than its degree needs"));
+    };
+    c.extract_seg(lo, hi)
+}
+
+/// A homogeneous point's place.
+fn place(p: CPoint) -> Vec3 {
+    Vec3::new(p.x / p.w, p.y / p.w, p.z / p.w)
+}
+
+/// One picked curve's pieces (in order along it, each running on from where the one before ends,
+/// each with positive weights) as one exact spline (module notes): each moved onto the parameter
+/// where the one before ends, scaled so its first weight is the last before, its first point and
+/// the last before made their homogeneous mean, and joined with a knot of multiplicity the degree
+/// at each join. One piece is given back as it is (clamped first, if it is not).
+///
+/// Refused: no piece, a tolerance that is not a finite number `≥ 0`, a piece of no length or not
+/// finite, an end weight that is not positive, and two pieces whose ends are further apart than
+/// `tol`.
+pub fn join_pieces(pieces: Vec<Curve>, tol: f64) -> Result<Curve> {
+    if !(tol.is_finite() && tol >= 0.0) {
+        return Err(invalid(
+            "a join tolerance that is not a finite number of at least 0",
+        ));
+    }
+    let mut list: Vec<Curve> = Vec::new();
+    for piece in pieces {
+        let mut p = as_clamped(piece)?;
+        let (a, b) = p.param_bounds();
+        if !(a.is_finite() && b.is_finite() && a < b) {
+            return Err(invalid("a piece of a curve of no length"));
+        }
+        if let Some(before) = list.last_mut() {
+            let (_, c) = before.param_bounds();
+            if a != c {
+                let to = c + (b - a);
+                if !(to.is_finite() && to > c) {
+                    return Err(invalid("a piece of a curve that cannot follow on"));
+                }
+                p.reparam_to_interval(Interval::new(c, to))?;
+            }
+            let (Some(&last), Some(&first)) = (before.cpts().last(), p.cpts().first()) else {
+                return Err(invalid("a piece of a curve with no points"));
+            };
+            if !(last.w > 0.0 && first.w > 0.0) {
+                return Err(invalid(
+                    "a piece of a curve whose end weight is not positive",
+                ));
+            }
+            if first.w != last.w {
+                let k = last.w / first.w;
+                for q in p.cpts_mut() {
+                    *q = CPoint::new(q.x * k, q.y * k, q.z * k, q.w * k);
+                }
+            }
+            let first = p.cpts().first().copied().unwrap_or(first);
+            let gap = (place(last) - place(first)).length();
+            if !(gap <= tol) {
+                return Err(invalid("pieces of one curve that do not meet end to end"));
+            }
+            let mean = CPoint::new(
+                (last.x + first.x) * 0.5,
+                (last.y + first.y) * 0.5,
+                (last.z + first.z) * 0.5,
+                (last.w + first.w) * 0.5,
+            );
+            if let Some(q) = before.cpts_mut().last_mut() {
+                *q = mean;
+            }
+            if let Some(q) = p.cpts_mut().first_mut() {
+                *q = mean;
+            }
+        }
+        list.push(p);
+    }
+    match list.len() {
+        0 => Err(invalid("a curve of no pieces")),
+        1 => list.pop().ok_or_else(|| invalid("a curve of no pieces")),
+        _ => super::field::join(list, false),
     }
 }
 

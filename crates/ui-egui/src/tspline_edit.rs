@@ -9,23 +9,31 @@
 //! Finish keeps them; Cancel puts the feature back as it was when the editor opened (one more
 //! undoable edit). The editor closes with its feature.
 //!
-//! A side of the cage can be attached to edges of another body. Lines picked on one side of the
-//! cage name that side, and the menu offers Attach Side at a continuity (or, on an attached side,
-//! Continuity and Detach Side). Attaching picks the edges on the model, as chains, through the
-//! view's own picking, as a dialog's edge input does: Enter attaches (`surface.tspline.attach`),
-//! Escape goes back to the cage. Only the bodies the net calls attachable are picked: those made
-//! before the T-spline in the timeline, all the sheet is built from. Hovering a body made after it
-//! says so, with the tip to move the T-spline after the feature that makes it (the editor never
-//! moves it). An attached side's points are locked: drawn in the locked colour
-//! and never picked to move. Where an attached edge has a face on each side, a small arrow points
-//! into the face the sheet continues; a click turns it to the other face, and its menu puts it back
-//! to Automatic (`surface.tspline.continue`).
+//! A side of the cage can be attached to edges of another body, or at Touch (G0) to sketch curves,
+//! planar or 3D. Lines picked on one side of the cage name that side, and the menu offers Attach
+//! Side at a continuity (or, on an attached side, Continuity and Detach Side). Attaching picks the
+//! edges on the model, as chains, through the view's own picking, as a dialog's edge input does,
+//! and at Touch the sketch curves one by one: Enter attaches (`surface.tspline.attach`), Escape
+//! goes back to the cage. Only the bodies and sketches the net calls attachable are picked: those
+//! made before the T-spline in the timeline, all the sheet is built from. Hovering a body or a
+//! sketch curve made after it says so, with the tip to move the T-spline after it (the editor never
+//! moves it). A side along curves offers Tangent and Curvature greyed, saying why. An attached
+//! side's points are locked: drawn in the locked colour and never picked to move. Where an attached
+//! edge has a face on each side, a small arrow points into the face the sheet continues; a click
+//! turns it to the other face, and its menu puts it back to Automatic (`surface.tspline.continue`).
 //!
 //! On a cage of several charts a side of the sheet is a run of chart sides between two corners of
 //! the sheet (a polygon's side is two kites' sides). The net names each chart side's run, so lines
 //! on any part of it name the whole side, by the run's lowest chart and its side there, as the
 //! commands save it; the commands are sent that chart (`chart`, left out for chart 0, as before
 //! charts).
+//!
+//! A picked free point has a hatched weight ring round it, its radius growing with the cube root of
+//! the point's weight. Dragging a ring out raises the picked points' weights by one factor, pulling
+//! the surface towards them; in lowers them. The drag is clamped to the factors that keep the cage
+//! well formed (`surface.tspline.weight_range`, read when it starts) and runs one
+//! `surface.tspline.weight` when let go; Escape drops it. The weight shows in a tooltip while a ring
+//! is hovered or dragged; a locked point has no ring, and a press on one says why.
 //!
 //! A star point (where 3, or 5 and more, charts of the cage meet) is drawn as a cage point with a
 //! ring round it, in the point's own colour, and hovering it names its lines. With a square of its
@@ -35,6 +43,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 
+use cad_geom::det::DetMath as _;
 use cad_values::Vec3;
 use egui::{Pos2, Shape, Stroke};
 use serde_json::{Value, json};
@@ -42,6 +51,7 @@ use solidcraft_engine::Sel;
 use solidcraft_engine::doc::FeatureKind;
 use solidcraft_engine::kernel::{Builds as _, Construction, Continuity};
 use solidcraft_kernel::form_maths::{self, Projection};
+use solidcraft_kernel::tspline::{MAX_WEIGHT, MIN_WEIGHT};
 use solidcraft_theme::Tokens;
 use solidcraft_ui_intent::continuity;
 
@@ -58,6 +68,12 @@ pub(crate) const POINT_REACH: f32 = 9.0;
 const LINE_REACH: f32 = 6.0;
 /// How long a flip widget's arrow is drawn, on screen.
 const FLIP_LENGTH: f32 = 22.0;
+/// Half the width of a weight ring's hatched band, on screen.
+const RING_BAND: f32 = 2.0;
+/// How near a weight ring's circle a press takes it, on screen.
+const RING_REACH: f32 = 5.0;
+/// The hatch strokes round a weight ring.
+const RING_STROKES: usize = 28;
 /// Handles at or past this are cage lines (their index less it).
 const LINES: usize = 1 << 24;
 /// Handles at or past this are squares (their index less it).
@@ -69,6 +85,9 @@ const FLIPS: usize = 1 << 26;
 const ATTACH: &str = "surface.tspline.attach";
 const DETACH: &str = "surface.tspline.detach";
 const CONTINUE: &str = "surface.tspline.continue";
+/// The commands that change picked points' weights and read the factors they may take.
+const WEIGHT: &str = "surface.tspline.weight";
+const WEIGHT_RANGE: &str = "surface.tspline.weight_range";
 
 /// A pick of the cage: a point, a line, a square or a flip widget, by its index in the net.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -205,16 +224,43 @@ pub struct Net {
     sides: Vec<Option<SheetSide>>,
     /// The attached sides and their continuity levels.
     attached: Vec<(SheetSide, usize)>,
+    /// The attached sides that run along sketch curves: Touch only.
+    on_curves: Vec<SheetSide>,
     flips: Vec<Flip>,
     /// The bodies a side may attach to, as the net names them (made before the T-spline in the
     /// timeline); `None` while the net cannot be read, when the command alone decides.
     attachable: Option<BTreeSet<String>>,
+    /// The sketches whose curves a side may attach to, by id, likewise.
+    attachable_sketches: Option<BTreeSet<u64>>,
+    /// Each point's weight, as the net gives them.
+    weights: Vec<f64>,
 }
 
 impl Net {
     fn locked(&self, k: usize) -> bool {
         self.locked.get(k).copied().unwrap_or(false)
     }
+}
+
+/// What the pointer found made after the T-spline while picking a side's chain: a body, or a
+/// sketch by its id ([`Edit::later`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Later {
+    Body(String),
+    Sketch(u64),
+}
+
+/// A drag of a weight ring in progress ([`Edit::weighting`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WeightDrag {
+    /// The point whose ring was grabbed: its ring follows the pointer.
+    grabbed: usize,
+    /// The factor the drag gives the picked points' weights now, within `range`.
+    factor: f64,
+    /// The factors the picked weights may take, read when the drag started.
+    range: [f64; 2],
+    /// Whether `factor` is held at an end of `range`.
+    clamped: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -231,13 +277,17 @@ pub struct Edit {
     pub original_attached: Value,
     /// Picking the edges a side attaches to, while it lasts.
     pub stage: Option<Stage>,
-    /// While picking edges: the body made after the T-spline that the last pick found under the
-    /// pointer, with where the pointer was, for the hover tip.
-    pub later: Option<(Pos2, String)>,
+    /// While picking edges or curves: the body or sketch made after the T-spline that the last
+    /// pick found under the pointer, with where the pointer was, for the hover tip.
+    pub later: Option<(Pos2, Later)>,
     /// The flip widget the open menu is for.
     pub menu_flip: Option<usize>,
     /// The move of the drag in progress, drawn on the picked points until it is let go.
     pub dragging: Option<Vec3>,
+    /// The weight ring drag in progress, drawn on the rings until it is let go.
+    pub weighting: Option<WeightDrag>,
+    /// Where a press on a locked point was, while its tip shows (the pointer still there).
+    pub locked_tip: Option<Pos2>,
     /// Which opening of the editor this is: the triad's id carries it, so a gesture a closed
     /// editor left behind never resumes in a later one.
     pub opening: u64,
@@ -294,6 +344,8 @@ pub fn open(app: &mut SolveApp, feature: u64) {
         later: None,
         menu_flip: None,
         dragging: None,
+        weighting: None,
+        locked_tip: None,
         opening,
         net: Net::default(),
     };
@@ -343,6 +395,8 @@ fn refresh(app: &SolveApp, e: &mut Edit) {
     let locked: Vec<bool> = list("locked").iter().map(|b| b.as_bool().unwrap_or(false)).collect();
     let attached: Vec<(SheetSide, usize)> =
         list("attached").iter().filter_map(|a| Some((sheet_side_of(a)?, a.get("order").and_then(level_of).unwrap_or(0)))).collect();
+    let on_curves: Vec<SheetSide> =
+        list("attached").iter().filter(|a| a.get("to").and_then(Value::as_str) == Some("curves")).filter_map(sheet_side_of).collect();
     let flips: Vec<Flip> = list("flips")
         .iter()
         .filter_map(|f| {
@@ -379,13 +433,17 @@ fn refresh(app: &SolveApp, e: &mut Edit) {
         locked,
         sides,
         attached,
+        on_curves,
         flips,
         attachable: Some(n.attachable.into_iter().collect()),
+        attachable_sketches: Some(n.attachable_sketches.into_iter().collect()),
+        weights: n.weights,
     };
     if net.points.len() != e.net.points.len() || net.lines.len() != e.net.lines.len() || net.squares.len() != e.net.squares.len() {
         e.points.clear();
         e.lines.clear();
         e.squares.clear();
+        e.weighting = None;
     }
     if e.menu_flip.is_some_and(|k| k >= net.flips.len()) {
         e.menu_flip = None;
@@ -536,32 +594,51 @@ pub(crate) fn active(app: &SolveApp) -> bool {
     app.applying.is_none() && app.dialog.as_ref().and_then(edit).is_some_and(|e| e.stage.is_none() && exists(app, e.feature))
 }
 
-/// What the view hits at `pos` while the editor picks edges: without the sheet itself (a side
-/// never attaches to the sheet's own edges) and without the bodies the net does not call
-/// attachable (made after the T-spline in the timeline). When the first body under the pointer is
-/// such a body, it is kept for the hover tip ([`Edit::later`]). Other hits, and every hit at other
-/// times, as they are.
+/// What the view hits at `pos` while the editor picks edges or curves: without the sheet itself (a
+/// side never attaches to the sheet's own edges) and without the bodies and sketches the net does
+/// not call attachable (made after the T-spline in the timeline). When the first body or sketch
+/// curve under the pointer is such a one, it is kept for the hover tip ([`Edit::later`]). Other
+/// hits, and every hit at other times, as they are.
 pub(crate) fn past_own_sheet(app: &mut SolveApp, pos: Pos2, hits: Vec<Hit>) -> Vec<Hit> {
     let Some(e) = app.dialog.as_ref().and_then(edit).filter(|e| e.stage.is_some()) else { return hits };
     let own = app.session.feature_bodies(&[e.feature], None);
     let attachable = e.net.attachable.clone();
+    let sketches = e.net.attachable_sketches.clone();
     let body_of = |h: &Hit| match h {
         Hit::Edge { body, .. } | Hit::Face { body, .. } | Hit::Vertex { body, .. } => Some(body.clone()),
         _ => None,
     };
+    let sketch_of = |h: &Hit| match h {
+        Hit::SketchCurve { sketch, .. } => Some(*sketch),
+        _ => None,
+    };
     let refused = |b: &String| attachable.as_ref().is_some_and(|a| !a.contains(b));
-    let later = hits.iter().filter_map(body_of).find(|b| !own.contains(b)).filter(refused);
-    let kept: Vec<Hit> = hits.into_iter().filter(|h| body_of(h).is_none_or(|b| !own.contains(&b) && !refused(&b))).collect();
+    let refused_sketch = |k: u64| sketches.as_ref().is_some_and(|a| !a.contains(&k));
+    let later = hits
+        .iter()
+        .find_map(|h| match (body_of(h), sketch_of(h)) {
+            (Some(b), _) if !own.contains(&b) => Some(Later::Body(b)),
+            (_, Some(k)) => Some(Later::Sketch(k)),
+            _ => None,
+        })
+        .filter(|l| match l {
+            Later::Body(b) => refused(b),
+            Later::Sketch(k) => refused_sketch(*k),
+        });
+    let kept: Vec<Hit> = hits
+        .into_iter()
+        .filter(|h| body_of(h).is_none_or(|b| !own.contains(&b) && !refused(&b)) && sketch_of(h).is_none_or(|k| !refused_sketch(k)))
+        .collect();
     if let Some(e) = edit_mut(app) {
-        e.later = later.map(|b| (pos, b));
+        e.later = later.map(|l| (pos, l));
     }
     kept
 }
 
-/// The hover tip over a body made after the T-spline while picking edges ([`Edit::later`]): why
-/// its edges are not picked, and the tip to move the T-spline after the feature that makes it.
+/// The hover tip over a body or a sketch curve made after the T-spline while picking edges or
+/// curves ([`Edit::later`]): why it is not picked, and the tip to move the T-spline after it.
 fn later_tip(app: &SolveApp, ui: &egui::Ui, painter: &egui::Painter, e: &Edit) {
-    let Some((at, body)) = e.later.as_ref().filter(|_| e.stage.is_some()) else { return };
+    let Some((at, later)) = e.later.as_ref().filter(|_| e.stage.is_some()) else { return };
     // Hover picking keeps `later` for the pointer's latest position, so the tip shows while the
     // pointer is still exactly where that body was found (and not after it left the view).
     let here = ui.input(|i| i.pointer.hover_pos()) == Some(*at);
@@ -569,9 +646,18 @@ fn later_tip(app: &SolveApp, ui: &egui::Ui, painter: &egui::Painter, e: &Edit) {
         return;
     }
     let feature = app.session.doc.feature(e.feature).map(|f| f.name.clone()).unwrap_or_default();
-    let tip = match solidcraft_engine::cmd::tspline_made_after(&app.session, e.feature, body) {
-        Some(maker) => tr!(app, "ui.tspline.later_body", body = body, feature = &feature, maker = &maker).to_string(),
-        None => tr!(app, "ui.tspline.not_before_body", body = body, feature = &feature).to_string(),
+    let tip = match later {
+        Later::Body(body) => match solidcraft_engine::cmd::tspline_made_after(&app.session, e.feature, body) {
+            Some(maker) => tr!(app, "ui.tspline.later_body", body = body, feature = &feature, maker = &maker).to_string(),
+            None => tr!(app, "ui.tspline.not_before_body", body = body, feature = &feature).to_string(),
+        },
+        Later::Sketch(id) => {
+            let sketch = app.session.doc.feature(*id).map(|f| f.name.clone()).unwrap_or_default();
+            match solidcraft_engine::cmd::tspline_feature_after(&app.session, e.feature, *id) {
+                Some(_) => tr!(app, "ui.tspline.later_sketch", sketch = &sketch, feature = &feature).to_string(),
+                None => tr!(app, "ui.tspline.not_before_sketch", sketch = &sketch, feature = &feature).to_string(),
+            }
+        }
     };
     let id = egui::Id::unique(("tspline_later_tip", e.opening));
     let shown = egui::Tooltip::always_open(ui.ctx().clone(), painter.layer_id(), id, egui::PopupAnchor::Pointer);
@@ -690,10 +776,10 @@ fn moving(e: &Edit) -> BTreeSet<usize> {
 }
 
 /// The triad on the picks: at the middle of the points they move, arrows only. None while the
-/// editor picks edges.
+/// editor picks edges, and while a weight ring is dragged.
 pub(crate) fn triad(app: &SolveApp, d: &Dialog) -> Option<crate::gizmo::Triad> {
     let e = edit(d)?;
-    if app.applying.is_some() || e.stage.is_some() {
+    if app.applying.is_some() || e.stage.is_some() || e.weighting.is_some() {
         return None;
     }
     let picked: Vec<Vec3> = moving(e).iter().filter_map(|k| e.net.points.get(*k).copied()).collect();
@@ -808,6 +894,7 @@ pub(crate) fn canvas(app: &mut SolveApp, ui: &mut egui::Ui, painter: &egui::Pain
     }
     later_tip(app, ui, painter, e);
     let feature = e.feature;
+    weight_rings(app, ui, painter, proj, d);
     let mut run: Option<Value> = None;
     if let Some(tr) = triad(app, d)
         && let Some(g) = crate::gizmo::show(ui, painter, proj, triad_id(d), &tr, 0.0)
@@ -828,6 +915,202 @@ pub(crate) fn canvas(app: &mut SolveApp, ui: &mut egui::Ui, painter: &egui::Pain
         && let Err(error) = app.run("surface.tspline.move_points", params)
     {
         app.set_status(crate::friendly_error("surface.tspline.move_points", &error), true);
+    }
+}
+
+/// A weight ring's radius on screen for weight `w`: the theme's radius at weight 1 times the cube
+/// root, so weight 8 doubles it and 1/8 halves it (weight 1 where `w` is no positive number).
+fn ring_radius(w: f64) -> f32 {
+    let w = if w.is_finite() && w > 0.0 { w } else { 1.0 };
+    (f64::from(Tokens::get().weight_ring_radius) * w.det_cbrt()) as f32
+}
+
+/// The weight of cage point `k`, as the net gives it (1 where it gives none).
+fn weight_of(net: &Net, k: usize) -> f64 {
+    net.weights.get(k).copied().filter(|w| w.is_finite() && *w > 0.0).unwrap_or(1.0)
+}
+
+/// The picked cage points a weight ring changes: the picked points, but hidden and locked ones.
+fn weighable(e: &Edit) -> Vec<usize> {
+    e.points.iter().copied().filter(|k| !e.net.hidden.get(*k).copied().unwrap_or(true) && !e.net.locked(*k)).collect()
+}
+
+/// The picked point whose weight ring's band is under `pos` (its circle within [`RING_REACH`]), by
+/// the editor's own pixel distance.
+fn ring_under(e: &Edit, proj: &Proj, pos: Pos2) -> Option<usize> {
+    weighable(e).into_iter().find(|&k| {
+        let Some(centre) = e.net.points.get(k).and_then(|p| screen(proj, *p)) else { return false };
+        let off = form_maths::pixel_distance([centre.x, centre.y], [pos.x, pos.y]);
+        (off - ring_radius(weight_of(&e.net, k))).abs() <= RING_REACH
+    })
+}
+
+/// Whether a weight ring takes the pointer at `p` before the view's navigation and picking: while a
+/// ring is dragged, and over a ring's band where the triad has no handle (the triad's arrows keep
+/// the press where they cross a ring).
+pub(crate) fn owns_pointer(app: &SolveApp, proj: &Proj, p: Pos2) -> bool {
+    let Some(d) = app.dialog.as_ref() else { return false };
+    let Some(e) = edit(d) else { return false };
+    if app.applying.is_some() || e.stage.is_some() {
+        return false;
+    }
+    if e.weighting.is_some() {
+        return true;
+    }
+    let on_triad = triad(app, d).is_some_and(|t| crate::gizmo::contains_pointer(proj, &t, p));
+    !on_triad && ring_under(e, proj, p).is_some()
+}
+
+/// A hatched ring round `centre` of radius `r`: short slanted strokes across a band [`RING_BAND`]
+/// either side of the circle.
+fn hatched_ring(painter: &egui::Painter, centre: Pos2, r: f32, colour: egui::Color32) {
+    let stroke = Stroke::new(1.2, colour);
+    let step = std::f32::consts::TAU / RING_STROKES as f32;
+    for i in 0..RING_STROKES {
+        let at = step * i as f32;
+        let inner = centre + egui::Vec2::angled(at) * (r - RING_BAND);
+        let outer = centre + egui::Vec2::angled(at + step * 0.6) * (r + RING_BAND);
+        painter.line_segment([inner, outer], stroke);
+    }
+}
+
+/// A weight as the tooltip shows it: two decimals.
+fn weight_words(w: f64) -> String {
+    format!("{w:.2}")
+}
+
+/// Show `tip` at the pointer, published as `handle` (its rect, and a handle at its middle) for
+/// scenarios.
+fn pointer_tip(ui: &egui::Ui, painter: &egui::Painter, id: egui::Id, handle: &str, tip: String) {
+    let shown = egui::Tooltip::always_open(ui.ctx().clone(), painter.layer_id(), id, egui::PopupAnchor::Pointer);
+    if let Some(shown) = crate::ui_kit::Container::show_tooltip(id, shown, |ui| ui.label(tip)) {
+        crate::scenario::publish_rect(handle, shown.response.rect);
+        crate::scenario::publish_handle(handle, shown.response.rect.center());
+    }
+}
+
+/// The weight rings round the picked free points, and their drag. A press on a ring's band reads
+/// the factors the picked weights may take (`surface.tspline.weight_range`); the drag scales them
+/// all by one factor, the grabbed ring following the pointer, held at the ends of that range; let
+/// go, one `surface.tspline.weight` runs (one undo step), and Escape drops it. The weight shows in a
+/// tooltip while a ring is hovered or dragged; hovering a locked point says why it has no ring.
+fn weight_rings(app: &mut SolveApp, ui: &mut egui::Ui, painter: &egui::Painter, proj: &Proj, d: &mut Dialog) {
+    let Kind::TsplineEdit(e) = &d.kind else { return };
+    if app.applying.is_some() || e.stage.is_some() {
+        return;
+    }
+    let t = Tokens::get();
+    let feature = e.feature;
+    let id = egui::Id::unique("sc_tspline_weight_ring").with(e.opening);
+    let drag = e.weighting;
+    let picked = weighable(e);
+    // egui starts a drag once the pointer has moved: the ring under the press, as the triad does.
+    let (pointer, press) = ui.input(|i| (i.pointer.hover_pos(), i.pointer.primary_down().then(|| i.pointer.press_origin()).flatten()));
+    let shown_triad = triad(app, d);
+    let on_triad = |p: Pos2| shown_triad.as_ref().is_some_and(|tr| crate::gizmo::contains_pointer(proj, tr, p));
+    let hovered = match (drag, press.or(pointer)) {
+        (None, Some(p)) if !on_triad(p) => ring_under(e, proj, p),
+        _ => None,
+    };
+    let centre = |k: usize| e.net.points.get(k).and_then(|p| screen(proj, *p));
+    for &k in &picked {
+        let Some(c) = centre(k) else { continue };
+        let w = weight_of(&e.net, k) * drag.map_or(1.0, |g| g.factor);
+        let r = ring_radius(w);
+        let hot = hovered == Some(k) || drag.is_some_and(|g| g.grabbed == k);
+        hatched_ring(painter, c, r, if hot { t.hover_edge } else { t.sel_vertex });
+        // The neutral size, where the weight is not 1.
+        if (w - 1.0).abs() > 1e-9 {
+            painter.circle_stroke(c, t.weight_ring_radius, Stroke::new(1.0, t.body_edge.gamma_multiply(0.5)));
+        }
+        crate::scenario::publish_handle(&format!("tspline:ring:{k}"), c + egui::vec2(r, 0.0));
+    }
+    let Some(p) = pointer else { return };
+    let grabbed = drag.map(|g| g.grabbed).or(hovered);
+    let Some(k) = grabbed else {
+        // A locked point has no ring: a press on one says why its weight is fixed, while the
+        // pointer stays where it pressed (plain hovering says nothing).
+        let (pressed, down) = ui.input(|i| (i.pointer.primary_pressed().then(|| i.pointer.press_origin()).flatten(), i.pointer.any_down()));
+        let on_locked = |at: Pos2| {
+            let locked = (0..e.net.points.len()).filter(|k| e.net.locked(*k) && !e.net.hidden.get(*k).copied().unwrap_or(true));
+            crate::selection::nearest_glyph(locked.filter_map(|k| centre(k).map(|c| (k, c))), at, POINT_REACH).is_some()
+        };
+        let tip_at = match pressed {
+            Some(at) if on_locked(at) => Some(at),
+            Some(_) => None,
+            None => e.locked_tip.filter(|at| *at == p || down),
+        };
+        if tip_at == Some(p) && !down {
+            let tip = tr!(app, "ui.tspline.weight_locked").to_string();
+            pointer_tip(ui, painter, id.with("locked"), "tspline:weight_locked_tip", tip);
+        }
+        if let Kind::TsplineEdit(e) = &mut d.kind {
+            e.locked_tip = tip_at;
+        }
+        return;
+    };
+    let w = weight_of(&e.net, k);
+    let at = centre(k);
+    let points: Vec<[f64; 3]> = picked.iter().filter_map(|k| e.net.points.get(*k)).map(|q| [q.x, q.y, q.z]).collect();
+    let weights: Vec<f64> = picked.iter().map(|k| weight_of(&e.net, *k)).collect();
+    ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeNeSw);
+    let r = crate::motion::handle(ui, egui::Rect::from_center_size(p, egui::vec2(24.0, 24.0)), id, egui::Sense::drag());
+    let escape = ui.input(|i| i.key_pressed(egui::Key::Escape));
+    let mut next = drag;
+    let mut run: Option<Value> = None;
+    if drag.is_none() && r.drag_started() {
+        // The factors the picked weights may take, read once as the drag starts.
+        match solidcraft_engine::cmd::tspline_weight_range(&app.session, feature, &picked) {
+            Ok(range) => next = Some(WeightDrag { grabbed: k, factor: 1.0, range: [range.min, range.max], clamped: false }),
+            Err(error) => app.set_status(crate::friendly_error(WEIGHT_RANGE, &error.to_string()), true),
+        }
+    } else if let Some(mut g) = drag {
+        if escape {
+            next = None;
+            app.esc_handled = true;
+        } else if r.dragged() || r.drag_stopped() {
+            // The grabbed ring follows the pointer: its weight goes with the cube of the radius.
+            if let Some(c) = at {
+                let off = form_maths::pixel_distance([c.x, c.y], [p.x, p.y]);
+                let raw = (f64::from(off) / f64::from(ring_radius(w))).det_powi(3);
+                let [lo, hi] = g.range;
+                g.factor = raw.max(lo).min(hi);
+                g.clamped = raw < lo || raw > hi;
+            }
+            next = Some(g);
+            if r.drag_stopped() {
+                next = None;
+                if (g.factor - 1.0).abs() > 1e-12 {
+                    run = Some(json!({"feature": feature, "points": points, "by": g.factor}));
+                }
+            }
+        } else {
+            // The drag ended without a release this editor saw.
+            next = None;
+        }
+    }
+    // The weight at the pointer, while a ring is hovered or dragged.
+    if !escape {
+        let factor = next.map_or(1.0, |g| g.factor);
+        let mut tip = match next {
+            Some(_) => tr!(app, "ui.tspline.weight_value", weight = &weight_words(w * factor)).to_string(),
+            None => format!("{}\n{}", tr!(app, "ui.tspline.weight_hint"), tr!(app, "ui.tspline.weight_value", weight = &weight_words(w))),
+        };
+        if next.is_some_and(|g| g.clamped) {
+            let at_limit = weights.iter().any(|v| v * factor >= MAX_WEIGHT * (1.0 - 1e-9) || v * factor <= MIN_WEIGHT * (1.0 + 1e-9));
+            let why = if at_limit { tr!(app, "ui.tspline.weight_limit").to_string() } else { tr!(app, "ui.tspline.weight_clamped").to_string() };
+            tip = format!("{tip}\n{why}");
+        }
+        pointer_tip(ui, painter, id.with("tip"), "tspline:weight_tip", tip);
+    }
+    if let Kind::TsplineEdit(e) = &mut d.kind {
+        e.weighting = next;
+        e.locked_tip = None;
+    }
+    if let Some(params) = run
+        && let Err(error) = app.run(WEIGHT, params)
+    {
+        app.set_status(crate::friendly_error(WEIGHT, &error), true);
     }
 }
 
@@ -888,8 +1171,9 @@ fn level_icon(level: usize) -> &'static str {
 }
 
 /// One menu row per continuity level in `levels`, with the shared continuity labels. `prefix` and
-/// the level make its id; with `current`, that level's row is checked.
-fn level_rows(app: &SolveApp, prefix: &str, levels: &[usize], current: Option<usize>) -> Vec<crate::ui_kit::Item> {
+/// the level make its id; with `current`, that level's row is checked. With `touch_only`, the
+/// levels above Touch are greyed, saying why.
+fn level_rows(app: &SolveApp, prefix: &str, levels: &[usize], current: Option<usize>, touch_only: Option<&str>) -> Vec<crate::ui_kit::Item> {
     levels
         .iter()
         .map(|&level| {
@@ -899,6 +1183,9 @@ fn level_rows(app: &SolveApp, prefix: &str, levels: &[usize], current: Option<us
             if let Some(current) = current {
                 row = row.checked(level == current);
                 row.radio = true;
+            }
+            if level > 0 {
+                row = row.off_because(touch_only.map(str::to_string));
             }
             row
         })
@@ -942,14 +1229,16 @@ pub(crate) fn menu_items(app: &SolveApp) -> Vec<crate::ui_kit::Item> {
                 "ui.tsplineAttach",
                 tr!(app, "ui.tspline.attach_side"),
                 "surface_stitch",
-                level_rows(app, "ui.tsplineAttachG", &offered_levels(&e.net, side, None), None),
+                level_rows(app, "ui.tsplineAttachG", &offered_levels(&e.net, side, None), None, None),
             )),
             Some(level) => {
+                // A side along sketch curves has no faces beside it: Touch only, saying why.
+                let touch_only = e.net.on_curves.contains(&side).then(|| tr!(app, "ui.tspline.curves_touch_only").to_string());
                 v.push(Item::submenu(
                     "ui.tsplineContinuity",
                     tr!(app, "ui.tspline.continuity"),
                     "continuity",
-                    level_rows(app, "ui.tsplineContinuityG", &offered_levels(&e.net, side, Some(level)), Some(level)),
+                    level_rows(app, "ui.tsplineContinuityG", &offered_levels(&e.net, side, Some(level)), Some(level), touch_only.as_deref()),
                 ));
                 v.push(act("ui.tsplineDetach", tr!(app, "ui.tspline.detach_side"), "surface_unstitch"));
             }
@@ -967,18 +1256,30 @@ fn level_param(e: &Edit, side: SheetSide, p: &Value) -> usize {
     offered_levels(&e.net, side, current).into_iter().filter(|level| *level <= asked).max().unwrap_or(0)
 }
 
-/// Attach Side ▸ a level: the editor picks the edges the picked side attaches to. The view picks
-/// the model's edges as chains, as an edge input of a dialog does, and lights them; Enter attaches
-/// and Escape goes back to the cage ([`frame`]).
+/// The status line's hint while picking a side's chain at continuity level `order`: edges or
+/// curves at Touch, edges above it.
+fn pick_hint(app: &SolveApp, order: usize) -> String {
+    if order == 0 { tr!(app, "ui.tspline.pick_edges_or_curves").to_string() } else { tr!(app, "ui.tspline.pick_edges").to_string() }
+}
+
+/// Attach Side ▸ a level: the editor picks the edges the picked side attaches to, and at Touch the
+/// sketch curves too. The view picks the model's edges as chains, as an edge input of a dialog
+/// does, and sketch curves one by one, and lights them; Enter attaches and Escape goes back to the
+/// cage ([`frame`]).
 pub(crate) fn begin_attach(app: &mut SolveApp, p: &Value) {
-    let hint = tr!(app, "ui.tspline.pick_edges").to_string();
+    let Some(e) = app.dialog.as_ref().and_then(edit) else { return };
+    let Some(side) = picked_side(e) else { return };
+    let order = level_param(e, side, p);
+    let hint = pick_hint(app, order);
     let Some(d) = app.dialog.as_mut() else { return };
     let Kind::TsplineEdit(e) = &mut d.kind else { return };
-    let Some(side) = picked_side(e) else { return };
-    e.stage = Some(Stage { side, order: level_param(e, side, p) });
+    e.stage = Some(Stage { side, order });
     e.menu_flip = None;
-    // Edges, many, with Tangent Chain on: a pick brings the edges that continue it smoothly.
-    let mut edges = SelInput::new("Edges", crate::selection::EDGES, true).chains();
+    e.weighting = None;
+    // Edges, many, with Tangent Chain on: a pick brings the edges that continue it smoothly. A
+    // curve has no faces beside it, so curves are taken at Touch only.
+    let accept = if order == 0 { crate::selection::EDGES | crate::selection::CURVES } else { crate::selection::EDGES };
+    let mut edges = SelInput::new("Edges", accept, true).chains();
     edges.chain = Some(true);
     d.inputs = vec![edges];
     d.active = 0;
@@ -1008,17 +1309,31 @@ fn run(app: &mut SolveApp, id: &str, params: Value) -> bool {
     }
 }
 
-/// Enter while picking edges: attach the side to the picked edges, as world points on them (as
-/// Patch sends its edges), with their body. Nothing picked, nothing happens; a refusal stays in
+/// Enter while picking edges or curves: attach the side to the picked edges, as world points on
+/// them (as Patch sends its edges), with their body, or to the picked sketch curves by sketch and
+/// id. Nothing picked, nothing happens; a refusal (edges and curves at once among them) stays in
 /// the stage with its reason on the status line.
 fn attach_picked(app: &mut SolveApp, d: &mut Dialog, feature: u64, stage: Stage) {
     let items: Vec<Sel> = d.inputs.first().map(|i| i.items.clone()).unwrap_or_default();
     let edges: Vec<Value> = items.edge_points().into_iter().map(crate::selection::point_value).collect();
-    if edges.is_empty() {
+    let curves: Vec<Value> = items
+        .iter()
+        .filter_map(|x| match x {
+            Sel::SketchCurve { id, sketch: Some(sketch), .. } => Some(json!({"sketch": sketch, "curve": id})),
+            _ => None,
+        })
+        .collect();
+    if edges.is_empty() && curves.is_empty() {
         return;
     }
-    let mut params = json!({"feature": feature, "edges": edges, "order": continuity::word(stage.order)});
+    let mut params = json!({"feature": feature, "order": continuity::word(stage.order)});
     side_params(&mut params, stage.side);
+    if !edges.is_empty() {
+        params["edges"] = json!(edges);
+    }
+    if !curves.is_empty() {
+        params["curves"] = json!(curves);
+    }
     if let Some(body) = items.iter().find_map(|x| if let Sel::Edge { body, .. } = x { Some(body.clone()) } else { None }) {
         params["body"] = json!(body);
     }
@@ -1151,6 +1466,15 @@ pub(crate) fn frame(app: &mut SolveApp, ctx: &egui::Context, mut d: Dialog, esca
     }
     // OK however it came: a rebound OK key sets the dialog's confirm flag.
     let confirm = std::mem::take(&mut d.confirm);
+    // Escape during a weight ring's drag drops the drag only.
+    if escape && edit(&d).is_some_and(|e| e.weighting.is_some()) {
+        if let Kind::TsplineEdit(e) = &mut d.kind {
+            e.weighting = None;
+        }
+        app.esc_handled = true;
+        app.dialog = Some(d);
+        return None;
+    }
     let Some(e) = edit(&d) else { return Some(d) };
     if !exists(app, e.feature) {
         return None;
@@ -1197,7 +1521,7 @@ fn picking(app: &mut SolveApp, d: &mut Dialog, feature: u64, stage: Stage, escap
         return;
     }
     if app.status.is_none() {
-        app.set_tool_hint(tr!(app, "ui.tspline.pick_edges").to_string());
+        app.set_tool_hint(pick_hint(app, stage.order));
     }
     app.viewport.corner_ok = true;
 }
