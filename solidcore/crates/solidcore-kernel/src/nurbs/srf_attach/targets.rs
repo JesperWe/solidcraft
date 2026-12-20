@@ -1075,12 +1075,15 @@ impl SidePlan {
     }
 
     /// The order of stretch `i`: its input piece's.
-    pub(super) fn stretch_order(&self, i: usize) -> usize {
+    ///
+    /// # Errors
+    /// `InvalidInput` for a stretch the plan does not have.
+    pub(super) fn stretch_order(&self, i: usize) -> Result<usize> {
         self.owner
             .get(i)
             .and_then(|&o| self.orders.get(o))
             .copied()
-            .unwrap_or(self.order)
+            .ok_or_else(|| invalid("a stretch without its piece's order"))
     }
 
     /// For a closed run, the constant `K` its last piece's homogeneous rows at the anchor are of
@@ -1185,19 +1188,19 @@ fn plan_with(
     }
     let (pieces, vertices, owner, cuts) = stretches(side, &orders)?;
     let count = pieces.len();
-    let order_of = |i: usize| {
+    let order_of = |i: usize| -> Result<usize> {
         owner
             .get(i)
             .and_then(|&o| orders.get(o))
             .copied()
-            .unwrap_or(order)
+            .ok_or_else(|| invalid("a stretch without its piece's order"))
     };
     // the rows, scaled so the weights agree where pieces meet
     let mut rows: Vec<Rows> = Vec::new();
     let mut last_w: Option<f64> = None;
     for (i, piece) in pieces.iter().enumerate() {
         poll(cancel)?;
-        let r = Rows::of(piece, order_of(i))?;
+        let r = Rows::of(piece, order_of(i)?)?;
         let w0 = r.end(false)?.e.w;
         let k = match last_w {
             None => 1.0,
@@ -1225,11 +1228,8 @@ fn plan_with(
         let e1 = after.map(|r| r.end(false)).transpose()?;
         let cut = cuts.get(k).copied().unwrap_or(false);
         // the orders of the stretches before and after (one, at the side's ends)
-        let ob = match k.checked_sub(1) {
-            Some(i) => order_of(i),
-            None => order_of(k),
-        };
-        let oa = if k < count { order_of(k) } else { ob };
+        let ob = order_of(k.saturating_sub(1))?;
+        let oa = if k < count { order_of(k)? } else { ob };
         let [l, r] = solve_meeting([e0.as_ref(), e1.as_ref()], vertex, [ob, oa], cut)?;
         if k > 0 && k < count {
             faded |= [l, r].iter().flatten().any(|x| x.faded);
@@ -1317,7 +1317,7 @@ pub fn side_rows(
             r = r.pinned(true, c.point)?;
             t = c.values;
         }
-        let (made, b) = piece_rows(&r, &s, &t, *f, plan.stretch_order(i))?;
+        let (made, b) = piece_rows(&r, &s, &t, *f, plan.stretch_order(i)?)?;
         parts.push(made);
         bounds.push(b);
     }
@@ -1332,7 +1332,11 @@ pub fn side_rows(
             .map(|(t, _)| t)
             .collect();
         let mut rows = Vec::new();
-        let own = plan.orders.get(i).copied().unwrap_or(plan.order);
+        let own = plan
+            .orders
+            .get(i)
+            .copied()
+            .ok_or_else(|| invalid("a piece without its order"))?;
         for j in 0..=own {
             let row = mine
                 .iter()
@@ -1457,7 +1461,10 @@ fn stretches<'a>(
         cuts.push(false);
         let [s0, s1] = p.range;
         let [u0, u1] = p.side_range;
-        let own = orders.get(i).copied().unwrap_or(side.order);
+        let own = orders
+            .get(i)
+            .copied()
+            .ok_or_else(|| invalid("a piece without its order"))?;
         let mut at: Vec<f64> = jumps_of(p.field, own)
             .into_iter()
             .filter(|&s| s > s0 && s < s1)

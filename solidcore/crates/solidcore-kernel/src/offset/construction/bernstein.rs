@@ -410,11 +410,50 @@ impl Bernstein2 {
         )
     }
 
-    /// The two halves split at `t` of the first parameter.
+    /// The two halves split at `t` of the first parameter: de Casteljau on the rows as
+    /// vectors, each level made in place. Each coefficient takes the same operations, in the
+    /// same order, as [`Self::split_v`] on the transposed coefficients, so the halves are the
+    /// same bits, without the two transposes and a vector per level.
     #[must_use]
     pub fn split_u(&self, t: f64) -> (Self, Self) {
-        let (l, r) = self.transpose().split_v(t);
-        (l.transpose(), r.transpose())
+        let width = self.dv + 1;
+        let mut cur = self.c.clone();
+        let mut left = Vec::with_capacity(self.c.len());
+        // (every row of the right half is written below, from the last level up)
+        let mut right = self.c.clone();
+        let mut rows = self.du + 1;
+        while rows > 0 {
+            // this level's first row is the left half's row, its last the right half's
+            left.extend_from_slice(cur.get(..width).unwrap_or(&[]));
+            let last = (rows - 1) * width;
+            if let (Some(from), Some(to)) = (
+                cur.get(last..last + width),
+                right.get_mut(last..last + width),
+            ) {
+                to.copy_from_slice(from);
+            }
+            // the next level: row i becomes (1 - t) row i + t row (i + 1), walking up from
+            // row 0 so each row below is still this level's
+            if let Some(level) = cur.get_mut(..rows * width) {
+                let cells = core::cell::Cell::from_mut(level).as_slice_of_cells();
+                for (a, b) in cells.iter().zip(cells.iter().skip(width)) {
+                    a.set((1.0 - t) * a.get() + t * b.get());
+                }
+            }
+            rows -= 1;
+        }
+        (
+            Self {
+                du: self.du,
+                dv: self.dv,
+                c: left,
+            },
+            Self {
+                du: self.du,
+                dv: self.dv,
+                c: right,
+            },
+        )
     }
 
     /// The polynomial on `[u0, u1] x [v0, v1]` (inside the square), reparametrised to
@@ -491,26 +530,33 @@ impl Bernstein2 {
     }
 }
 
-/// de Casteljau's halves of the Bernstein coefficients `c` at `t`.
+/// de Casteljau's halves of the Bernstein coefficients `c` at `t`: each level made in place
+/// (`cur[i] = (1 - t) cur[i] + t cur[i + 1]`, walking up from 0 so each right neighbour is
+/// still the previous level's), its first value the left half's and its last the right half's.
 fn split_1d(c: &[f64], t: f64) -> (Vec<f64>, Vec<f64>) {
     let mut left = Vec::with_capacity(c.len());
-    let mut right = Vec::with_capacity(c.len());
+    // (every value is written below, from the last level up)
+    let mut right = c.to_vec();
     let mut cur = c.to_vec();
-    while let (Some(&first), Some(&last)) = (cur.first(), cur.last()) {
-        left.push(first);
-        right.push(last);
-        if cur.len() == 1 {
+    let mut len = cur.len();
+    while len > 0 {
+        let Some(level) = cur.get_mut(..len) else {
             break;
+        };
+        if let (Some(&first), Some(&last)) = (level.first(), level.last()) {
+            left.push(first);
+            if let Some(slot) = right.get_mut(len - 1) {
+                *slot = last;
+            }
         }
-        cur = cur
-            .windows(2)
-            .map(|w| match *w {
-                [a, b] => (1.0 - t) * a + t * b,
-                _ => 0.0,
-            })
-            .collect();
+        let cells = core::cell::Cell::from_mut(level).as_slice_of_cells();
+        for pair in cells.windows(2) {
+            if let [a, b] = pair {
+                a.set((1.0 - t) * a.get() + t * b.get());
+            }
+        }
+        len -= 1;
     }
-    right.reverse();
     (left, right)
 }
 
@@ -802,6 +848,38 @@ impl Bounded {
         let (du, dv) = f.degrees();
         let err = rounded_up(self.err + gamma(du + dv) * self.f.max_abs_coefficient());
         Self { f, err }
+    }
+
+    /// The four quarters, `[(lower u, lower v), (upper u, lower v), (lower u, upper v),
+    /// (upper u, upper v)]`: [`Self::quarter`] of each, the same bits and bound, from one split
+    /// in `u` and one in `v` of each half (three splits where the four quarters take eight,
+    /// each of which makes both halves and keeps one).
+    #[must_use]
+    pub fn quarters(&self) -> [Self; 4] {
+        let (du, dv) = self.f.degrees();
+        let err = rounded_up(self.err + gamma(du + dv) * self.f.max_abs_coefficient());
+        let (low_u, high_u) = self.f.split_u(0.5);
+        let (q00, q01) = low_u.split_v(0.5);
+        let (q10, q11) = high_u.split_v(0.5);
+        [q00, q10, q01, q11].map(|f| Self { f, err })
+    }
+
+    /// The two halves along `u`, `[lower, upper]`: [`Self::half_u`] of each from one split.
+    #[must_use]
+    pub fn halves_u(&self) -> [Self; 2] {
+        let (du, _) = self.f.degrees();
+        let err = rounded_up(self.err + gamma(du) * self.f.max_abs_coefficient());
+        let (low, high) = self.f.split_u(0.5);
+        [low, high].map(|f| Self { f, err })
+    }
+
+    /// The two halves along `v`, `[lower, upper]`: [`Self::half_v`] of each from one split.
+    #[must_use]
+    pub fn halves_v(&self) -> [Self; 2] {
+        let (_, dv) = self.f.degrees();
+        let err = rounded_up(self.err + gamma(dv) * self.f.max_abs_coefficient());
+        let (low, high) = self.f.split_v(0.5);
+        [low, high].map(|f| Self { f, err })
     }
 
     /// One half of the square along `u`: `[0, 1/2]` or `[1/2, 1]` (`du` de Casteljau levels).
@@ -1149,6 +1227,62 @@ mod tests {
                 assert!((sv - pq.eval(0.1 + 0.5 * u, 0.2 + 0.7 * v)).abs() < 1e-12);
                 assert!(pq.min_coefficient() <= want && want <= pq.max_coefficient());
             }
+        }
+        // The splits made in place are the bits of de Casteljau made a level per vector (as
+        // the splits were written before), the u split those of the v split of the transpose,
+        // and the shared quarters and halves those of each one restricted alone.
+        let reference = |c: &[f64], t: f64| {
+            let (mut left, mut right, mut cur) = (Vec::new(), Vec::new(), c.to_vec());
+            while let (Some(&first), Some(&last)) = (cur.first(), cur.last()) {
+                left.push(first);
+                right.push(last);
+                if cur.len() == 1 {
+                    break;
+                }
+                cur = cur
+                    .windows(2)
+                    .map(|w| (1.0 - t) * w[0] + t * w[1])
+                    .collect();
+            }
+            right.reverse();
+            (left, right)
+        };
+        let bits = |p: &Bernstein2| {
+            p.coefficients()
+                .iter()
+                .map(|x| x.to_bits())
+                .collect::<Vec<_>>()
+        };
+        for t in [0.5, 0.3] {
+            let (l, r) = pq.split_v(t);
+            let (mut wl, mut wr) = (Vec::new(), Vec::new());
+            for row in pq.rows() {
+                let (a, b) = reference(row, t);
+                wl.extend(a);
+                wr.extend(b);
+            }
+            assert_eq!(bits(&l), bits(&Bernstein2::new(3, 4, wl).unwrap()), "v {t}");
+            assert_eq!(bits(&r), bits(&Bernstein2::new(3, 4, wr).unwrap()), "v {t}");
+            let (l, r) = pq.split_u(t);
+            let (tl, tr) = pq.transpose_uv().split_v(t);
+            assert_eq!(bits(&l), bits(&tl.transpose_uv()), "u {t}");
+            assert_eq!(bits(&r), bits(&tr.transpose_uv()), "u {t}");
+        }
+        let held = Bounded {
+            f: pq.clone(),
+            err: 1e-15,
+        };
+        let same = |a: &Bounded, b: &Bounded| bits(&a.f) == bits(&b.f) && a.err == b.err;
+        let quarters = held.quarters();
+        for (k, (uu, uv)) in [(false, false), (true, false), (false, true), (true, true)]
+            .into_iter()
+            .enumerate()
+        {
+            assert!(same(&quarters[k], &held.quarter(uu, uv)), "quarter {k}");
+        }
+        for (k, upper) in [false, true].into_iter().enumerate() {
+            assert!(same(&held.halves_u()[k], &held.half_u(upper)), "u half {k}");
+            assert!(same(&held.halves_v()[k], &held.half_v(upper)), "v half {k}");
         }
     }
 

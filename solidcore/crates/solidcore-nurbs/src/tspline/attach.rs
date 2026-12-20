@@ -789,10 +789,11 @@ impl TSpline {
             cross: &cross,
             edge: self.frame_rows(side),
         };
-        let orders = one_order(pieces).map_or_else(
-            || open_fit_orders(&strip.knots, strip.degree, pieces),
-            FitOrders::One,
-        );
+        let orders = if let Some(k) = one_order(pieces) {
+            FitOrders::One(k)
+        } else {
+            open_fit_orders(&strip.knots, strip.degree, pieces)?
+        };
         let ctrl = fit_rows_orders(&self.ctrl, &rows, &orders, jets, &format!("side {side:?}"))?;
         TSpline::with_frames(self.mesh.clone(), self.degree, self.frames(), ctrl)
     }
@@ -802,7 +803,7 @@ impl TSpline {
     fn deep_points(&self, side: Side, pieces: &[PieceOrder]) -> SplineResult<Vec<usize>> {
         let strip = self.strip(side)?;
         let FitOrders::PerColumn { columns, .. } =
-            open_fit_orders(&strip.knots, strip.degree, pieces)
+            open_fit_orders(&strip.knots, strip.degree, pieces)?
         else {
             return Ok(Vec::new());
         };
@@ -852,26 +853,36 @@ enum FitOrders {
 
 impl FitOrders {
     /// The highest order.
-    fn top(&self) -> usize {
+    fn top(&self) -> SplineResult<usize> {
         match self {
-            Self::One(k) => *k,
-            Self::PerColumn { columns, .. } => columns.iter().copied().max().unwrap_or(0),
+            Self::One(k) => Ok(*k),
+            Self::PerColumn { columns, .. } => columns
+                .iter()
+                .copied()
+                .max()
+                .ok_or_else(|| SplineError::Invalid("orders for a run with no column".into())),
         }
     }
 
     /// Column `a`'s lock depth.
-    fn column(&self, a: usize) -> usize {
+    fn column(&self, a: usize) -> SplineResult<usize> {
         match self {
-            Self::One(k) => *k,
-            Self::PerColumn { columns, .. } => columns.get(a).copied().unwrap_or(0),
+            Self::One(k) => Ok(*k),
+            Self::PerColumn { columns, .. } => columns
+                .get(a)
+                .copied()
+                .ok_or_else(|| SplineError::Invalid(format!("no order for column {a}"))),
         }
     }
 
     /// The order of station `s`'s jet.
-    fn station(&self, s: usize) -> usize {
+    fn station(&self, s: usize) -> SplineResult<usize> {
         match self {
-            Self::One(k) => *k,
-            Self::PerColumn { stations, .. } => stations.get(s).copied().unwrap_or(0),
+            Self::One(k) => Ok(*k),
+            Self::PerColumn { stations, .. } => stations
+                .get(s)
+                .copied()
+                .ok_or_else(|| SplineError::Invalid(format!("no order for station {s}"))),
         }
     }
 
@@ -889,9 +900,15 @@ impl FitOrders {
     }
 }
 
-/// The order of each piece a run is cut in, `(interval of the run's parameter, order)`, read at a
-/// column's support and at a station (step 3 design §5.3).
-fn piece_orders_at(pieces: &[PieceOrder], support: [f64; 2], shifts: &[f64]) -> usize {
+/// The highest order of a run's pieces (`(interval of the run's parameter, order)`) that meet
+/// `support` in an interval, or touch it where none does, each piece also read shifted by each of
+/// `shifts` (step 3 design §5.3). Refused where no piece meets it: the pieces do not cover the
+/// run there.
+fn piece_orders_at(
+    pieces: &[PieceOrder],
+    support: [f64; 2],
+    shifts: &[f64],
+) -> SplineResult<usize> {
     let [s0, s1] = support;
     let meet = |open: bool| {
         pieces
@@ -907,26 +924,27 @@ fn piece_orders_at(pieces: &[PieceOrder], support: [f64; 2], shifts: &[f64]) -> 
             .map(|(_, k)| k)
             .max()
     };
-    meet(true).or_else(|| meet(false)).unwrap_or(0)
+    meet(true)
+        .or_else(|| meet(false))
+        .ok_or_else(|| SplineError::Invalid(format!("no piece of the run at {support:?}")))
 }
 
 /// The orders of an open strip's columns and stations from its pieces: a column's the highest
 /// order of the pieces its function's support meets (in an interval; touching only where none
 /// does), a station's the highest of the pieces that hold it (the piece its jet is read from).
-fn open_fit_orders(knots: &[f64], degree: usize, pieces: &[PieceOrder]) -> FitOrders {
+fn open_fit_orders(knots: &[f64], degree: usize, pieces: &[PieceOrder]) -> SplineResult<FitOrders> {
     let count = knots.len().saturating_sub(degree + 1);
     let columns = (0..count)
-        .map(|a| {
-            let s0 = knots.get(a).copied().unwrap_or(f64::NAN);
-            let s1 = knots.get(a + degree + 1).copied().unwrap_or(f64::NAN);
-            piece_orders_at(pieces, [s0, s1], &[0.0])
+        .map(|a| match (knots.get(a), knots.get(a + degree + 1)) {
+            (Some(&s0), Some(&s1)) => piece_orders_at(pieces, [s0, s1], &[0.0]),
+            _ => invalid(format!("no support for column {a}")),
         })
-        .collect();
+        .collect::<SplineResult<Vec<usize>>>()?;
     let stations = stations(knots, degree)
         .into_iter()
         .map(|x| piece_orders_at(pieces, [x, x], &[0.0]))
-        .collect();
-    FitOrders::PerColumn { columns, stations }
+        .collect::<SplineResult<Vec<usize>>>()?;
+    Ok(FitOrders::PerColumn { columns, stations })
 }
 
 /// The control points `ctrl` with a strip's locked rows fitted to `jets`, one per station of its
@@ -952,7 +970,7 @@ fn fit_rows_orders(
     jets: &[[[f64; 3]; 3]],
     name: &str,
 ) -> SplineResult<Vec<HPoint>> {
-    let order = orders.top();
+    let order = orders.top()?;
     let stations = if strip.closed {
         loops::closed_stations(strip.knots)
     } else {
@@ -1009,7 +1027,7 @@ fn fit_rows_orders(
     let edge = strip.edge;
     let mut out = ctrl.to_vec();
     for (a, rows) in cross.iter().enumerate() {
-        let order = orders.column(a);
+        let order = orders.column(a)?;
         if order == 0 && edge > 0 {
             let coefficient = alpha.first().and_then(|column| column.get(a)).copied();
             let weight = column_weights.get(a).map(|w| w[0]);
@@ -1085,9 +1103,9 @@ impl Own<'_> {
         s: usize,
         basis: &[(usize, f64)],
         targets: &mut [Vec3; 3],
-    ) {
-        let k = self.orders.station(s);
-        for j in (k + 1)..=self.orders.top() {
+    ) -> SplineResult<()> {
+        let k = self.orders.station(s)?;
+        for j in (k + 1)..=self.orders.top()? {
             let mut sum = Vec3::ZERO;
             for &(a, na) in basis {
                 let Some(rows) = strip.cross.get(a) else {
@@ -1104,6 +1122,7 @@ impl Own<'_> {
                 *slot = sum;
             }
         }
+        Ok(())
     }
 }
 
@@ -1148,7 +1167,7 @@ fn interpolate(
         if own.mixed() {
             let basis: Vec<(usize, f64)> =
                 n.iter().enumerate().map(|(i, &v)| (first + i, v)).collect();
-            own.keep(strip, s, &basis, &mut targets);
+            own.keep(strip, s, &basis, &mut targets)?;
         }
         for (i, &ni) in n.iter().enumerate() {
             for (l, &nl) in n.iter().enumerate().skip(i) {

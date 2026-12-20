@@ -144,10 +144,15 @@
 //! so D17's refusals are today's), the cage's columns are fitted and locked to their own depths
 //! (`fit_sides_pieces_on`, `locked_pieces_on`; a station's jet is the higher piece's at a change),
 //! and the faces are made with `exact_side_orders`: one degree across, the higher face's orders
-//! above the lower's eased over one cage span (`params::span_at` at the vertex, as the vertex
-//! fades) to the lower face's built derivatives, its column there the lower's, bit for bit, the
-//! difference before joining `SideSeam::join_mismatch`. A seam is measured on each edge at its own
-//! order; the eases are not counted against `SideSeam::exact`, as M1's corners are not. Where a
+//! above the lower's eased to the lower face's built cross derivatives extended to second order
+//! along the side, so the two faces meet C2 across the vertex's column (no crease, D19), its
+//! column there the lower's, bit for bit, the difference before joining
+//! `SideSeam::join_mismatch`. Each ease ends on a cage line (`ease_end`): the one nearest one cage
+//! span from the vertex on the higher face's side, through faces of its order, or the last such
+//! face's far end, so it adds no knot value. A seam is measured on each edge at its own order, the
+//! stations inside the eases apart (`SideSeam::ease_angle`, `SideSeam::ease_curvature`); the eases
+//! are not counted against `SideSeam::exact`, as M1's corners are not. A closed run's anchor
+//! station is held by its first piece and, one period on, by its last. Where a
 //! chain vertex inside a corner face raises the order away from the corner, the piece beyond it
 //! holds the corner's order only inside the corner face (`corner_block` keeps its side's jet to the
 //! corner's order), and its own from the corner face's far edge on. A tie whose
@@ -319,7 +324,8 @@ pub struct SideSeam {
     pub exact: bool,
     /// The largest gap measured at stations.
     pub gap: f64,
-    /// The largest normal angle measured at stations, radians.
+    /// The largest normal angle measured at stations, radians, outside the eases where the order
+    /// changes along the side (those are `ease_angle`).
     pub angle: f64,
     /// The largest normal-curvature jump measured at stations.
     pub curvature: f64,
@@ -334,6 +340,12 @@ pub struct SideSeam {
     /// face's column at the vertex before it was made the lower face's is measured too
     /// (`SideFaces::drop_mismatch`; module notes, Per-edge orders).
     pub join_mismatch: f64,
+    /// Where the order changes along the side, the largest normal angle measured inside the
+    /// eases (radians): the higher order holds from each ease's far end on, and `angle` leaves
+    /// these stations out. 0 on a side of one order.
+    pub ease_angle: f64,
+    /// The largest normal-curvature jump measured inside the eases, as `ease_angle`.
+    pub ease_curvature: f64,
 }
 
 /// The neighbour face an attached edge with two faces continues, for the flip widget.
@@ -584,7 +596,7 @@ pub fn attached_sheet_ordered(
     for (((((_, tie), w), on), t), m) in ties.iter().zip(&work).zip(&along).zip(&targets).zip(&made)
     {
         cancelled()?;
-        let (mut seam, mut f) = measure_side(tie, w, t, &faces, &nets, &in_corner, on)
+        let (mut seam, mut f) = measure_side(tie, w, t, &faces, &nets, &in_corner, on, &m.eases)
             .map_err(|e| explained_err(w, e))?;
         seam.join_mismatch = m.join_mismatch;
         seams.push(seam);
@@ -2496,18 +2508,26 @@ fn jets_of(ts: &TSpline, w: &SideWork, targets: &[PieceTargets]) -> Result<Vec<[
     let stations = ts
         .side_stations_on(w.run.chart, w.side)
         .map_err(|e| cage(&e))?;
+    let [lo, hi] = w.run.range();
     for u in stations {
         // the first piece holding the station, or a later one of a higher order (at an order
-        // change the higher piece's jet, as the cage's fit reads the station; module notes)
-        let piece = targets
-            .iter()
-            .filter(|t| t.range[0] <= u && u <= t.range[1])
-            .fold(None, |best: Option<&PieceTargets>, t| match best {
-                Some(b) if piece_order(t) <= piece_order(b) => Some(b),
-                _ => Some(t),
-            })
-            .ok_or(Error::Degenerate)?;
-        out.push(jet_across(&piece.rows, u, w.side.is_high()).map_err(status)?);
+        // change the higher piece's jet, as the cage's fit reads the station; module notes); a
+        // closed run's anchor is held by its first piece and, one period on, by its last
+        let mut best: Option<(&PieceTargets, f64)> = None;
+        for t in targets {
+            let at = if t.range[0] <= u && u <= t.range[1] {
+                u
+            } else if w.run.closed && u == lo && t.range[1] == hi {
+                hi
+            } else {
+                continue;
+            };
+            if best.is_none_or(|(b, _)| piece_order(t) > piece_order(b)) {
+                best = Some((t, at));
+            }
+        }
+        let (piece, at) = best.ok_or(Error::Degenerate)?;
+        out.push(jet_across(&piece.rows, at, w.side.is_high()).map_err(status)?);
     }
     Ok(out)
 }
@@ -2622,6 +2642,8 @@ struct SideFaces {
     scales: Vec<(Option<CurveFunction>, [f64; 2])>,
     /// Per face, its piece's order (module notes, Per-edge orders).
     orders: Vec<usize>,
+    /// The eases at the side's order changes, each its interval of the run's parameter.
+    eases: Vec<[f64; 2]>,
 }
 
 /// The pieces of chart `chart`'s corner `name`, none where it is not a corner of two attached
@@ -2771,42 +2793,41 @@ fn exact_faces(
         });
         faces.push(face);
     }
-    // each face at its piece's order; where two differ, the higher eases to the lower over one
-    // cage span (module notes, Per-edge orders)
+    // each face at its piece's order; where two differ, the higher eases to the lower over about
+    // one cage span, ending on a cage line (module notes, Per-edge orders)
     let orders: Vec<usize> = targets.iter().map(piece_order).collect();
     let mut drops = Vec::new();
+    let mut eases = Vec::new();
     let mut wrap_drop = false;
     if mixed(w) {
         let lines = fitted.run_lines(&w.run);
-        let fade = |t: &PieceTargets| params::span_at(&lines, t.range[0]).ok_or(Error::Degenerate);
-        for n in 1..targets.len() {
-            let (Some(&kb), Some(&ka), Some(t)) =
-                (orders.get(n - 1), orders.get(n), targets.get(n))
-            else {
-                continue;
-            };
-            if kb != ka {
-                drops.push(OrderDrop {
-                    before: n - 1,
-                    after: n,
-                    scale: 1.0,
-                    fade: fade(t)?,
-                });
-            }
-        }
         let last = targets.len().saturating_sub(1);
-        if let (Some(k), Some(&kb), Some(&ka), Some(t)) =
-            (w.wrap, orders.last(), orders.first(), targets.first())
-        {
-            if kb != ka && last > 0 {
-                drops.push(OrderDrop {
-                    before: last,
-                    after: 0,
-                    scale: params::inverse(k),
-                    fade: fade(t)?,
-                });
-                wrap_drop = true;
+        let mut pairs: Vec<(usize, usize, f64)> =
+            (1..targets.len()).map(|n| (n - 1, n, 1.0)).collect();
+        if let Some(k) = w.wrap.filter(|_| last > 0) {
+            pairs.push((last, 0, params::inverse(k)));
+        }
+        for (before, after, scale) in pairs {
+            let (Some(&kb), Some(&ka)) = (orders.get(before), orders.get(after)) else {
+                return Err(Error::Internal(format!("{OP}: a face without its order")));
+            };
+            if kb == ka {
+                continue;
             }
+            let (higher, at_end) = if kb > ka {
+                (before, true)
+            } else {
+                (after, false)
+            };
+            let (ease_end, span) = ease_end(&faces, targets, &orders, &lines, higher, at_end)?;
+            drops.push(OrderDrop {
+                before,
+                after,
+                scale,
+                ease_end,
+            });
+            eases.push(span);
+            wrap_drop |= after == 0 && before == last;
         }
     }
     let made = if mixed(w) {
@@ -2874,7 +2895,90 @@ fn exact_faces(
         join_mismatch,
         scales,
         orders,
+        eases,
     })
+}
+
+/// Where an ease at an order change ends (module notes, Per-edge orders): from the vertex at the
+/// higher face's start (or its end, `at_end`) away into it, through faces of its order and never
+/// past the side's first or last face, on the cage line nearest one cage span from the vertex (the
+/// span on the higher face's side, which a vertex on a line starts), or on the walk's last face's
+/// far end where it is nearer or no line lies beyond. Each face's knots inside it are cage lines,
+/// so the ease adds no knot value. The end as the face and its knot in the face's own `u`
+/// ([`OrderDrop::ease_end`]), and the ease's interval of the run's parameter.
+fn ease_end(
+    faces: &[Net],
+    targets: &[PieceTargets],
+    orders: &[usize],
+    lines: &[f64],
+    higher: usize,
+    at_end: bool,
+) -> Result<((usize, f64), [f64; 2])> {
+    let lost = || Error::Internal(format!("{OP}: an order change without its faces"));
+    let kh = orders.get(higher).copied().ok_or_else(lost)?;
+    let first = targets.get(higher).ok_or_else(lost)?;
+    let v = if at_end {
+        first.range[1]
+    } else {
+        first.range[0]
+    };
+    // the cage span on the higher face's side, and the point one span from the vertex
+    let aim = if at_end {
+        let from = lines.iter().copied().filter(|&x| x >= v).reduce(f64::min);
+        let to = lines.iter().copied().filter(|&x| x < v).reduce(f64::max);
+        from.zip(to).map(|(a, b)| params::one_span(v, a, b))
+    } else {
+        let from = lines.iter().copied().filter(|&x| x <= v).reduce(f64::max);
+        let to = lines.iter().copied().filter(|&x| x > v).reduce(f64::min);
+        from.zip(to).map(|(a, b)| params::one_span(v, a, b))
+    };
+    // the candidates along the walk: (face, knot in its u, place in the run's parameter)
+    let mut best: Option<((usize, f64), f64, f64)> = None;
+    let mut g = higher;
+    loop {
+        let (Some(face), Some(t)) = (faces.get(g), targets.get(g)) else {
+            return Err(lost());
+        };
+        let r = face.parameter_bounds();
+        let next = if at_end {
+            g.checked_sub(1)
+        } else {
+            Some(g + 1)
+        };
+        let walk_on = next.is_some_and(|n| orders.get(n) == Some(&kh));
+        let far = if at_end { r.ul } else { r.ur };
+        let far_run = if at_end { t.range[0] } else { t.range[1] };
+        let mut knots: Vec<f64> = face
+            .u_knots()
+            .iter()
+            .copied()
+            .filter(|&x| r.ul < x && x < r.ur)
+            .collect();
+        knots.dedup();
+        if at_end {
+            knots.reverse();
+        }
+        let mut list: Vec<(f64, f64)> = knots
+            .into_iter()
+            .map(|x| (x, params::relabel(x, [r.ul, r.ur], t.range)))
+            .collect();
+        if !walk_on || lines.contains(&far_run) {
+            list.push((far, far_run));
+        }
+        for (x, place) in list {
+            let off = aim.map_or(0.0, |a| params::gap(place, a));
+            if aim.is_none() || best.is_none_or(|(_, _, d)| off < d) {
+                best = Some(((g, x), place, off));
+            }
+        }
+        match next {
+            Some(n) if walk_on => g = n,
+            _ => break,
+        }
+    }
+    let (end, place, _) = best.ok_or_else(lost)?;
+    let span = if at_end { [place, v] } else { [v, place] };
+    Ok((end, span))
 }
 
 /// The faces joined in order along `dir` (each one's end meets the next one's start), in
@@ -3059,20 +3163,22 @@ fn assemble(
             let scale_b = scale(mb, slot_b, frame.neg_v != rev_b)?;
             // each side's order at the corner: its end piece's (the side's own on a side of one
             // order; step 3 design §5.3), as its corner was solved
-            let at_corner = |m: &SideFaces, slot: Slot, side_order: usize| {
+            let at_corner = |m: &SideFaces, slot: Slot| -> Result<usize> {
                 let end = if slot == Slot::CornerLow {
                     m.orders.first()
                 } else {
                     m.orders.last()
                 };
-                end.copied().unwrap_or(side_order)
+                end.copied().ok_or_else(|| {
+                    Error::Internal(format!("{OP}: a corner face without its order"))
+                })
             };
             let block = corner_block(
                 &a,
                 &b,
                 &c,
-                at_corner(ma, slot_a, wa.order),
-                at_corner(mb, slot_b, wb.order),
+                at_corner(ma, slot_a)?,
+                at_corner(mb, slot_b)?,
                 [scale_a.as_ref(), scale_b.as_ref()],
             )
             .map_err(status)?;
@@ -3151,6 +3257,7 @@ fn measure_side(
     nets: &[Net],
     in_corner: &[bool],
     on: &[Along],
+    eases: &[[f64; 2]],
 ) -> Result<(SideSeam, Vec<Flip>)> {
     let corners = targets.corners;
     // every edge above G0 has the neighbour's own field (with one order, every edge); the eases
@@ -3197,6 +3304,7 @@ fn measure_side(
             net,
             stations,
             (part.side, part.reversed),
+            [lo, hi],
         ));
     }
     let Tied::Edges(tie) = tie else {
@@ -3214,8 +3322,10 @@ fn measure_side(
             curvature: 0.0,
             corners,
             join_mismatch: 0.0,
+            ease_angle: 0.0,
+            ease_curvature: 0.0,
         };
-        for (e, part, net, stations, (face_side, reversed)) in &jobs {
+        for (e, part, net, stations, (face_side, reversed), run_range) in &jobs {
             k.check_cancelled(OP)?;
             let Some(ew) = w.edges.get(*e) else {
                 continue;
@@ -3254,13 +3364,21 @@ fn measure_side(
             )?;
             for st in measured {
                 seam.gap = seam.gap.max(st.measure.gap);
-                // each edge measured at its own order (module notes, Per-edge orders)
+                // each edge measured at its own order (module notes, Per-edge orders); a station
+                // inside an ease at an order change is reported apart
+                let at = params::relabel(st.edge_fraction, *part, *run_range);
+                let eased = eases.iter().any(|&[a, b]| a < at && at < b);
+                let (angle, curvature) = if eased {
+                    (&mut seam.ease_angle, &mut seam.ease_curvature)
+                } else {
+                    (&mut seam.angle, &mut seam.curvature)
+                };
                 if ew.order >= 1 {
-                    seam.angle = seam.angle.max(st.measure.normal_angle);
+                    *angle = angle.max(st.measure.normal_angle);
                 }
                 if ew.order >= 2 {
                     if let Some(&jump) = st.measure.jumps.first() {
-                        seam.curvature = seam.curvature.max(jump);
+                        *curvature = curvature.max(jump);
                     }
                 }
             }
@@ -3312,7 +3430,7 @@ fn measure_side(
 /// One face's seam job of [`measure_side`]: the link it lies along, the part of the link's
 /// interval, the face, its stations and its side of the run (the side and whether the run goes
 /// against its chart).
-type SeamJob<'n> = (usize, [f64; 2], &'n Net, usize, (Side, bool));
+type SeamJob<'n> = (usize, [f64; 2], &'n Net, usize, (Side, bool), [f64; 2]);
 
 /// Step 7 for a side tied to curves: its gap at the stations of each face along it, from the
 /// curve to the face (the kernel's `gap_over_surface`: a curve has no face to compare with). G0
@@ -3325,7 +3443,7 @@ fn measure_curves(
 ) -> Result<(SideSeam, Vec<Flip>)> {
     let gap = crate::session::run(OP, |k| {
         let mut gap = 0.0_f64;
-        for (e, part, net, stations, _) in jobs {
+        for (e, part, net, stations, _, _) in jobs {
             k.check_cancelled(OP)?;
             let Some(ew) = w.edges.get(*e) else {
                 continue;
@@ -3358,6 +3476,8 @@ fn measure_curves(
             curvature: 0.0,
             corners,
             join_mismatch: 0.0,
+            ease_angle: 0.0,
+            ease_curvature: 0.0,
         },
         Vec::new(),
     ))
@@ -3419,6 +3539,16 @@ mod params {
     /// `1 / k`: a closed run's scale between its wrap pair's homogeneous columns, the other way.
     pub(super) fn inverse(k: f64) -> f64 {
         1.0 / k
+    }
+
+    /// `v` moved by the span from `a` to `b`: one cage span from a vertex, the way `b` lies.
+    pub(super) fn one_span(v: f64, a: f64, b: f64) -> f64 {
+        v + (b - a)
+    }
+
+    /// `|a - b|`.
+    pub(super) fn gap(a: f64, b: f64) -> f64 {
+        (a - b).abs()
     }
 
     /// The middle of `[a, b]`.

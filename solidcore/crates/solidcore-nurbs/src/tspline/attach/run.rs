@@ -1111,7 +1111,7 @@ impl TSpline {
         let orders = match one_order(pieces) {
             Some(k) => FitOrders::One(k),
             None if strip.closed => closed_fit_orders(&strip.knots, strip.degree, pieces)?,
-            None => open_fit_orders(&strip.knots, strip.degree, pieces),
+            None => open_fit_orders(&strip.knots, strip.degree, pieces)?,
         };
         let name = format!("chart {}'s side {:?}", run.chart, run.side);
         let ctrl = fit_rows_orders(&self.ctrl, &rows, &orders, jets, &name)?;
@@ -1154,7 +1154,7 @@ impl TSpline {
                 let orders = if strip.closed {
                     closed_fit_orders(&strip.knots, strip.degree, pieces)?
                 } else {
-                    open_fit_orders(&strip.knots, strip.degree, pieces)
+                    open_fit_orders(&strip.knots, strip.degree, pieces)?
                 };
                 let FitOrders::PerColumn { columns, .. } = orders else {
                     continue;

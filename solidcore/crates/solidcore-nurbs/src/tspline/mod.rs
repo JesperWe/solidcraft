@@ -50,6 +50,7 @@
 //! extraction are unchanged.
 
 mod atlas;
+pub mod atlas_layout;
 pub mod attach;
 mod cage;
 mod extract;
@@ -58,6 +59,7 @@ mod refine;
 pub mod sheet;
 pub mod star;
 mod star_atlas;
+pub mod start;
 mod weight;
 
 pub use atlas::{AddedLine, ChartDef, Join, MAX_CHARTS, MAX_POINTS, MAX_VALENCE};

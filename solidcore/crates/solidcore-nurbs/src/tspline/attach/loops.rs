@@ -178,8 +178,8 @@ impl Periodic {
 /// The orders of a closed strip's columns and stations from its pieces (`(interval of the run's
 /// parameter, order)`, step 3 design §5.3), as the open strip's are read: a column's the highest
 /// order of the pieces its function's support meets round the loop (the pieces read a period back
-/// and on too), a station's the highest of the pieces that hold it. `knots` are the run's column
-/// values and its end.
+/// and on too), a station's the highest of the pieces that hold it, the anchor's held by the first
+/// piece and the last. `knots` are the run's column values and its end.
 ///
 /// Refused: [`Periodic::new`]'s refusals.
 pub(super) fn closed_fit_orders(
@@ -207,13 +207,22 @@ pub(super) fn closed_fit_orders(
             j - periodic.h
         };
         if let Some(slot) = columns.get_mut(column) {
-            *slot = (*slot).max(piece_orders_at(pieces, [s0, s1], &shifts));
+            *slot = (*slot).max(piece_orders_at(pieces, [s0, s1], &shifts)?);
         }
     }
+    // the anchor's station is held by the first piece at the run's start and by the last at its
+    // end, the anchor one period on (read there exactly, not by a shift)
     let stations = closed_stations(knots)
         .into_iter()
-        .map(|x| piece_orders_at(pieces, [x, x], &[0.0]))
-        .collect();
+        .map(|x| -> SplineResult<usize> {
+            let here = piece_orders_at(pieces, [x, x], &[0.0])?;
+            if x == first {
+                Ok(here.max(piece_orders_at(pieces, [end, end], &[0.0])?))
+            } else {
+                Ok(here)
+            }
+        })
+        .collect::<SplineResult<Vec<usize>>>()?;
     Ok(FitOrders::PerColumn { columns, stations })
 }
 
@@ -269,7 +278,7 @@ pub(super) fn interpolate_closed(
             s2 * w0 + s1 * (2.0 * w1) + s0 * w2,
         ];
         if own.mixed() {
-            own.keep(strip, s, &n, &mut targets);
+            own.keep(strip, s, &n, &mut targets)?;
         }
         for &(a, na) in &n {
             for &(b, nb) in &n {

@@ -169,7 +169,7 @@ fn closed_plan_with(
         .len()
         .checked_sub(1)
         .ok_or_else(|| invalid("a side with no piece"))?;
-    let meeting = [plan.stretch_order(last), plan.stretch_order(0)];
+    let meeting = [plan.stretch_order(last)?, plan.stretch_order(0)?];
     let (Some(head), Some(tail)) = (plan.rows.first(), plan.rows.get(last)) else {
         return Err(invalid("a side with no piece"));
     };

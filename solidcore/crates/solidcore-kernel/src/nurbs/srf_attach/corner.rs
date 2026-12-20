@@ -283,7 +283,7 @@ impl<'p> Work<'p> {
             at_end: side.at_end,
             // the corner's order is its end piece's (step 3 design §5.3, rev 4.4): the side's
             // own on a side of one order, so D17's refusals are today's
-            order: plan.stretch_order(index),
+            order: plan.stretch_order(index)?,
             rows,
             near: EndValues {
                 corner: Some([[CPoint::ZERO; 3]; 3]),

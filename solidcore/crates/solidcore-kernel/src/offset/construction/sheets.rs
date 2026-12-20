@@ -36,7 +36,10 @@
 //! bounded per patch and subdivided until certified, or until a point with `Q < 0` (a
 //! fold) is found. Where the term under the root counts against `Q`, the root is bounded
 //! by its tangent, `X <= (X^2 + c^2) / (2c)`, so one polynomial bounds `Q` and the bound
-//! closes quadratically as a patch shrinks. The forms are built in the patch's own frame
+//! closes quadratically as a patch shrinks; `X^2` is first replaced there by its bilinear
+//! envelope (its corner values plus a certified bound of the rest), a product of degree one
+//! more than `q1`'s, cheaper, and within the forms' cap where the tangent's own product passes
+//! it (a G2 corner of degree (8, 10)). The forms are built in the patch's own frame
 //! and carry a running error bound (`bernstein::Bounded`) that both bounds count, so
 //! their rounding follows the patch's size, not its distance from the origin. The
 //! homogeneous normal carries a factor w, `A_u x A_v = w N'`, so `X = w X'`, `H = w H'`,
@@ -538,36 +541,59 @@ fn split_local_net(net: &LocalNet, split_u: bool, split_v: bool) -> Result<Vec<L
         let recentered = recenter_bounded(&p_sub, w_sub.as_ref())?;
         Ok((recentered, w_sub))
     };
-    match (split_u, split_v) {
+    // each part as `Bounded::quarter` (`half_u`, `half_v`) makes it, every split made once
+    let parts: Vec<LocalNet> = match (split_u, split_v) {
         (true, true) => {
-            let mut out = Vec::with_capacity(4);
-            for (uu, uv) in [(false, false), (true, false), (false, true), (true, true)] {
-                let ps = p.each_ref().map(|c| c.quarter(uu, uv));
-                let ws = w.as_ref().map(|w| w.quarter(uu, uv));
-                out.push(make(ps, ws)?);
-            }
-            Ok(out)
+            let ws: [Option<Bounded>; 4] = match w.as_ref().map(Bounded::quarters) {
+                Some([a, b, c, d]) => [Some(a), Some(b), Some(c), Some(d)],
+                None => [None, None, None, None],
+            };
+            quarters3(p).into_iter().zip(ws).collect()
         }
         (true, false) => {
-            let mut out = Vec::with_capacity(2);
-            for uu in [false, true] {
-                let ps = p.each_ref().map(|c| c.half_u(uu));
-                let ws = w.as_ref().map(|w| w.half_u(uu));
-                out.push(make(ps, ws)?);
-            }
-            Ok(out)
+            let ws: [Option<Bounded>; 2] = match w.as_ref().map(Bounded::halves_u) {
+                Some([a, b]) => [Some(a), Some(b)],
+                None => [None, None],
+            };
+            halves3(p, true).into_iter().zip(ws).collect()
         }
         (false, true) => {
-            let mut out = Vec::with_capacity(2);
-            for uv in [false, true] {
-                let ps = p.each_ref().map(|c| c.half_v(uv));
-                let ws = w.as_ref().map(|w| w.half_v(uv));
-                out.push(make(ps, ws)?);
-            }
-            Ok(out)
+            let ws: [Option<Bounded>; 2] = match w.as_ref().map(Bounded::halves_v) {
+                Some([a, b]) => [Some(a), Some(b)],
+                None => [None, None],
+            };
+            halves3(p, false).into_iter().zip(ws).collect()
         }
-        (false, false) => Ok(Vec::new()),
-    }
+        (false, false) => Vec::new(),
+    };
+    parts.into_iter().map(|(ps, ws)| make(ps, ws)).collect()
+}
+
+/// The four quarters of each coordinate of `p`, regrouped by quarter in
+/// [`Bounded::quarters`]' order.
+fn quarters3(p: &Bounded3) -> [Bounded3; 4] {
+    let [px, py, pz] = p.each_ref().map(Bounded::quarters);
+    let [x0, x1, x2, x3] = px;
+    let [y0, y1, y2, y3] = py;
+    let [z0, z1, z2, z3] = pz;
+    [[x0, y0, z0], [x1, y1, z1], [x2, y2, z2], [x3, y3, z3]]
+}
+
+/// The two halves of each coordinate of `p` along `u` (`along_u`) or `v`, regrouped by half,
+/// lower first.
+fn halves3(p: &Bounded3, along_u: bool) -> [Bounded3; 2] {
+    let halves = |c: &Bounded| {
+        if along_u {
+            c.halves_u()
+        } else {
+            c.halves_v()
+        }
+    };
+    let [px, py, pz] = p.each_ref().map(halves);
+    let [x0, x1] = px;
+    let [y0, y1] = py;
+    let [z0, z1] = pz;
+    [[x0, y0, z0], [x1, y1, z1]]
 }
 
 /// Which boundary side of a Bezier patch collapses to a single point (a pole).
@@ -2691,7 +2717,11 @@ fn prove_offset_net_bound(
             // rigorously, not as a tuning. No tolerance enters, so a writer and a reader prove the
             // same value.
             let forms = error_forms_for_patch(spatch, [a, bb, c, e], gpatch, d, &b)?;
-            worst = include_patch_bound(worst, forms.bound(d), || forms.quarter_bound(d).0);
+            wk.work_counters.add_offset_error_forms();
+            worst = include_patch_bound(worst, forms.bound(d), || {
+                wk.work_counters.add_offset_quarter_bound();
+                forms.quarter_bound(d).0
+            });
         }
         Ok(worst)
     })?;
@@ -2939,6 +2969,7 @@ fn offset_net(k: &Kernel, s: &Nurb, d: f64, tol: f64, judge: Judge) -> Result<Ce
     let mut extra_v: Vec<f64> = Vec::new();
     for _round in 0..MAX_ROUNDS {
         k.check_cancelled(OP)?;
+        k.work_counters.add_offset_sheet_round();
         let ku = offset_knots(&sub, &sub_mults, &smooth_u, p, &extra_u)?;
         let kv = offset_knots(&svb, &svb_mults, &smooth_v, q, &extra_v)?;
         let gu = greville(&ku);
@@ -2997,6 +3028,10 @@ fn offset_net(k: &Kernel, s: &Nurb, d: f64, tol: f64, judge: Judge) -> Result<Ce
                     Judge::Proved => {
                         let proof =
                             patch_proof(spatch, [a, bb, c, e], gpatch, d, tol, &b, (um, vm))?;
+                        wk.work_counters.add_offset_error_forms();
+                        if proof.quarters.is_some() {
+                            wk.work_counters.add_offset_quarter_bound();
+                        }
                         (proof.bound, proof.splits, Some(proof))
                     }
                     Judge::Sampled => {
@@ -3074,6 +3109,49 @@ struct RegularityForms {
     pole_factored: bool,
 }
 
+/// The tangent bounds [`RegularityForms::certify`] formed past the coefficient ranges, for
+/// the kernel's work counters.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct TangentWork {
+    /// The envelope bound was formed.
+    envelope: bool,
+    /// The tangent bound `R` was formed.
+    full: bool,
+    /// `R`'s product would have passed [`MAX_DEGREE`], so it was not formed.
+    past_cap: bool,
+}
+
+impl TangentWork {
+    /// Adds this work to `k`'s counters.
+    fn count(self, k: &Kernel) {
+        let w = &k.work_counters;
+        if self.envelope {
+            w.add_offset_tangent_envelope();
+        }
+        if self.full {
+            w.add_offset_tangent_bound();
+        }
+        if self.past_cap {
+            w.add_offset_tangent_past_cap();
+        }
+    }
+}
+
+/// Whether the tangent bound `r = q0 - scale t` (`t` the product `q1 (x2 + c^2)`, or the
+/// envelope's) certifies `Q > 0`: its least coefficient, less its rounding bound and the
+/// tangent's slack (`gamma(2)` of `scale max|t|`, for `c^2` and `1 / (2c)` rounded), above 0
+/// by `gamma(4)` of the magnitudes compared ([`RegularityForms::tangent`]). A
+/// coefficient or bound that is not finite certifies nothing.
+fn tangent_lower_bound_positive(t: &Bounded, r: &Bounded, scale: f64) -> bool {
+    let finite = r.f.coefficients().iter().all(|x| x.is_finite()) && r.err.is_finite();
+    if !finite {
+        return false;
+    }
+    let slack = gamma(2) * scale * (t.f.max_abs_coefficient() + t.err);
+    let least = r.f.min_coefficient();
+    least - r.err - slack > gamma(4) * (least.abs() + r.err + slack) + f64::MIN_POSITIVE
+}
+
 /// A patch's net and the form that bounds its tangents ([`Geometry::reach`]), for a region
 /// that places patches by them ([`FaceRegion::needs_reach`]).
 #[derive(Debug, Clone)]
@@ -3121,35 +3199,36 @@ impl Geometry {
 
     /// The four quarters, in [`RegularityForms::quarters`]' order.
     fn quarters(&self) -> [Self; 4] {
-        let r = |upper_u: bool, upper_v: bool| Self {
-            p: self.p.each_ref().map(|c| c.quarter(upper_u, upper_v)),
-            w: self.w.as_ref().map(|w| w.quarter(upper_u, upper_v)),
-            frob: self.frob.quarter(upper_u, upper_v),
+        let [p0, p1, p2, p3] = quarters3(&self.p);
+        let [f0, f1, f2, f3] = self.frob.quarters();
+        let [w0, w1, w2, w3] = match self.w.as_ref().map(Bounded::quarters) {
+            Some([a, b, c, d]) => [Some(a), Some(b), Some(c), Some(d)],
+            None => [None, None, None, None],
         };
-        [
-            r(false, false),
-            r(true, false),
-            r(false, true),
-            r(true, true),
-        ]
+        let r = |p, w, frob| Self { p, w, frob };
+        [r(p0, w0, f0), r(p1, w1, f1), r(p2, w2, f2), r(p3, w3, f3)]
     }
 
     fn halves_u(&self) -> [Self; 2] {
-        let r = |upper: bool| Self {
-            p: self.p.each_ref().map(|c| c.half_u(upper)),
-            w: self.w.as_ref().map(|w| w.half_u(upper)),
-            frob: self.frob.half_u(upper),
+        let [p0, p1] = halves3(&self.p, true);
+        let [f0, f1] = self.frob.halves_u();
+        let [w0, w1] = match self.w.as_ref().map(Bounded::halves_u) {
+            Some([a, b]) => [Some(a), Some(b)],
+            None => [None, None],
         };
-        [r(false), r(true)]
+        let r = |p, w, frob| Self { p, w, frob };
+        [r(p0, w0, f0), r(p1, w1, f1)]
     }
 
     fn halves_v(&self) -> [Self; 2] {
-        let r = |upper: bool| Self {
-            p: self.p.each_ref().map(|c| c.half_v(upper)),
-            w: self.w.as_ref().map(|w| w.half_v(upper)),
-            frob: self.frob.half_v(upper),
+        let [p0, p1] = halves3(&self.p, false);
+        let [f0, f1] = self.frob.halves_v();
+        let [w0, w1] = match self.w.as_ref().map(Bounded::halves_v) {
+            Some([a, b]) => [Some(a), Some(b)],
+            None => [None, None],
         };
-        [r(false), r(true)]
+        let r = |p, w, frob| Self { p, w, frob };
+        [r(p0, w0, f0), r(p1, w1, f1)]
     }
 
     /// Recomputes `frob` (`A_u . A_u + A_v . A_v`) from a rebuilt local net `(p, w)`, keeping
@@ -3549,22 +3628,32 @@ impl RegularityForms {
         }))
     }
 
+    /// [`Self::certify`]'s verdict alone.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Self::certify`].
+    #[cfg(test)]
+    fn certified(&self, b: &Binomials) -> Result<bool> {
+        Ok(self.certify(b)?.0)
+    }
+
     /// Whether `Q > 0` is certified on the whole patch: by the coefficients' ranges, or
-    /// else by the tangent bound ([`Self::tangent_certified`]). Each form's coefficients
-    /// are widened by their rounding bound, and the comparison by `gamma(8)` of the
-    /// magnitudes it compares (the few roundings of the root, the products and the sums).
-    /// A form that is not finite certifies nothing.
+    /// else by the tangent bound ([`Self::tangent`]), and the tangent bounds formed on the
+    /// way. Each form's coefficients are widened by their rounding bound, and the comparison
+    /// by `gamma(8)` of the magnitudes it compares (the few roundings of the root, the
+    /// products and the sums). A form that is not finite certifies nothing.
     ///
     /// # Errors
     ///
     /// Those of the Bernstein products.
-    fn certified(&self, b: &Binomials) -> Result<bool> {
+    fn certify(&self, b: &Binomials) -> Result<(bool, TangentWork)> {
         if !(self.q0.is_finite() && self.q1.is_finite() && self.x2.is_finite()) {
-            return Ok(false);
+            return Ok((false, TangentWork::default()));
         }
         let x2_min = self.x2.f.min_coefficient() - self.x2.err;
         if !positive(x2_min) {
-            return Ok(false);
+            return Ok((false, TangentWork::default()));
         }
         let x_max = (self.x2.f.max_coefficient() + self.x2.err).sqrt();
         let x_min = x2_min.sqrt();
@@ -3577,9 +3666,9 @@ impl RegularityForms {
         };
         let q0_min = self.q0.f.min_coefficient() - self.q0.err;
         if q0_min - worst > gamma(8) * (q0_min.abs() + worst.abs()) + f64::MIN_POSITIVE {
-            return Ok(true);
+            return Ok((true, TangentWork::default()));
         }
-        self.tangent_certified(b)
+        self.tangent(b)
     }
 
     /// `Q > 0` on the whole patch from one polynomial, where `q1 >= 0`. The square root is
@@ -3609,38 +3698,111 @@ impl RegularityForms {
     /// products: on a face that collapses (`Q = 0`) or folds, every patch of the budget
     /// would otherwise form them.
     ///
+    /// **The envelope first.** `x2` is replaced by `B + e`, `B` the bilinear polynomial
+    /// through its four corner values (its corner coefficients, exactly) and `e` a bound of
+    /// `x2 - B` (the largest coefficient of `x2 - B` written in `x2`'s degrees, plus its
+    /// rounding bound, rounded up), so `x2 <= B + e` on the patch and
+    /// `R' = q0 - q1 (B + e + c^2) / (2c) <= R <= Q` where `q1 >= 0`: the same tangent, the
+    /// same slack and the same test, on a product of degree one more than `q1`'s where `R`'s
+    /// is `x2`'s more. `x2 - B` vanishes at the corners and is of the second order across
+    /// the patch, so `e` closes quadratically as the patch shrinks, as `R`'s gap does. It is
+    /// cheap (a sixth of `R`'s products on a G2 strip of degree (8, 5)), so it is tried
+    /// first, and it is the tangent bound where `R`'s product would pass [`MAX_DEGREE`]
+    /// (`15 p - 5` on a rational patch of degree `p`: a G2 corner of degree (8, 10)), where
+    /// only the ranges were left and they close only linearly. `R` is formed where the
+    /// envelope does not certify and its product is within the cap. The bounds formed are
+    /// returned beside the verdict ([`TangentWork`]).
+    ///
     /// # Errors
     ///
     /// Those of the Bernstein products.
-    fn tangent_certified(&self, b: &Binomials) -> Result<bool> {
+    fn tangent(&self, b: &Binomials) -> Result<(bool, TangentWork)> {
+        let mut work = TangentWork::default();
         if self.q1.f.min_coefficient() - self.q1.err < 0.0 {
-            return Ok(false);
+            return Ok((false, work));
         }
         if self.middle() <= self.q0.err {
-            return Ok(false);
-        }
-        let ((pu, pv), (xu, xv)) = (self.q1.f.degrees(), self.x2.f.degrees());
-        if pu + xu > MAX_DEGREE || pv + xv > MAX_DEGREE {
-            return Ok(false);
+            return Ok((false, work));
         }
         let c = self.x2.f.eval(0.5, 0.5).sqrt();
         if !positive(c) || !c.is_finite() {
-            return Ok(false);
+            return Ok((false, work));
         }
         let c2 = c * c;
         let scale = 0.5 / c;
+        let ((pu, pv), (xu, xv)) = (self.q1.f.degrees(), self.x2.f.degrees());
+        let (eu, ev) = (xu.min(1), xv.min(1));
+        if pu + eu <= MAX_DEGREE && pv + ev <= MAX_DEGREE {
+            work.envelope = true;
+            if self.envelope_certified(c2, scale, b)? {
+                return Ok((true, work));
+            }
+            // (`x2` of degree one at most: the envelope is `R` itself, to `e`'s rounding)
+            if (eu, ev) == (xu, xv) {
+                return Ok((false, work));
+            }
+        }
+        if pu + xu > MAX_DEGREE || pv + xv > MAX_DEGREE {
+            work.past_cap = true;
+            return Ok((false, work));
+        }
+        work.full = true;
         let up = self
             .x2
             .add_scaled(&Bounded::exact(Bernstein2::constant(1.0)), c2, b)?;
         let t = self.q1.mul(&up, b)?;
         let r = self.q0.add_scaled(&t, -scale, b)?;
-        let finite = r.f.coefficients().iter().all(|x| x.is_finite()) && r.err.is_finite();
-        if !finite {
+        Ok((tangent_lower_bound_positive(&t, &r, scale), work))
+    }
+
+    /// [`Self::tangent`]'s verdict alone.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Self::tangent`].
+    #[cfg(test)]
+    fn tangent_certified(&self, b: &Binomials) -> Result<bool> {
+        Ok(self.tangent(b)?.0)
+    }
+
+    /// The envelope bound of [`Self::tangent`] at the tangent point `c2` (`c^2`,
+    /// rounded) with `scale` (`1 / (2c)`, rounded): whether `R'`'s least coefficient clears
+    /// its rounding and the tangent's slack. `q1 >= 0` and the product's degrees within
+    /// [`MAX_DEGREE`] are the caller's.
+    ///
+    /// # Errors
+    ///
+    /// Those of the Bernstein products.
+    fn envelope_certified(&self, c2: f64, scale: f64, b: &Binomials) -> Result<bool> {
+        let (xu, xv) = self.x2.f.degrees();
+        let coefficients = self.x2.f.coefficients();
+        // the first and last index along a direction, the one where its degree is 0
+        let ends = |n: usize| [0, n].into_iter().take(n.min(1) + 1);
+        let mut corners = Vec::with_capacity(4);
+        for i in ends(xu) {
+            for j in ends(xv) {
+                let Some(&x) = coefficients.get(i * (xv + 1) + j) else {
+                    return Ok(false);
+                };
+                corners.push(x);
+            }
+        }
+        let bilinear = Bernstein2::new(xu.min(1), xv.min(1), corners)?;
+        // `x2 - B` with `x2`'s rounding bound carried, its largest coefficient bounding it
+        let off = self.x2.sub(&Bounded::exact(bilinear.clone()), b)?;
+        let e = super::bernstein::rounded_up(off.f.max_coefficient().max(0.0) + off.err);
+        let lift = super::bernstein::rounded_up(e + c2);
+        if !(off.is_finite() && lift.is_finite()) {
             return Ok(false);
         }
-        let slack = gamma(2) * scale * (t.f.max_abs_coefficient() + t.err);
-        let least = r.f.min_coefficient();
-        Ok(least - r.err - slack > gamma(4) * (least.abs() + r.err + slack) + f64::MIN_POSITIVE)
+        let up = Bounded::exact(bilinear).add_scaled(
+            &Bounded::exact(Bernstein2::constant(1.0)),
+            lift,
+            b,
+        )?;
+        let t = self.q1.mul(&up, b)?;
+        let r = self.q0.add_scaled(&t, -scale, b)?;
+        Ok(tangent_lower_bound_positive(&t, &r, scale))
     }
 
     /// `Q` at the middle of the patch.
@@ -3649,39 +3811,45 @@ impl RegularityForms {
         self.q0.f.eval(0.5, 0.5) - x * self.q1.f.eval(0.5, 0.5)
     }
 
+    /// The four quarters, in [`Bounded::quarters`]' order (each form split once per direction).
     fn quarters(&self) -> [Self; 4] {
-        let r = |upper_u: bool, upper_v: bool| Self {
-            q0: self.q0.quarter(upper_u, upper_v),
-            q1: self.q1.quarter(upper_u, upper_v),
-            x2: self.x2.quarter(upper_u, upper_v),
-            pole_factored: self.pole_factored,
+        let [a0, a1, a2, a3] = self.q0.quarters();
+        let [b0, b1, b2, b3] = self.q1.quarters();
+        let [c0, c1, c2, c3] = self.x2.quarters();
+        let pole_factored = self.pole_factored;
+        let r = |q0, q1, x2| Self {
+            q0,
+            q1,
+            x2,
+            pole_factored,
         };
-        [
-            r(false, false),
-            r(true, false),
-            r(false, true),
-            r(true, true),
-        ]
+        [r(a0, b0, c0), r(a1, b1, c1), r(a2, b2, c2), r(a3, b3, c3)]
     }
 
     fn halves_u(&self) -> [Self; 2] {
-        let r = |upper: bool| Self {
-            q0: self.q0.half_u(upper),
-            q1: self.q1.half_u(upper),
-            x2: self.x2.half_u(upper),
-            pole_factored: self.pole_factored,
+        let ([a0, a1], [b0, b1], [c0, c1]) =
+            (self.q0.halves_u(), self.q1.halves_u(), self.x2.halves_u());
+        let pole_factored = self.pole_factored;
+        let r = |q0, q1, x2| Self {
+            q0,
+            q1,
+            x2,
+            pole_factored,
         };
-        [r(false), r(true)]
+        [r(a0, b0, c0), r(a1, b1, c1)]
     }
 
     fn halves_v(&self) -> [Self; 2] {
-        let r = |upper: bool| Self {
-            q0: self.q0.half_v(upper),
-            q1: self.q1.half_v(upper),
-            x2: self.x2.half_v(upper),
-            pole_factored: self.pole_factored,
+        let ([a0, a1], [b0, b1], [c0, c1]) =
+            (self.q0.halves_v(), self.q1.halves_v(), self.x2.halves_v());
+        let pole_factored = self.pole_factored;
+        let r = |q0, q1, x2| Self {
+            q0,
+            q1,
+            x2,
+            pole_factored,
         };
-        [r(false), r(true)]
+        [r(a0, b0, c0), r(a1, b1, c1)]
     }
 
     /// Whether the carried rounding bounds of `x2`, `q0` or `q1` are large compared to this
@@ -3881,8 +4049,9 @@ impl FaceRegion for WholeBox {
 
 /// A patch waiting in [`certify_regular_on`]: `Q` at its middle, its forms, local net (for
 /// rebuilding forms when carried rounding drowns a sub-patch), geometry, parameter box,
-/// whether it lies on the face whole, its forms' larger parameter side, and the narrow patch
-/// it is a half of (its count of splits in [`certify_regular_counted`]), if any.
+/// whether it lies on the face whole, its forms' larger parameter side, the narrow patch it is
+/// a half of (its count of splits in [`certify_regular_counted`]), if any, and how many splits
+/// made it from its surface patch (for the kernel's work counters).
 type RegularityEntry = (
     f64,
     RegularityForms,
@@ -3892,6 +4061,7 @@ type RegularityEntry = (
     bool,
     f64,
     Option<usize>,
+    u64,
 );
 
 /// `patches` in runs of [`REGULARITY_RUN`], in order (the last one shorter), each an item of
@@ -3999,6 +4169,7 @@ fn certify_regular_counted(
             .map(|patch| {
                 wk.check_cancelled(OP)?;
                 let forms = RegularityForms::new(patch, d, &b)?;
+                wk.work_counters.add_offset_regularity_forms();
                 let local_net = if forms.pole_factored {
                     None
                 } else {
@@ -4009,7 +4180,10 @@ fn certify_regular_counted(
                 } else {
                     None
                 };
-                let certified = forms.certified(&b);
+                let certified = forms.certify(&b).map(|(certified, work)| {
+                    work.count(wk);
+                    certified
+                });
                 Ok((forms, local_net, geometry, certified))
             })
             .collect()
@@ -4034,11 +4208,14 @@ fn certify_regular_counted(
                 inside,
                 scale,
                 None,
+                0,
             ),
             Some(certified),
         ));
         region.push((patch, inside));
     }
+    // the most splits that made a box taken so far (the work counters' depth)
+    let mut deepest: u64 = 0;
     // the search's budget: each of the surface's patches whole, and the splits past them
     let budget = (*examined)
         .saturating_add(stack.len())
@@ -4052,14 +4229,25 @@ fn certify_regular_counted(
     let mut unsplittable = false;
     // each narrow patch's count of splits, its halves naming it by index
     let mut narrow_splits: Vec<usize> = Vec::new();
-    while let Some(((middle, forms, local_net, geometry, range, inside, scale, patch), certified)) =
-        stack.pop()
+    while let Some((
+        (middle, forms, local_net, geometry, range, inside, scale, patch, depth),
+        certified,
+    )) = stack.pop()
     {
         k.check_cancelled(OP)?;
         *examined += 1;
-        let certified = match certified {
-            Some(certified) => certified?,
-            None => forms.certified(&b)?,
+        k.work_counters.add_offset_regularity_patch();
+        if depth > deepest {
+            // (each proof adds its deepest split once, a step at a time)
+            k.work_counters.add_offset_regularity_depth(depth - deepest);
+            deepest = depth;
+        }
+        let certified = if let Some(certified) = certified {
+            certified?
+        } else {
+            let (certified, work) = forms.certify(&b)?;
+            work.count(k);
+            certified
         };
         if certified {
             continue;
@@ -4159,6 +4347,7 @@ fn certify_regular_counted(
                 if let Some((ref p_loc, ref w_loc)) = ln {
                     if let Ok(rebuilt) = RegularityForms::from_bounded(p_loc, w_loc.as_ref(), d, &b)
                     {
+                        k.work_counters.add_offset_regularity_forms();
                         if rebuilt.q0.is_finite()
                             && rebuilt.q1.is_finite()
                             && rebuilt.x2.is_finite()
@@ -4195,6 +4384,7 @@ fn certify_regular_counted(
                     place == Place::Inside,
                     child_scale,
                     patch,
+                    depth.saturating_add(1),
                 ));
             }
         }

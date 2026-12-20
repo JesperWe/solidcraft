@@ -1966,15 +1966,20 @@ fn a_side_attaches_to_either_half_of_a_split_pipe_at_every_order() {
     );
 }
 
-/// One face of a sheet alone, as a sheet body: its surface over its rectangle.
-fn face_body(f: &SheetFace) -> Body {
+/// One face of a sheet alone: its surface over its rectangle.
+fn face_net(f: &SheetFace) -> Net {
     let mut net = surface_from_nurbs(&f.surface).unwrap();
     let [[s0, s1], [t0, t1]] = f.rect;
     let r = net.parameter_bounds();
     if [r.ul, r.ur, r.vb, r.vt] != [s0, s1, t0, t1] {
         net = extract_patch(&net, Rectangle::new(s0, s1, t0, t1)).unwrap();
     }
-    let surface = solidcore::surface::surface::Surface::from(BSplineSurface::from_gw_nurb(&net));
+    net
+}
+
+/// A sheet body of one face on `net`, over its whole domain.
+fn net_body(net: &Net) -> Body {
+    let surface = solidcore::surface::surface::Surface::from(BSplineSurface::from_gw_nurb(net));
     crate::session::run("tspline_face", |k| {
         let mut b = solidcore::topology::brep::p3::new_brep(
             k,
@@ -1987,6 +1992,123 @@ fn face_body(f: &SheetFace) -> Body {
     })
     .map(Body::new)
     .unwrap()
+}
+
+/// `net`'s face thickened by `thickness` through the thicken the app uses, and what it cost
+/// (the owner's report, 2026-12-20: a 1 mm thicken of the stitched body ran for minutes): whether
+/// it made a valid solid, and one line saying so with
+/// - the thicken's time, and the work of the kernels it ran on: the boxes its regularity proof
+///   examined and the patch certificates of its offset sheet;
+/// - the face's parts of that work alone on a fresh kernel, each timed with its counters: the
+///   least wall (sampled), the regularity proof (boxes, forms built, deepest split, tangent bounds:
+///   envelopes, full ones, full ones past the degree cap) and the certified offset sheet at the
+///   body's tolerance (rounds, patch certificates, quarter certificates, the sheet's spans);
+/// - the degrees of the largest Bernstein forms the two proofs make, from the face's degrees by
+///   their formulas (`sheets::RegularityForms`, `sheets::ErrorForms`), against the cap of 128.
+fn thicken_measured(net: &Net, thickness: f64) -> (bool, String) {
+    use solidcore::kernel::WorkCounters;
+    use solidcore::offset::construction::sheets::{certify_regular, least_wall_at};
+    use std::time::Instant;
+    /// Two counters in one for `session::counted`: the regularity proofs' boxes in the high
+    /// half, the offset sheets' patch certificates in the low (each far below 2^32 here, and
+    /// neither falls, so the halves count apart).
+    fn both(w: &WorkCounters) -> u64 {
+        (w.offset_regularity_patches() << 32) | (w.offset_error_forms() & 0xffff_ffff)
+    }
+    let ms = |t: Instant| t.elapsed().as_secs_f64() * 1e3;
+    let body = net_body(net);
+    let tolerance = body.to_record().unwrap().0.tolerance;
+    let start = Instant::now();
+    let (made, ran) =
+        crate::session::counted(both, || crate::offset::thicken(&body, thickness, false));
+    let thicken_ms = ms(start);
+    let (fine, outcome) = match made {
+        Ok(()) => match body.check_solid() {
+            Ok(()) => (true, "thickens into a valid solid".to_string()),
+            Err(e) => (false, format!("thickens into no valid solid: {e}")),
+        },
+        Err(e) => (false, format!("does not thicken: {e}")),
+    };
+    let k = Kernel::default();
+    let w = &k.work_counters;
+    let start = Instant::now();
+    let wall = least_wall_at(&k, net, thickness, None).map(|l| l.map(|l| l.radius));
+    let wall_ms = ms(start);
+    let start = Instant::now();
+    let regular = certify_regular(&k, net, thickness, None);
+    let regular_ms = ms(start);
+    let proof = format!(
+        "{regular:?} in {regular_ms:.0} ms: {} boxes, {} forms, deepest split {}, tangent bounds \
+         {} envelopes, {} full, {} full past the cap",
+        w.offset_regularity_patches(),
+        w.offset_regularity_forms(),
+        w.offset_regularity_depth(),
+        w.offset_tangent_envelopes(),
+        w.offset_tangent_bounds(),
+        w.offset_tangent_past_cap(),
+    );
+    let start = Instant::now();
+    let sheet = certified_offset(&k, net, thickness, tolerance);
+    let sheet_ms = ms(start);
+    let spans = |knots: &[f64]| {
+        let mut distinct = knots.to_vec();
+        distinct.dedup();
+        distinct.len().saturating_sub(1)
+    };
+    let sheet = match sheet {
+        Ok(s) => format!(
+            "bound {:.1e} in {sheet_ms:.0} ms: {} rounds, {} patch certificates, {} quarter \
+             certificates, {} x {} spans",
+            s.bound,
+            w.offset_sheet_rounds(),
+            w.offset_error_forms(),
+            w.offset_quarter_bounds(),
+            spans(s.surface.u_knots()),
+            spans(s.surface.v_knots()),
+        ),
+        Err(e) => format!(
+            "refused in {sheet_ms:.0} ms ({e}): {} rounds, {} patch certificates",
+            w.offset_sheet_rounds(),
+            w.offset_error_forms(),
+        ),
+    };
+    let (p, q) = net.degrees();
+    let (p, q) = (i64::try_from(p).unwrap(), i64::try_from(q).unwrap());
+    let forms = if net.is_rational() {
+        [
+            12 * p - 4,
+            12 * q - 4,
+            15 * p - 5,
+            15 * q - 5,
+            10 * p + 4,
+            10 * q + 4,
+        ]
+    } else {
+        let (g, h) = (p.max(3), q.max(3));
+        [
+            8 * p - 4,
+            8 * q - 4,
+            9 * p - 5,
+            9 * q - 5,
+            4 * p + 2 * g - 2,
+            4 * q + 2 * h - 2,
+        ]
+    };
+    let line = format!(
+        "{outcome}, thicken {thicken_ms:.0} ms ({} regularity boxes, {} sheet patch certificates \
+         in its kernels); alone, tolerance {tolerance:.1e}: least wall {wall:?} in {wall_ms:.0} ms; \
+         regularity {proof}; sheet {sheet}; largest forms: Q ({}, {}), tangent ({}, {}), sheet \
+         error T ({}, {}), cap 128",
+        ran >> 32,
+        ran & 0xffff_ffff,
+        forms[0],
+        forms[1],
+        forms[2],
+        forms[3],
+        forms[4],
+        forms[5],
+    );
+    (fine, line)
 }
 
 /// The owner's report (2026-12-20, `pipe-e2e.sc`): a hexagon tied at Curvature to a pipe's end arc
@@ -2004,8 +2126,11 @@ fn face_body(f: &SheetFace) -> Body {
 /// wall turned 30 degrees off the pipe's tangent plane the corner fades to Touch there and the
 /// strips, pulled 5 mm off the cage, fold: a refusal that is the fixture's, not the degree's). The
 /// sheet must build and every face the attachment raised (all but the cage's bicubic faces) must
-/// thicken by the owner's 0.5 mm into a valid solid through the thicken the app uses; the failure
-/// message lists every face's degrees, whether it is rational and how it thickened.
+/// thicken by the owner's 0.5 mm into a valid solid through the thicken the app uses, and so must
+/// the largest rational face raised exactly to the owner's corner degrees (8, 10) (a 1 mm thicken
+/// of the owner's body ran for minutes). The message (printed with `--nocapture`, and on failure)
+/// lists every face's degrees, whether it is rational, how it thickened and what that cost, where
+/// ([`thicken_measured`]).
 #[test]
 fn a_sheet_with_a_corner_beside_a_pipe_arc_at_curvature_thickens() {
     crate::session::set_thread_fixes(solidcore::kernel::UpstreamFixes::NAMES.iter().copied())
@@ -2092,8 +2217,10 @@ fn a_sheet_with_a_corner_beside_a_pipe_arc_at_curvature_thickens() {
         attached_sheet_on(&ts, &ties).unwrap_or_else(|e| panic!("the sheet does not build: {e}"));
     let mut lines = Vec::new();
     let mut fine = true;
+    // the rational face of the most coefficients, for the owner's worst case below
+    let mut largest: Option<(usize, Net)> = None;
     for (i, f) in out.faces.iter().enumerate() {
-        let net = surface_from_nurbs(&f.surface).unwrap();
+        let net = face_net(f);
         let (p, q) = net.degrees();
         let rational = if net.is_rational() {
             "rational"
@@ -2102,20 +2229,9 @@ fn a_sheet_with_a_corner_beside_a_pipe_arc_at_curvature_thickens() {
         };
         let raised = (p, q) != (3, 3) || net.is_rational();
         let outcome = if raised {
-            let body = face_body(f);
-            match crate::offset::thicken(&body, 0.5, false) {
-                Ok(()) => match body.check_solid() {
-                    Ok(()) => "thickens into a valid solid".to_string(),
-                    Err(e) => {
-                        fine = false;
-                        format!("thickens into no valid solid: {e}")
-                    }
-                },
-                Err(e) => {
-                    fine = false;
-                    format!("does not thicken: {e}")
-                }
-            }
+            let (thickens, line) = thicken_measured(&net, 0.5);
+            fine &= thickens;
+            line
         } else {
             "the cage's own (not thickened here)".to_string()
         };
@@ -2123,7 +2239,43 @@ fn a_sheet_with_a_corner_beside_a_pipe_arc_at_curvature_thickens() {
             "  face {i} over {:?}: degrees ({p}, {q}), {rational}: {outcome}",
             f.rect
         ));
+        if net.is_rational()
+            && largest
+                .as_ref()
+                .is_none_or(|(_, l)| l.degrees().0 * l.degrees().1 < p * q)
+        {
+            largest = Some((i, net));
+        }
     }
+    // The owner's worst case: a corner of degree (8, 10) between an arc side at Curvature and
+    // another sheet's rational edge at Tangent (`pipe-e2e.sc`). The proofs' cost follows the
+    // face's degrees, so the largest rational face here, raised exactly to 10 in its lower
+    // degree (the same surface), stands for it: its tangent bound's product, of degree
+    // `15 * 10 - 5 = 145`, passes the cap of 128.
+    if let Some((i, net)) = largest {
+        let (p, q) = net.degrees();
+        let elevate = |by: usize, along: Direction| {
+            solidcore::nurbs::srf_tool::p2::elevate_degree(&net, by, along).unwrap()
+        };
+        let raised = if q <= p && q < 10 {
+            elevate(10 - q, Direction::V)
+        } else if p < 10 {
+            elevate(10 - p, Direction::U)
+        } else {
+            net.clone()
+        };
+        let (p, q) = raised.degrees();
+        let (thickens, line) = thicken_measured(&raised, 0.5);
+        fine &= thickens;
+        lines.push(format!(
+            "  face {i} raised to degrees ({p}, {q}), rational (the owner's corner): {line}"
+        ));
+    } else {
+        fine = false;
+        lines.push("  no rational face to raise to the owner's corner degrees".to_string());
+    }
+    // (with --nocapture: what each face's thicken cost, and where)
+    println!("the sheet's faces thickened by 0.5:\n{}", lines.join("\n"));
     assert!(
         fine,
         "the sheet's faces (seams {:?}):\n{}",

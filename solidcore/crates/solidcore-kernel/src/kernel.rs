@@ -251,7 +251,7 @@ impl Caches {
 }
 
 /// How many counters [`WorkCounters`] holds.
-const COUNTERS: usize = 83;
+const COUNTERS: usize = 92;
 
 /// Counts taken from a kernel's [`WorkCounters`] ([`WorkCounters::take_counted`]): each
 /// counter that was not zero, by its place in the struct, with its count. Kept per answer
@@ -354,6 +354,15 @@ pub struct WorkCounters {
     boundary_solve_cache_copies: Cell<u64>,
     derived_cache_tree_builds: Cell<u64>,
     face_trim_domains: Cell<u64>,
+    offset_regularity_patches: Cell<u64>,
+    offset_regularity_forms: Cell<u64>,
+    offset_regularity_depth: Cell<u64>,
+    offset_tangent_envelopes: Cell<u64>,
+    offset_tangent_bounds: Cell<u64>,
+    offset_tangent_past_cap: Cell<u64>,
+    offset_sheet_rounds: Cell<u64>,
+    offset_error_forms: Cell<u64>,
+    offset_quarter_bounds: Cell<u64>,
 }
 
 impl WorkCounters {
@@ -1047,6 +1056,124 @@ impl WorkCounters {
         self.face_trim_domains.get()
     }
 
+    /// Parameter boxes an offset's regularity proof examined
+    /// (`offset::construction::sheets::certify_regular_on`): each surface patch whole and
+    /// each part its subdivision split off. Not the fork's.
+    #[must_use]
+    pub fn offset_regularity_patches(&self) -> u64 {
+        self.offset_regularity_patches.get()
+    }
+
+    /// Regularity forms an offset's regularity proof built from a net: one per surface patch,
+    /// and one per part whose carried rounding drowned it and whose forms were built again from
+    /// its own net. Not the fork's.
+    #[must_use]
+    pub fn offset_regularity_forms(&self) -> u64 {
+        self.offset_regularity_forms.get()
+    }
+
+    /// The most splits between a surface patch and a box examined, per regularity proof,
+    /// added over the proofs (one proof's deepest subdivision). Not the fork's.
+    #[must_use]
+    pub fn offset_regularity_depth(&self) -> u64 {
+        self.offset_regularity_depth.get()
+    }
+
+    /// Envelope tangent bounds a regularity proof formed (the bilinear envelope of the
+    /// tangent's square, tried before the full tangent bound). Not the fork's.
+    #[must_use]
+    pub fn offset_tangent_envelopes(&self) -> u64 {
+        self.offset_tangent_envelopes.get()
+    }
+
+    /// Full tangent bounds a regularity proof formed (`q1 (x2 + c^2)`). Not the fork's.
+    #[must_use]
+    pub fn offset_tangent_bounds(&self) -> u64 {
+        self.offset_tangent_bounds.get()
+    }
+
+    /// Full tangent bounds a regularity proof did not form because their product would pass
+    /// the Bernstein forms' degree cap. Not the fork's.
+    #[must_use]
+    pub fn offset_tangent_past_cap(&self) -> u64 {
+        self.offset_tangent_past_cap.get()
+    }
+
+    /// Rounds of a certified offset sheet's refinement (`sheets::certified_offset`): each
+    /// interpolates the net again and certifies all its patches. Not the fork's.
+    #[must_use]
+    pub fn offset_sheet_rounds(&self) -> u64 {
+        self.offset_sheet_rounds.get()
+    }
+
+    /// Patch certificates of offset sheets (the error forms of one patch of a net against its
+    /// base), in the refinement's rounds and in proofs of a stored net. Not the fork's.
+    #[must_use]
+    pub fn offset_error_forms(&self) -> u64 {
+        self.offset_error_forms.get()
+    }
+
+    /// Of [`WorkCounters::offset_error_forms`], those whose quarter patches were certified too.
+    /// Not the fork's.
+    #[must_use]
+    pub fn offset_quarter_bounds(&self) -> u64 {
+        self.offset_quarter_bounds.get()
+    }
+
+    /// Counts one parameter box a regularity proof examined.
+    pub(crate) fn add_offset_regularity_patch(&self) {
+        self.offset_regularity_patches
+            .set(self.offset_regularity_patches.get().saturating_add(1));
+    }
+
+    /// Counts one set of regularity forms built from a net.
+    pub(crate) fn add_offset_regularity_forms(&self) {
+        self.offset_regularity_forms
+            .set(self.offset_regularity_forms.get().saturating_add(1));
+    }
+
+    /// Counts `n` more splits of a regularity proof's deepest box.
+    pub(crate) fn add_offset_regularity_depth(&self, n: u64) {
+        self.offset_regularity_depth
+            .set(self.offset_regularity_depth.get().saturating_add(n));
+    }
+
+    /// Counts one envelope tangent bound formed.
+    pub(crate) fn add_offset_tangent_envelope(&self) {
+        self.offset_tangent_envelopes
+            .set(self.offset_tangent_envelopes.get().saturating_add(1));
+    }
+
+    /// Counts one full tangent bound formed.
+    pub(crate) fn add_offset_tangent_bound(&self) {
+        self.offset_tangent_bounds
+            .set(self.offset_tangent_bounds.get().saturating_add(1));
+    }
+
+    /// Counts one full tangent bound left out past the degree cap.
+    pub(crate) fn add_offset_tangent_past_cap(&self) {
+        self.offset_tangent_past_cap
+            .set(self.offset_tangent_past_cap.get().saturating_add(1));
+    }
+
+    /// Counts one round of a certified offset sheet's refinement.
+    pub(crate) fn add_offset_sheet_round(&self) {
+        self.offset_sheet_rounds
+            .set(self.offset_sheet_rounds.get().saturating_add(1));
+    }
+
+    /// Counts one patch certificate of an offset sheet.
+    pub(crate) fn add_offset_error_forms(&self) {
+        self.offset_error_forms
+            .set(self.offset_error_forms.get().saturating_add(1));
+    }
+
+    /// Counts one quarter-patch certificate of an offset sheet.
+    pub(crate) fn add_offset_quarter_bound(&self) {
+        self.offset_quarter_bounds
+            .set(self.offset_quarter_bounds.get().saturating_add(1));
+    }
+
     /// Zeroes every count (`SmWorkCounters::Reset`).
     pub fn reset(&self) {
         self.face_pairs.set(0);
@@ -1132,6 +1259,15 @@ impl WorkCounters {
         self.boundary_solve_cache_copies.set(0);
         self.derived_cache_tree_builds.set(0);
         self.face_trim_domains.set(0);
+        self.offset_regularity_patches.set(0);
+        self.offset_regularity_forms.set(0);
+        self.offset_regularity_depth.set(0);
+        self.offset_tangent_envelopes.set(0);
+        self.offset_tangent_bounds.set(0);
+        self.offset_tangent_past_cap.set(0);
+        self.offset_sheet_rounds.set(0);
+        self.offset_error_forms.set(0);
+        self.offset_quarter_bounds.set(0);
     }
 
     /// Counts one solve of an edge curve's tight box.
@@ -1551,6 +1687,15 @@ impl WorkCounters {
             boundary_solve_cache_copies,
             derived_cache_tree_builds,
             face_trim_domains,
+            offset_regularity_patches,
+            offset_regularity_forms,
+            offset_regularity_depth,
+            offset_tangent_envelopes,
+            offset_tangent_bounds,
+            offset_tangent_past_cap,
+            offset_sheet_rounds,
+            offset_error_forms,
+            offset_quarter_bounds,
         } = self;
         [
             face_pairs,
@@ -1636,6 +1781,15 @@ impl WorkCounters {
             boundary_solve_cache_copies,
             derived_cache_tree_builds,
             face_trim_domains,
+            offset_regularity_patches,
+            offset_regularity_forms,
+            offset_regularity_depth,
+            offset_tangent_envelopes,
+            offset_tangent_bounds,
+            offset_tangent_past_cap,
+            offset_sheet_rounds,
+            offset_error_forms,
+            offset_quarter_bounds,
         ]
     }
 
