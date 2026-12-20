@@ -2283,6 +2283,12 @@ pub(crate) fn stitch_faces_with_gap_report(
 
 // ---- ShrinkGeometry ------------------------------------------------------------------------
 
+/// The largest stray of an offset face's bound past a knot of its surface, as a fraction of the
+/// shrink's snapping tolerance, that [`shrink_geometry`] takes for rounding where the surface
+/// goes on past the knot by less than that tolerance: the face then stops at the knot rather
+/// than keep a sliver of surface its certified net would carry as a span (not upstream).
+const SLIVER_STRAY: f64 = 1e-3;
+
 /// `SmBrep::ShrinkGeometry`: shrinks each face's UV domain to its trim curves (snapped
 /// to the surface domain within a thousandth of its size), trims each surface to its
 /// face's domain and each edge curve to its edge's interval.
@@ -2292,6 +2298,9 @@ pub(crate) fn stitch_faces_with_gap_report(
 /// Those of the curve trims; [`SolidError::Unported`] while the B-rep and face
 /// queries it uses are not ported.
 pub fn shrink_geometry(k: &Kernel, b: &mut Brep) -> Result<()> {
+    // (not upstream) the offset faces stopped at a knot and otherwise left at their surfaces'
+    // ends: their trims are kept (below)
+    let mut stopped_at_knot: Vec<FaceId> = Vec::new();
     for f in brep1::faces(b, None)? {
         let Some(face_domain) = ignored(face_calculate_uv_domain(k, b, f))? else {
             continue;
@@ -2353,6 +2362,22 @@ pub fn shrink_geometry(k: &Kernel, b: &mut Brep) -> Result<()> {
             }
         }
         if !near.is_empty() {
+            // (not upstream) An implicit offset surface has no net to test here: its net is made
+            // later, by certification over the (extended) base's domain trimmed here
+            // (`replace_implicit_offsets`), with a knot at each of the base's breakpoints, of
+            // full multiplicity where the base is at most C1 there (as at an extension's
+            // joint). A face bound within the snapping tolerance short of such a knot leaves a
+            // span as thin as the stray, which the net then has too: a T-spline cap's offset,
+            // its surface extended across smooth edges by a margin of rounding size and its
+            // trims straying 1.02e-6 past the extension's joint, came out with a span of that
+            // width and coincident control points along its `C0` knot lines there, refused by
+            // test #2 (the owner's pipe-e2e.sc thickened, 2026-12-20). Without the test, each
+            // such bound runs on to the snapping tolerance past the knot where the surface
+            // goes that far, and else (the rest of the surface past the knot thinner than
+            // that: the extension itself a sliver) stops at the knot, leaving the trims as far
+            // outside the domain as a face snapped to its surface's ends leaves them (only for
+            // a stray of rounding size, [`SLIVER_STRAY`] of the snapping tolerance).
+            let net_later = matches!(surface.kind(), SurfaceKind::OffsetSurface(_));
             // the surface trimmed as it would be, with one bound at the face's (the others
             // the surface's own) or with all of them, tested
             let poled = |domain: Extent2d| -> Result<bool> {
@@ -2363,7 +2388,69 @@ pub fn shrink_geometry(k: &Kernel, b: &mut Brep) -> Result<()> {
                     None => Ok(false),
                 }
             };
-            if poled(Extent2d::from_points(min, max))? {
+            if net_later {
+                // the bounds stopped at a knot: (direction, low end)
+                let mut stopped: Vec<(SurfParamType, bool)> = Vec::new();
+                for &(param, low, knot) in &near {
+                    let (s_lo, s_hi) = match param {
+                        SurfParamType::U => (surf_domain.min().x, surf_domain.max().x),
+                        _ => (surf_domain.min().y, surf_domain.max().y),
+                    };
+                    let bound = match (param, low) {
+                        (SurfParamType::U, true) => &mut min.x,
+                        (SurfParamType::U, false) => &mut max.x,
+                        (_, true) => &mut min.y,
+                        (_, false) => &mut max.y,
+                    };
+                    // how far the face strays past the knot, and how far the surface goes on
+                    let (stray, beyond) = if low {
+                        (knot - *bound, knot - s_lo)
+                    } else {
+                        (*bound - knot, s_hi - knot)
+                    };
+                    *bound = if beyond >= tol {
+                        // run on past the knot by the snapping tolerance
+                        if low {
+                            bound.min(knot - tol)
+                        } else {
+                            bound.max(knot + tol)
+                        }
+                    } else if stray <= SLIVER_STRAY * tol {
+                        // a sliver of surface past the knot, the face straying onto it by
+                        // rounding: the face stops at the knot
+                        stopped.push((param, low));
+                        knot
+                    } else {
+                        *bound
+                    };
+                }
+                // Stopped at a knot and at its surface's ends otherwise, the face is the
+                // surface less its sliver: trimmed there in the same parameters, its trims are
+                // still its trims (straying past the knot by rounding, as a face snapped to its
+                // surface's ends keeps them past those), so they are kept rather than made
+                // again by dropping edges that lie outside the trimmed surface.
+                let at_end = |param: SurfParamType, low: bool| {
+                    stopped.contains(&(param, low))
+                        || match (param, low) {
+                            (SurfParamType::U, true) => min.x == surf_domain.min().x,
+                            (SurfParamType::U, false) => max.x == surf_domain.max().x,
+                            (_, true) => min.y == surf_domain.min().y,
+                            (_, false) => max.y == surf_domain.max().y,
+                        }
+                };
+                if !stopped.is_empty()
+                    && [
+                        (SurfParamType::U, true),
+                        (SurfParamType::U, false),
+                        (SurfParamType::V, true),
+                        (SurfParamType::V, false),
+                    ]
+                    .into_iter()
+                    .all(|(param, low)| at_end(param, low))
+                {
+                    stopped_at_knot.push(f);
+                }
+            } else if poled(Extent2d::from_points(min, max))? {
                 for (param, low, knot) in near {
                     let (mut a, mut z) = (surf_domain.min(), surf_domain.max());
                     let (end, run_on) = match (param, low) {
@@ -2413,7 +2500,9 @@ pub fn shrink_geometry(k: &Kernel, b: &mut Brep) -> Result<()> {
             if let Some(s) = b.face_mut(face)?.surface.as_mut() {
                 s.trim_with_domain(k, &mut face_domain)?;
             }
-            face1::remove_uv_trim_curves(b, face)?;
+            if !stopped_at_knot.contains(&face) {
+                face1::remove_uv_trim_curves(b, face)?;
+            }
         }
         face2::set_uv_domain(b, face, &face_domain)?;
     }

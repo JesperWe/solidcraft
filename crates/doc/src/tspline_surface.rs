@@ -14,7 +14,9 @@
 //! locked rows of the cage again on every rebuild, so the sheet follows the chain. The saved cage
 //! keeps the last fit, so a detached side keeps its shape. A side may instead run along sketch
 //! curves, planar or 3D ([`AttachTo::Curves`]), found by sketch and curve id on every rebuild and
-//! read exactly: at G0 only, since a curve has no faces beside it.
+//! read exactly: at G0 only, since a curve has no faces beside it. An edge of an attached chain
+//! may meet the faces beside it at its own order ([`EdgeOrder`], design step 3 §5.3): the side is
+//! then tangent along some edges and only touching along others, eased from one to the next.
 //!
 //! A cage point's weight can be changed ([`Definition::weighted`]), within [`MIN_WEIGHT`] to
 //! [`MAX_WEIGHT`]; the hidden frame points take their share so the sheet's edge follows its edge
@@ -159,6 +161,23 @@ pub struct FacePin {
     pub face_name: String,
 }
 
+/// An edge of an attached chain of edges that meets the faces beside it at its own order, not the
+/// side's (T-spline Surface step 3 design §5.3, per-edge orders): the side is eased from one order
+/// to the next over about one cage square, ending on a cage line, so it stays smooth (C2) there.
+/// The edge is found by its persistent name, as a pin's edge is, the point (in the feature's frame)
+/// where the name is looked for first; so a re-pick or an upstream change that keeps the edge keeps
+/// its order on it, and never on another edge. An edge the chain no longer holds loses its order.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, solidcraft_derive::Walk)]
+pub struct EdgeOrder {
+    pub edge: Position,
+    /// The persistent name of the edge.
+    #[serde(default)]
+    pub edge_name: String,
+    /// How the side meets the faces beside this edge: never the side's own order, which an edge
+    /// not listed takes.
+    pub order: Continuity,
+}
+
 /// A side of the cage tied to a chain ([`AttachTo`]), meeting it at `order`: G0 the chain itself,
 /// G1 also the tangent planes of the faces beside it, G2 also their curvature (a chain of a body's
 /// edges only: sketch curves have no faces beside them). Saved with the chain's keys in place of
@@ -180,6 +199,10 @@ pub struct Attachment {
     /// Pinned faces of a chain of edges; none for curves.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pins: Vec<FacePin>,
+    /// Edges of a chain of edges that meet their faces at their own order, not `order`; none for
+    /// curves, and none saved (no key) where every edge takes the side's order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub edge_orders: Vec<EdgeOrder>,
 }
 
 /// What an attached side runs along: a chain of a body's edges, or sketch curves. Saved without a
@@ -260,7 +283,8 @@ impl Attachment {
             AttachTo::Edges { edge_names, .. } => Some(edge_names),
             AttachTo::Curves { .. } => None,
         };
-        for n in edge_names.into_iter().flatten().chain(self.pins.iter_mut().flat_map(|p| [&mut p.edge_name, &mut p.face_name])) {
+        let pins = self.pins.iter_mut().flat_map(|p| [&mut p.edge_name, &mut p.face_name]);
+        for n in edge_names.into_iter().flatten().chain(pins).chain(self.edge_orders.iter_mut().map(|e| &mut e.edge_name)) {
             if !n.is_empty() {
                 *n = crate::remap_topology(n, features, bodies);
             }
@@ -274,6 +298,51 @@ impl Attachment {
             AttachTo::Curves { .. } => None,
         }
     }
+
+    /// The highest order along the side: its own, or an edge's above it. The cage is refined for
+    /// it next to the side, as the kernel refines it.
+    pub fn top_order(&self) -> Continuity {
+        self.edge_orders.iter().map(|e| e.order).fold(self.order, Continuity::max)
+    }
+
+    /// The order of the chain's edge named `edge_name`: its own, else the side's.
+    pub fn edge_order(&self, edge_name: &str) -> Continuity {
+        self.edge_orders.iter().find(|e| e.edge_name == edge_name).map_or(self.order, |e| e.order)
+    }
+}
+
+/// The edge of `b` at `at` (its index among `b`'s edges): the one a blend takes there, as the
+/// chain's picks are named ([`crate::edge_names_for`]).
+fn edge_at(b: &crate::ModelBody, at: Vec3) -> Option<usize> {
+    solidcraft_kernel::blend_edges(&b.body, &[at]).ok().and_then(|e| e.first().copied())
+}
+
+/// Each pick of a chain of `b`'s edges as the edge its saved name finds (as [`found_on`] finds
+/// it); `None` where the name finds none.
+fn chain_edge_indices(b: &crate::ModelBody, edges: &[Position], edge_names: &[String]) -> Vec<Option<usize>> {
+    edges.iter().zip(edge_names).map(|(p, n)| crate::naming::locate_edge(b, n, p.0).ok().map(|h| h.edge)).collect()
+}
+
+/// `a`'s per-edge orders tied to its chain of `b`'s edges by edge, not by the words of a name: each
+/// found as its edge is now (by its saved name, else the edge at its point) and given the chain's
+/// own name for that edge, so a name derived again after an upstream change never parts an order
+/// from its edge. An order on no edge of the chain (a re-pick left it out), or at the side's own
+/// order, is dropped; of two on one edge, the later is kept.
+fn tie_edge_orders(b: &crate::ModelBody, a: &mut Attachment) {
+    let AttachTo::Edges { edges, edge_names, .. } = &a.to else {
+        a.edge_orders.clear();
+        return;
+    };
+    let chain = chain_edge_indices(b, edges, edge_names);
+    let mut kept: Vec<EdgeOrder> = Vec::with_capacity(a.edge_orders.len());
+    for own in a.edge_orders.iter().filter(|e| e.order != a.order) {
+        let found = if own.edge_name.is_empty() { None } else { crate::naming::locate_edge(b, &own.edge_name, own.edge.0).ok().map(|h| h.edge) };
+        let Some(k) = found.or_else(|| edge_at(b, own.edge.0)).and_then(|i| chain.iter().position(|c| *c == Some(i))) else { continue };
+        let Some(name) = edge_names.get(k) else { continue };
+        kept.retain(|e| e.edge_name != *name);
+        kept.push(EdgeOrder { edge_name: name.clone(), ..own.clone() });
+    }
+    a.edge_orders = kept;
 }
 
 /// What a side whose edge names are missing or lost is told.
@@ -358,11 +427,13 @@ fn side_curves(doc: &crate::Document, st: &crate::ModelState, component: u64, si
     Ok(out)
 }
 
-/// `attached` with every name it lacks given: each pick's edge name, and each pin's edge and face
-/// names, from the target bodies as component `component` sees them in `st` (the model just
-/// before the feature). Names it has are kept: an order-only change keeps the chain it named. A
-/// side along sketch curves is named by its sketches and curve ids already: its curves are only
-/// read, so one that is gone, in a later sketch or not exact is refused here.
+/// `attached` with every name it lacks given: each pick's edge name, each pin's edge and face
+/// names, and each per-edge order's edge name, from the target bodies as component `component`
+/// sees them in `st` (the model just before the feature). Names it has are kept: an order-only
+/// change keeps the chain it named. A per-edge order on an edge the chain no longer names, or equal
+/// to the side's order, is dropped ([`EdgeOrder`]). A side along sketch curves is named by its
+/// sketches and curve ids already: its curves are only read, so one that is gone, in a later sketch
+/// or not exact is refused here.
 pub fn named(doc: &crate::Document, st: &crate::ModelState, component: u64, attached: &[Attachment]) -> Result<Vec<Attachment>> {
     let shown = crate::state_in_frame(doc, st, component)?;
     let mut out = attached.to_vec();
@@ -395,6 +466,10 @@ pub fn named(doc: &crate::Document, st: &crate::ModelState, component: u64, atta
                 pin.face_name = crate::naming::face_name_at_body(b, pin.face.0).unwrap_or_default();
             }
         }
+        // Each per-edge order on the chain's own edge, by its name there. An order on an edge the
+        // chain no longer holds (a re-pick), or equal to the side's (an order change), means
+        // nothing: it is dropped, so it is never found on another edge.
+        tie_edge_orders(b, a);
     }
     Ok(out)
 }
@@ -402,8 +477,8 @@ pub fn named(doc: &crate::Document, st: &crate::ModelState, component: u64, atta
 /// `attached` as found in `shown` (the model as the feature's component sees it): each pick moved
 /// onto the edge its name finds now, and each pin onto its named edge and face. A name that finds
 /// nothing fails, asking for the side's edges to be picked again: the saved points never stand in
-/// for it. A side along sketch curves is kept as it is: its curves are read where the sheet is
-/// built ([`build_attached`]).
+/// for it. Each per-edge order's edge is found by its name too. A side along sketch curves is kept
+/// as it is: its curves are read where the sheet is built ([`build_attached`]).
 fn found_on(shown: &crate::ModelState, attached: &[Attachment]) -> Result<Vec<Attachment>> {
     let mut out = Vec::with_capacity(attached.len());
     for a in attached {
@@ -437,7 +512,9 @@ fn found_on(shown: &crate::ModelState, attached: &[Attachment]) -> Result<Vec<At
             };
             pins.push(FacePin { edge, face, ..pin.clone() });
         }
-        out.push(Attachment { to: AttachTo::Edges { body: body.clone(), edges, edge_names: edge_names.clone() }, pins, ..a.clone() });
+        let edge_orders =
+            a.edge_orders.iter().map(|e| Ok(EdgeOrder { edge: on_edge(&e.edge_name, e.edge)?, ..e.clone() })).collect::<Result<Vec<EdgeOrder>>>()?;
+        out.push(Attachment { to: AttachTo::Edges { body: body.clone(), edges, edge_names: edge_names.clone() }, pins, edge_orders, ..a.clone() });
     }
     Ok(out)
 }
@@ -449,9 +526,11 @@ pub fn found(doc: &crate::Document, st: &crate::ModelState, component: u64, atta
     found_on(&shown, attached)
 }
 
-/// The sides `attached` ties and their orders, as the kernel takes them: `(chart, side, order)`.
+/// The sides `attached` ties and their orders, as the kernel takes them: `(chart, side, order)`,
+/// each side at its highest order ([`Attachment::top_order`]), which sets the rows its rule refines
+/// and locks.
 pub fn sides(attached: &[Attachment]) -> Vec<(usize, TSide, Continuity)> {
-    attached.iter().map(|a| (a.chart, a.side.kernel(), a.order)).collect()
+    attached.iter().map(|a| (a.chart, a.side.kernel(), a.top_order())).collect()
 }
 
 /// How a side is named in a message: `side t0` on chart 0, as before charts, and `side t1 of chart
@@ -461,6 +540,15 @@ pub fn side_name(chart: usize, side: Side) -> String {
         0 => format!("side {}", side.as_str()),
         _ => format!("side {} of chart {chart}", side.as_str()),
     }
+}
+
+/// A merge's squares: 1 to [`MAX_PICKS`] (two or more, but in a star point's rings, which the
+/// kernel says).
+fn check_picks(squares: &[(usize, [f64; 2])]) -> Result<()> {
+    if squares.is_empty() || squares.len() > MAX_PICKS {
+        return Err(invalid(format!("merge 1 to {MAX_PICKS} squares at once (two or more, but in a star point's rings)")));
+    }
+    Ok(())
 }
 
 /// Refuse attachments `definition` cannot take before any of them is built: more attachments than
@@ -500,6 +588,20 @@ fn check_attached(attached: &[Attachment], definition: &Definition) -> Result<()
                 if edge_names.len() > edges.len() {
                     return Err(invalid(format!("{side} has more edge names than picks")));
                 }
+                if a.edge_orders.len() > edges.len() {
+                    return Err(invalid(format!("{side} gives more edges their own order than its chain has picks")));
+                }
+                if a.edge_orders.iter().any(|e| !e.edge.is_finite()) {
+                    return Err(invalid(format!("{side}'s picks must be finite points")));
+                }
+                if let Some(e) = a
+                    .edge_orders
+                    .iter()
+                    .enumerate()
+                    .find_map(|(k, e)| (!e.edge_name.is_empty() && a.edge_orders.iter().take(k).any(|d| d.edge_name == e.edge_name)).then_some(e))
+                {
+                    return Err(invalid(format!("{side} gives edge {} two orders: give each edge one", e.edge_name)));
+                }
             }
             AttachTo::Curves { curves } => {
                 if curves.is_empty() || curves.len() > MAX_CHAIN_PICKS {
@@ -508,21 +610,26 @@ fn check_attached(attached: &[Attachment], definition: &Definition) -> Result<()
                 if !a.pins.is_empty() {
                     return Err(invalid(format!("{side} runs along sketch curves, which have no faces to pin")));
                 }
-                if a.order > Continuity::G0 {
+                if a.top_order() > Continuity::G0 {
                     return Err(invalid(curves_touch_only(a.chart, a.side)));
+                }
+                if !a.edge_orders.is_empty() {
+                    return Err(invalid(format!("{side} runs along sketch curves, which take the side's one order")));
                 }
                 if let Some(c) = curves.iter().enumerate().find_map(|(k, c)| curves.iter().take(k).any(|d| d == c).then_some(c)) {
                     return Err(invalid(format!("{side} names curve `{}` of sketch {} twice: pick each curve once", c.curve, c.sketch.0)));
                 }
             }
         }
-        if a.order > Continuity::G0 && a.side.degree_across(definition.degree) == 1 {
+        if a.top_order() > Continuity::G0 && a.side.degree_across(definition.degree) == 1 {
             return Err(invalid(format!(
                 "{side}: a side the T-spline is linear across attaches at G0 only; one it is cubic across also attaches at G1 and G2"
             )));
         }
-        solidcraft_kernel::built_by(a.order, Construction::TsplineAttach)
-            .map_err(|solidcraft_kernel::api::NotBuilt(why)| invalid(format!("{side}: {why}")))?;
+        for order in std::iter::once(a.order).chain(a.edge_orders.iter().map(|e| e.order)) {
+            solidcraft_kernel::built_by(order, Construction::TsplineAttach)
+                .map_err(|solidcraft_kernel::api::NotBuilt(why)| invalid(format!("{side}: {why}")))?;
+        }
     }
     // Two names of one side of the sheet: the kernel would refuse them too, but only as a bad
     // argument once the sheet is being built.
@@ -627,6 +734,96 @@ pub fn with_pin(attached: &[Attachment], flips: &[kt::TFlip], chart: usize, side
         a.pins.push(FacePin { edge: Position(flip.at), edge_name: String::new(), face: Position(chosen), face_name: String::new() });
     }
     Ok(out)
+}
+
+/// `attached` with the edge of chart `chart`'s side `side` (the side as saved, named by its run,
+/// [`Definition::sheet_run`]) that `edge` lies on given its own order, `order` ([`EdgeOrder`]); an
+/// order equal to the side's takes the edge's own order away. The edge is named as the chain's
+/// edges are, from the model `st` (just before the feature) as component `component` sees it, and
+/// must be one of the chain's: a point on another edge is refused with the tip to pick an edge the
+/// side runs along. `edge` is in the feature's frame. A side along sketch curves takes Touch only:
+/// a higher order is refused with the reason and the tip, and Touch changes nothing.
+#[allow(clippy::too_many_arguments)]
+pub fn with_edge_order(
+    doc: &crate::Document,
+    st: &crate::ModelState,
+    component: u64,
+    attached: &[Attachment],
+    chart: usize,
+    side: Side,
+    edge: Vec3,
+    order: Continuity,
+) -> Result<Vec<Attachment>> {
+    let word = side_name(chart, side);
+    if !edge.is_finite() {
+        return Err(invalid("`edge` must be a finite point"));
+    }
+    let a = attached.iter().find(|a| a.side == side && a.chart == chart).ok_or_else(|| invalid(format!("{word} is not attached")))?;
+    let Some(body) = a.body().cloned() else {
+        if order > Continuity::G0 {
+            return Err(invalid(curves_touch_only(chart, side)));
+        }
+        return Ok(attached.to_vec());
+    };
+    // The chain's edges as their names find them now, and the edge at the point among them: told
+    // apart by edge, and the order saved under the chain's own name for it.
+    let mut out = named(doc, st, component, attached)?;
+    let shown = crate::state_in_frame(doc, st, component)?;
+    let b = shown.body(&body).ok_or_else(|| not_before(&word, &body))?;
+    let a = out.iter_mut().find(|a| a.side == side && a.chart == chart).ok_or_else(|| invalid(format!("{word} is not attached")))?;
+    let AttachTo::Edges { edges, edge_names, .. } = &a.to else { return Err(invalid(format!("{word} is not attached to edges"))) };
+    let chain = chain_edge_indices(b, edges, edge_names);
+    let at = edge_at(b, edge)
+        .ok_or_else(|| invalid(format!("The point is on no edge of {body}, which {word} runs along. Tip: pick an edge of {word}'s chain.")))?;
+    let name = chain
+        .iter()
+        .position(|c| *c == Some(at))
+        .and_then(|k| edge_names.get(k).cloned())
+        .ok_or_else(|| invalid(format!("That edge is not one {word} runs along. Tip: pick an edge of {word}'s chain.")))?;
+    a.edge_orders.retain(|e| e.edge_name != name);
+    if order != a.order {
+        a.edge_orders.push(EdgeOrder { edge: Position(edge), edge_name: name, order });
+    }
+    Ok(out)
+}
+
+/// An edge of an attached side's chain of edges, as the cage editor shows it ([`chain_edges`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ChainEdge {
+    /// The side whose chain holds it, as saved.
+    pub chart: usize,
+    pub side: Side,
+    /// The middle of the edge, in the feature's frame.
+    pub at: Vec3,
+    /// The order the side meets the faces beside it at: its own, else the side's.
+    pub order: Continuity,
+    /// Whether it has its own order ([`EdgeOrder`]).
+    pub own: bool,
+}
+
+/// Every edge of the chains of edges `attached` ties, once each, found by its name in the model
+/// `st` (just before the feature) as component `component` sees it, in the order of the
+/// attachments and of the picks: its middle and the order the side meets it at. An edge whose name
+/// finds nothing is left out (the sheet says why when it is built).
+pub fn chain_edges(doc: &crate::Document, st: &crate::ModelState, component: u64, attached: &[Attachment]) -> Vec<ChainEdge> {
+    let Ok(shown) = crate::state_in_frame(doc, st, component) else { return Vec::new() };
+    let mut out = Vec::new();
+    for a in attached {
+        let AttachTo::Edges { body, edges, edge_names } = &a.to else { continue };
+        let Some(b) = shown.body(body) else { continue };
+        let mut seen: Vec<&str> = Vec::new();
+        for (pick, name) in edges.iter().zip(edge_names) {
+            if name.is_empty() || seen.contains(&name.as_str()) {
+                continue;
+            }
+            seen.push(name);
+            let Ok(hit) = crate::naming::locate_edge(b, name, pick.0) else { continue };
+            let at = solidcraft_kernel::edge_middle(&b.body, hit.edge).ok().flatten().unwrap_or(hit.point);
+            let own = a.edge_orders.iter().any(|e| e.edge_name == *name);
+            out.push(ChainEdge { chart: a.chart, side: a.side, at, order: a.edge_order(name), own });
+        }
+    }
+    out
 }
 
 /// A run of grid edges on one grid line, by line indices: along the column `line` (constant s)
@@ -1037,16 +1234,38 @@ impl Definition {
         Ok(Edited { definition, round_star: made.round_star, closed: made.closed })
     }
 
+    /// [`Definition::split_report`] with each square cut in two instead of four ([`kt::split_in_two`]):
+    /// one line through its middle, along or across the row the squares make (`cut`). A square in a
+    /// star point's rings splits its cluster's rings, as a split in four does ([`Edited`]).
+    pub fn split_in_two(&self, squares: &[(usize, [f64; 2])], cut: kt::TRowCut) -> Result<Edited> {
+        if squares.is_empty() || squares.len() > MAX_PICKS {
+            return Err(invalid(format!("split 1 to {MAX_PICKS} squares at once")));
+        }
+        let made = kt::split_in_two(&self.local_spline()?, squares, cut).map_err(spline_err)?;
+        let definition = Definition::from_local(self.placement.clone(), made.cage)?;
+        Ok(Edited { definition, round_star: made.round_star, closed: made.closed })
+    }
+
     /// This T-spline with the squares that hold the parameter points `squares` made one
     /// ([`kt::merge`]: two or more in one chart that make a rectangle), each `(chart, [s, t])`. One
     /// square of a star point's rings is enough: it merges its cluster's last ring split back, and
     /// the kernel refuses one square anywhere else.
     pub fn merge(&self, squares: &[(usize, [f64; 2])]) -> Result<Definition> {
-        if squares.is_empty() || squares.len() > MAX_PICKS {
-            return Err(invalid(format!("merge 1 to {MAX_PICKS} squares at once (two or more, but in a star point's rings)")));
-        }
+        check_picks(squares)?;
         let ts = kt::merge(&self.local_spline()?, squares).map_err(spline_err)?;
         Definition::from_local(self.placement.clone(), ts)
+    }
+
+    /// [`Definition::merge`] on a sheet with the sides `attached`, then their attachment rule
+    /// ([`kt::merge_ruled`]), as [`Definition::attach_rule_closed`] gives it; with nothing attached,
+    /// the merge alone. A merge the rule would undo (part of a line that runs on through an attached
+    /// side's band) changes nothing, so the kernel refuses it, naming the line, with a tip.
+    pub fn merge_ruled(&self, squares: &[(usize, [f64; 2])], attached: &[Attachment]) -> Result<Edited> {
+        check_picks(squares)?;
+        check_attached(attached, self)?;
+        let ruled = kt::merge_ruled(&self.local_spline()?, squares, &sides(attached)).map_err(spline_err)?;
+        let definition = Definition::from_local(self.placement.clone(), ruled.cage)?;
+        Ok(Edited { definition, round_star: ruled.round_star, closed: ruled.closed })
     }
 
     /// The star points of the cage ([`kt::stars`]): their point indices, valences and notes. None
@@ -1191,8 +1410,22 @@ impl Definition {
         let mut ties: Vec<kt::TTie<'_, Body>> = Vec::with_capacity(attached.len());
         for (a, chain) in attached.iter().zip(chains) {
             let chain = match (&a.to, chain) {
-                (AttachTo::Edges { edges, .. }, Chain::Body(target)) => {
-                    kt::TChain::Edges { target, edges: crate::plain(edges), pins: a.pins.iter().map(|p| (p.edge.0, p.face.0)).collect() }
+                (AttachTo::Edges { edges, edge_names, .. }, Chain::Body(target)) => {
+                    let pins = a.pins.iter().map(|p| (p.edge.0, p.face.0)).collect();
+                    // Each per-edge order by the pick its edge's name is saved under: the kernel
+                    // finds that pick's edge as it finds the chain's.
+                    let mut orders = Vec::with_capacity(a.edge_orders.len());
+                    for e in &a.edge_orders {
+                        let k = edge_names.iter().position(|n| *n == e.edge_name).ok_or_else(|| {
+                            invalid(format!(
+                                "{}: edge {} has its own order but is not on its chain: {PICK_AGAIN}",
+                                side_name(a.chart, a.side),
+                                e.edge_name
+                            ))
+                        })?;
+                        orders.push((k, e.order));
+                    }
+                    kt::TChain::Edges { target, edges: crate::plain(edges), pins, orders }
                 }
                 (AttachTo::Curves { .. }, Chain::Curves(curves)) => kt::TChain::Curves(curves),
                 _ => return Err(invalid(format!("{}'s chain is not of the kind it saves", side_name(a.chart, a.side)))),
@@ -1208,9 +1441,17 @@ impl Definition {
     /// Refused, before the kernel is asked: no pick or too many, a factor or weight that is not a
     /// positive number, a new weight outside [`MIN_WEIGHT`] to [`MAX_WEIGHT`], and a point a side of
     /// `attached` locks (naming the side, and the point where `frame`, from the feature's frame into
-    /// the world, shows it); then the kernel's refusals, and a cage it will not build (star faces
-    /// whose weights are not provably positive).
-    pub fn weighted(&self, picks: &[usize], change: WeightChange<'_>, attached: &[Attachment], frame: &crate::Mat) -> Result<Definition> {
+    /// the world, shows it; with `built_locks`, the build's mask where an edge has its own order,
+    /// only the points it locks too); then the kernel's refusals, and a cage it will not build
+    /// (star faces whose weights are not provably positive).
+    pub fn weighted(
+        &self,
+        picks: &[usize],
+        change: WeightChange<'_>,
+        attached: &[Attachment],
+        built_locks: Option<&[bool]>,
+        frame: &crate::Mat,
+    ) -> Result<Definition> {
         if picks.is_empty() || picks.len() > MAX_POINTS {
             return Err(invalid(format!("pick 1 to {MAX_POINTS} control points to weight")));
         }
@@ -1227,8 +1468,11 @@ impl Definition {
             return Err(invalid(format!("Weights go from 1/8 to 8; {} is past that. Tip: keep weights within that range.", rounded(*w))));
         }
         for a in attached {
+            // A side's rows, at its highest order; where an edge has its own order, only those the
+            // build locks among them (`built_locks`, per piece of the chain).
             let locked = self.locked(std::slice::from_ref(a))?;
-            if let Some(p) = picks.iter().find(|k| locked.get(**k).copied().unwrap_or(false)).and_then(|k| self.placed_points().get(*k).copied()) {
+            let held = |k: usize| locked.get(k).copied().unwrap_or(false) && built_locks.is_none_or(|b| b.get(k).copied().unwrap_or(false));
+            if let Some(p) = picks.iter().find(|k| held(**k)).and_then(|k| self.placed_points().get(*k).copied()) {
                 let side = side_name(a.chart, a.side);
                 let chain = if a.body().is_some() { "edges" } else { "curves" };
                 let at = crate::apply_point(frame, p);
@@ -1383,8 +1627,9 @@ mod tests {
         assert!(serde_json::from_value::<Definition>(unknown).is_err(), "a chart's unknown key is refused");
     }
 
-    /// An attachment saves its side and order as words and reads back the same; a sheet with no
-    /// attachment saves no `attached` key, as before attachments; one with an attachment reads
+    /// An attachment saves its side and order as words and reads back the same, with no
+    /// `edge_orders` key where no edge has its own order; a sheet with no attachment saves no
+    /// `attached` key, as before attachments; one with an attachment reads
     /// back with it. G1 on a linear cage, a side attached twice and an empty chain are refused
     /// before the kernel is asked.
     #[test]
@@ -1401,6 +1646,7 @@ mod tests {
                 face: Position(Vec3::new(5.0, 5.0, 10.0)),
                 face_name: String::new(),
             }],
+            edge_orders: Vec::new(),
         };
         let json = serde_json::to_value(&a).unwrap();
         assert_eq!(json["side"], "t0", "{json}");
@@ -1416,6 +1662,7 @@ mod tests {
         );
         let bare = Attachment { pins: Vec::new(), ..a.clone() };
         assert!(serde_json::to_value(&bare).unwrap().get("pins").is_none(), "no pins, no key");
+        assert!(serde_json::to_value(&a).unwrap().get("edge_orders").is_none(), "no edge of its own order (step 3 §5.3), no key: saved as before");
         // A copy renumbers the features its names hold.
         let mut copied = a.clone();
         copied.remap_names(&[(1, 7)].into_iter().collect(), &Default::default());
@@ -1437,8 +1684,14 @@ mod tests {
         // pins and no curve twice, refused before the kernel is asked. A copy renumbers its
         // sketches, as a sweep's path's; a curve cut in its sketch is followed by its pieces.
         let rail = |curve: &str| AttachedCurve { sketch: SketchId(3), curve: curve.into() };
-        let along =
-            Attachment { side: Side::T1, chart: 0, to: AttachTo::Curves { curves: vec![rail("w1")] }, order: Continuity::G0, pins: Vec::new() };
+        let along = Attachment {
+            side: Side::T1,
+            chart: 0,
+            to: AttachTo::Curves { curves: vec![rail("w1")] },
+            order: Continuity::G0,
+            pins: Vec::new(),
+            edge_orders: Vec::new(),
+        };
         assert_eq!(serde_json::to_string(&along).unwrap(), r#"{"side":"t1","curves":[{"sketch":3,"curve":"w1"}],"order":"g0"}"#);
         assert_eq!(serde_json::from_str::<Attachment>(r#"{"side":"t1","curves":[{"sketch":3,"curve":"w1"}],"order":"g0"}"#).unwrap(), along);
         assert_eq!(along.body(), None);
@@ -1498,6 +1751,52 @@ mod tests {
         }
     }
 
+    /// Per-edge orders (step 3 design §5.3): one edge at Tangent saves `{edge, edge_name, order}`
+    /// after the side's order and reads back the same (a side without one saves no key, as
+    /// `an_attachment_round_trips_and_a_sheet_without_one_saves_as_before` pins). The side's
+    /// highest order is the rule's, so Tangent on one edge of a side the cage is linear across is
+    /// refused, as is any edge order above Touch on sketch curves and two orders for one edge. A
+    /// copy renames the edge's name with the chain's.
+    #[test]
+    fn per_edge_orders_round_trip_and_set_the_sides_rule() {
+        let (left, front) = (Position(Vec3::new(0.0, -5.0, 10.0)), Position(Vec3::new(5.0, 0.0, 10.0)));
+        let names = || vec!["F1:side:x0|F1:top".to_string(), "F1:side:y0|F1:top".to_string()];
+        let a = Attachment {
+            side: Side::T0,
+            chart: 0,
+            to: AttachTo::Edges { body: BodyName::from("Box1"), edges: vec![left, front], edge_names: names() },
+            order: Continuity::G0,
+            pins: Vec::new(),
+            edge_orders: Vec::new(),
+        };
+        let own = EdgeOrder { edge: front, edge_name: "F1:side:y0|F1:top".into(), order: Continuity::G1 };
+        let tangent = Attachment { edge_orders: vec![own.clone()], ..a.clone() };
+        let saved = serde_json::to_string(&tangent).unwrap();
+        assert!(saved.ends_with(r#""order":"g0","edge_orders":[{"edge":[5.0,0.0,10.0],"edge_name":"F1:side:y0|F1:top","order":"g1"}]}"#), "{saved}");
+        assert_eq!(serde_json::from_str::<Attachment>(&saved).unwrap(), tangent);
+        assert_eq!(
+            (tangent.top_order(), tangent.edge_order("F1:side:y0|F1:top"), tangent.edge_order("F1:side:x0|F1:top")),
+            (Continuity::G1, Continuity::G1, Continuity::G0)
+        );
+        assert_eq!(sides(std::slice::from_ref(&tangent)), vec![(0, TSide::T0, Continuity::G1)], "the side's highest order");
+        assert!(check_attached(std::slice::from_ref(&tangent), &flat([2, 2])).is_ok());
+
+        let linear = Definition::flat(Placement::default(), [10.0, 10.0], [2, 2], 1).unwrap();
+        let refused = |a: &Attachment, d: &Definition| match check_attached(std::slice::from_ref(a), d) {
+            Err(DocError::Invalid(m)) => m,
+            other => format!("not refused: {other:?}"),
+        };
+        assert!(refused(&tangent, &linear).contains("G0 only"));
+        let curves = AttachTo::Curves { curves: vec![AttachedCurve { sketch: SketchId(3), curve: "w1".into() }] };
+        assert!(refused(&Attachment { to: curves, ..tangent.clone() }, &flat([2, 2])).contains("Tangent and Curvature need a body's edges"));
+        let twice = Attachment { edge_orders: vec![own.clone(), EdgeOrder { order: Continuity::G2, ..own.clone() }], ..a.clone() };
+        assert!(refused(&twice, &flat([2, 2])).contains("two orders"));
+
+        let mut copied = tangent.clone();
+        copied.remap_names(&[(1, 7)].into_iter().collect(), &Default::default());
+        assert_eq!(copied.edge_orders[0].edge_name, "F7:side:y0|F7:top", "{copied:?}");
+    }
+
     /// A side of a pentagon (step 2 design §7, case S14): each side of the sheet is two kites'
     /// sides, kite 1's `t1` and kite 2's `s1` for the bottom one. An attachment on either part is
     /// saved named by the run's lowest chart, its `chart` key written; the rule and the locked
@@ -1524,6 +1823,7 @@ mod tests {
             },
             order: Continuity::G1,
             pins: Vec::new(),
+            edge_orders: Vec::new(),
         };
         let named = d.named_by_run(std::slice::from_ref(&a)).unwrap();
         assert_eq!((named[0].chart, named[0].side), (1, Side::T1), "named by the run's lowest chart");
@@ -1552,7 +1852,17 @@ mod tests {
         assert!(d.attach_rule(std::slice::from_ref(&joined)).is_err(), "a joined side");
         assert!(matches!(d.attach_rule(&[Attachment { chart: 5, ..a.clone() }]), Err(DocError::Invalid(m)) if m.contains("no chart 5")));
 
-        let seam = |chart| kt::TSeam { chart, side: TSide::T1, exact: false, gap: 0.01, angle: 0.01, curvature: 0.0, join_mismatch: 0.0 };
+        let seam = |chart| kt::TSeam {
+            chart,
+            side: TSide::T1,
+            exact: false,
+            gap: 0.01,
+            angle: 0.01,
+            curvature: 0.0,
+            join_mismatch: 0.0,
+            ease_angle: 0.0,
+            ease_curvature: 0.0,
+        };
         let note = seam_note(&[seam(1)]).unwrap_or_default();
         assert!(note.starts_with("side t1 of chart 1 meets"), "{note}");
         assert!(!note.contains("join"), "no mismatch, no word of it: {note}");
@@ -1591,6 +1901,7 @@ mod tests {
             },
             order: Continuity::G0,
             pins: Vec::new(),
+            edge_orders: Vec::new(),
         };
         let json = serde_json::to_value(&a).unwrap();
         assert_eq!(json["chart"], 1, "{json}");

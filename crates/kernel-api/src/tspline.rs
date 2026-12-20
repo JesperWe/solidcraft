@@ -195,6 +195,12 @@ pub enum TChain<'a, F> {
         /// Edges with two faces whose continued face is pinned: a point on the edge and a point on
         /// the face to continue. Edges not listed continue the face the cage points away from.
         pins: Vec<(Vec3, Vec3)>,
+        /// Edges of the chain with their own order (per-edge orders): an index into `edges`, the
+        /// pick whose edge it is (found as the chain finds it), and how the side meets the faces
+        /// beside that edge. Edges not listed take the tie's order; an index past `edges`, and two
+        /// orders on one edge, are refused. The side is eased from one order to the next over
+        /// about one cage square, ending on a cage line, so the two meet smoothly (C2).
+        orders: Vec<(usize, Continuity)>,
     },
     /// Sketch curves, planar or 3D, in any order and either way round, put end to end by the
     /// kernel. A curve has no faces beside it, so the side meets them at G0 only.
@@ -267,10 +273,17 @@ pub struct TSeam {
     pub exact: bool,
     /// The largest gap measured between the sheet and the chain.
     pub gap: f64,
-    /// The largest angle measured between the normals across the chain, radians.
+    /// The largest angle measured between the normals across the chain, radians, outside the
+    /// eases where the order changes from one edge to the next (those are `ease_angle`).
     pub angle: f64,
-    /// The largest jump measured of the normal curvature across the chain.
+    /// The largest jump measured of the normal curvature across the chain, outside the eases.
     pub curvature: f64,
+    /// Where edges of the chain have their own orders ([`TChain::Edges`]'s `orders`), the
+    /// largest angle between the normals measured inside the eases between them, radians: each
+    /// edge's own order holds from its ease's far end on. 0 on a side of one order.
+    pub ease_angle: f64,
+    /// The largest jump of the normal curvature measured inside the eases, as `ease_angle`.
+    pub ease_curvature: f64,
     /// Where the side runs across a join of two charts (a cage of several charts): the largest
     /// difference of the two charts' strips where they meet, before the kernel made them one, when
     /// it is past the sheet's tolerance (`exact` is then false); 0 within it, and on a side with no
@@ -378,6 +391,18 @@ pub struct TSplit {
     /// The lines added to close the cage to analysis-suitability after a ring split, in the order
     /// they were added: their points sit by the split rule. None without a ring split.
     pub closed: Vec<TAddedLine>,
+}
+
+/// Which way [`TSplines::tspline_split_in_two`] cuts each picked square: along or across the row
+/// the picked squares make. A square's row runs the way its picked neighbours lie (beside it in its
+/// chart or across a join), and a square with none runs along its longer pair of sides, measured on
+/// the cage.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TRowCut {
+    /// Along the row: a row of squares beside an edge gains one row of points parallel to it.
+    Lengthwise,
+    /// Across the row: each square cut from one of its long sides to the other.
+    Crosswise,
 }
 
 /// Why a kernel does not answer a T-spline call.
@@ -512,6 +537,32 @@ pub trait TSplines: Backend {
     ///
     /// As [`TSplines::tspline_check`]; squares that do not make a rectangle, or lie in two charts.
     fn tspline_merge(&self, ts: &TSplineDef, squares: &[(usize, [f64; 2])]) -> Result<TSplineDef, TSplineError>;
+    /// `ts` with the squares that hold the parameter points `squares` cut in two through their
+    /// middles, each by one line along or across the row they make (`cut`, [`TRowCut`]), the new
+    /// points on the cage halfway along the squares' sides. Each square is `(chart, [s, t])`, as
+    /// [`TSplines::tspline_split`] takes them. A square in a star point's rings splits its
+    /// cluster's rings instead, once per cluster, and the cage is closed after it ([`TSplit`]).
+    ///
+    /// # Errors
+    ///
+    /// As [`TSplines::tspline_split`]; squares that make no one row (an L, a block two squares
+    /// wide), naming a square, with the tip to pick one row.
+    fn tspline_split_in_two(&self, ts: &TSplineDef, squares: &[(usize, [f64; 2])], cut: TRowCut) -> Result<TSplit, TSplineError>;
+    /// [`TSplines::tspline_merge`], then the attachment rule for `sides` on its result, as
+    /// [`TSplines::tspline_attach_rule`] takes them (with none, the merge alone). A merge whose line
+    /// the rule would put straight back (part of a line that runs on through an attached side's
+    /// band) changes nothing, so it is refused with a tip instead.
+    ///
+    /// # Errors
+    ///
+    /// As [`TSplines::tspline_merge`] and [`TSplines::tspline_attach_rule`]; a merge the rule
+    /// undoes, naming the line.
+    fn tspline_merge_ruled(
+        &self,
+        ts: &TSplineDef,
+        squares: &[(usize, [f64; 2])],
+        sides: &[(usize, TSide, Continuity)],
+    ) -> Result<TRuled, TSplineError>;
     /// `ts` refined, without changing its surface, so each side in `sides` can be attached at its
     /// order: the rows next to it a tensor, the locked rows of different sides apart. Each side is
     /// `(chart, side, order)`; on a cage of several charts it is the whole side of the sheet that

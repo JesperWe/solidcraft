@@ -1476,28 +1476,108 @@ impl OffsetExecutive {
         approximation_tol_3d: f64,
         notifications: &mut NotificationStores<'_>,
     ) -> Result<()> {
+        Self::replace_offsets(kernel, brep, approximation_tol_3d, notifications, false)
+    }
+
+    /// (not upstream) [`Self::replace_implicit_offsets`] on a finished body: only its implicit
+    /// offset faces change, and only where each one's net is made. No surface is shrunk to its
+    /// face first (that would trim the body's other surfaces and drop their trims), so each net
+    /// is certified over its offset's whole domain and the face keeps its trims on it; a face
+    /// whose net is refused (its base has no B-spline form, a pole, no certificate within
+    /// `approximation_tol_3d` in the construction's budget, a crease inside it) keeps its
+    /// implicit offset, as it came, for a writer to stand in for as it can. For a body whose
+    /// offset faces the kernel built after its own replacement ran: the sheet a symmetric
+    /// thicken moved back by half, copied into the shell after the shell's offsets were
+    /// replaced, whose implicit offsets the body's writer otherwise certifies again at every
+    /// export, within half the face's tolerance, and fits densely where that net is refused or
+    /// has a `C0` knot (the owner's `pipe-e2e.sc`: minutes, then no fit within 5e-6).
+    ///
+    /// # Errors
+    ///
+    /// A cancellation, an empty fuel tank, an unported call or a defect of a net's
+    /// construction; those of `ReplaceSurface` (`SER`).
+    pub fn replace_certifiable_implicit_offsets(
+        kernel: &mut Kernel,
+        brep: &mut Brep,
+        approximation_tol_3d: f64,
+        notifications: &mut NotificationStores<'_>,
+    ) -> Result<()> {
+        Self::replace_offsets(kernel, brep, approximation_tol_3d, notifications, true)
+    }
+
+    /// [`Self::replace_implicit_offsets`], or (`finished`) on a finished body
+    /// ([`Self::replace_certifiable_implicit_offsets`]: no shrink, a face whose net is refused
+    /// kept as it is).
+    fn replace_offsets(
+        kernel: &mut Kernel,
+        brep: &mut Brep,
+        approximation_tol_3d: f64,
+        notifications: &mut NotificationStores<'_>,
+        finished: bool,
+    ) -> Result<()> {
+        crate::profile::profile_scope!(kernel, "offset::replace_implicit_offsets");
         // remove curve and surface portions not used by edges and faces (status
         // ignored upstream)
-        shrink_geometry(kernel, brep)?;
-
-        // for every face
-        let mut fix = Vec::new();
-        for f in bp1::faces(brep, None)? {
-            kernel.check_cancelled(OP)?;
-            // skip non SmOffsetSurfaces
-            let Some(SurfaceKind::OffsetSurface(offset)) =
-                brep.face(f)?.surface.as_ref().map(Surface::kind)
-            else {
-                continue;
-            };
-            // (with "Certify geometry" off the net is sampled, not proved: the shell's and the
-            // thicken's sheets are its main cost)
-            let (approximation, bound) =
-                offset_sheet_surface(kernel, offset, approximation_tol_3d, kernel.uncertified())?;
-            // remember face/surface pair, with the net's bound off the exact offset
-            fix.push((f, approximation, bound));
+        if !finished {
+            shrink_geometry(kernel, brep)?;
         }
 
+        // (each step's scope runs to the end: its own time is the step)
+        crate::profile::profile_scope!(kernel, "offset::replace::certify_nets");
+        // for every face on an SmOffsetSurface (the others skipped), in face order
+        let mut fix = Vec::new();
+        {
+            let mut implicit: Vec<(FaceId, &OffsetSurface)> = Vec::new();
+            for f in bp1::faces(brep, None)? {
+                kernel.check_cancelled(OP)?;
+                if let Some(SurfaceKind::OffsetSurface(offset)) =
+                    brep.face(f)?.surface.as_ref().map(Surface::kind)
+                {
+                    implicit.push((f, offset));
+                }
+            }
+            // (with "Certify geometry" off the net is sampled, not proved: the shell's and the
+            // thicken's sheets are its main cost)
+            let sampled = kernel.uncertified();
+            // Not upstream: each face's net depends on its own offset alone, so the nets are
+            // made beside each other where the kernel shares items out, and taken in face order
+            // with their counts, as one after another (each net's rows then made in turn on
+            // its worker); else one after another here, stopping at the first that stops the
+            // replacement. The answers are the same either way.
+            let mut ahead = if implicit.len() > 1 {
+                solidcore_kernel::work_out_beside(kernel, implicit.len(), |wk, i| {
+                    match implicit.get(i) {
+                        Some((_, offset)) => {
+                            offset_sheet_surface(wk, offset, approximation_tol_3d, sampled)
+                        }
+                        None => Err(defect("a face listed for a net is not in the list", SM_ERR)),
+                    }
+                })
+                .map(Vec::into_iter)
+            } else {
+                None
+            };
+            for (f, offset) in &implicit {
+                kernel.check_cancelled(OP)?;
+                let made = match ahead.as_mut().and_then(Iterator::next) {
+                    Some(made) => made.take(kernel),
+                    None => offset_sheet_surface(kernel, offset, approximation_tol_3d, sampled),
+                };
+                let (approximation, bound) = match made {
+                    Ok(made) => made,
+                    // work given up, an unported call or the kernel's fault is never a face
+                    // kept
+                    Err(e) if finished && !(e.is_unported_or_cancelled() || e.is_defect()) => {
+                        continue;
+                    }
+                    Err(e) => return Err(e),
+                };
+                // remember face/surface pair, with the net's bound off the exact offset
+                fix.push((*f, approximation, bound));
+            }
+        }
+
+        crate::profile::profile_scope!(kernel, "offset::replace::swap_and_trims");
         // for every face that had an approximate surface built for an exact offset
         // surface
         let mut replaced = Vec::new();
@@ -1583,6 +1663,7 @@ impl OffsetExecutive {
 
         raise_kept_trims_by_net_bounds(brep, &kept_edges, &kept_vertices)?;
 
+        crate::profile::profile_scope!(kernel, "offset::replace::seams");
         // not upstream: each replaced face's seams onto its net's seam
         for f in replaced {
             kernel.check_cancelled(OP)?;
@@ -1609,6 +1690,7 @@ impl OffsetExecutive {
         original: &mut Brep,
         result: &mut Brep,
     ) -> Result<()> {
+        crate::profile::profile_scope!(kernel, "offset::remove_excess_faces");
         let Some(delete_faces) = self.excess_faces(kernel, original, result)? else {
             return Ok(());
         };
@@ -2558,6 +2640,7 @@ impl OffsetExecutive {
         original: &Brep,
         vertex: Option<VertexId>,
     ) -> Result<VertexOffset> {
+        crate::profile::profile_scope!(k, "offset::build_offset_of_vertex");
         let vertex = vertex.ok_or_else(|| failed(OffsetFailure::VertexNotGiven))?;
         let point = original.vertex(vertex)?.point;
         let result = self.required_offset_brep()?;
@@ -2810,6 +2893,7 @@ impl OffsetExecutive {
         original: &mut Brep,
         mut notifications: Option<&mut OffsetNotifications<'_>>,
     ) -> Result<Brep> {
+        crate::profile::profile_scope!(kernel, "offset::piecewise_merge");
         self.mark_offset_roles(original, notifications.as_deref_mut())?;
         if !self.merge_results {
             return self.stitch_assembled_offset(kernel, notifications, self.create_offset_solid);

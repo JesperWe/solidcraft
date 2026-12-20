@@ -2,10 +2,12 @@
 //! editor's colours: the cage points, the cage's lines and its squares. Hovering one lights it up;
 //! a click picks it, Shift or Ctrl+click adds or takes out, a box picks the points in it, through
 //! the viewport's own selection. The triad on the picks moves their points; a right-click opens the
-//! cage's menu (Split in Four, Merge Squares, Attach Side, Finish, Cancel). There is no card: Enter
-//! finishes, Escape cancels, as the view's corner buttons do. Each change is one command, undoable
-//! on its own: `surface.tspline.move_points` when a drag ends, `surface.tspline.split` and `merge`
-//! from the menu.
+//! cage's menu (Split in Four, Split Lengthwise, Split Crosswise, Merge Squares, Attach Side,
+//! Finish, Cancel). There is no card: Enter finishes, Escape cancels, as the view's corner buttons
+//! do. Each change is one command, undoable on its own: `surface.tspline.move_points` when a drag
+//! ends, `surface.tspline.split` and `merge` from the menu. Split Lengthwise and Split Crosswise
+//! are the split with `cut`: each picked square in two, along or across the row the picks make,
+//! which way that is being the kernel's to say.
 //! Finish keeps them; Cancel puts the feature back as it was when the editor opened (one more
 //! undoable edit). The editor closes with its feature.
 //!
@@ -21,6 +23,13 @@
 //! side's points are locked: drawn in the locked colour and never picked to move. Where an attached
 //! edge has a face on each side, a small arrow points into the face the sheet continues; a click
 //! turns it to the other face, and its menu puts it back to Automatic (`surface.tspline.continue`).
+//!
+//! Each edge of an attached side's chain of two edges or more has a small diamond at its middle.
+//! Right-clicking it opens Edge Continuity, for that edge alone (`surface.tspline.edge_order`): the
+//! side is then tangent along some edges and only touching along others, eased from one to the
+//! next. An edge with its own continuity, not the side's, has its diamond filled and its continuity
+//! written beside it; hovering a diamond says the edge's continuity and how to change it. Choosing
+//! the side's own continuity takes the edge's away.
 //!
 //! On a cage of several charts a side of the sheet is a run of chart sides between two corners of
 //! the sheet (a polygon's side is two kites' sides). The net names each chart side's run, so lines
@@ -80,27 +89,37 @@ const LINES: usize = 1 << 24;
 const SQUARES: usize = 1 << 25;
 /// Handles at or past this are flip widgets (their index less it).
 const FLIPS: usize = 1 << 26;
+/// Handles at or past this are the attached chains' edge markers (their index less it).
+const EDGES: usize = 1 << 27;
+/// Half the width of an edge marker's diamond, on screen.
+const EDGE_MARK: f32 = 4.5;
 
 /// The commands that tie a side to edges, untie it, and pin the face an edge continues.
 const ATTACH: &str = "surface.tspline.attach";
 const DETACH: &str = "surface.tspline.detach";
 const CONTINUE: &str = "surface.tspline.continue";
+/// The command that gives one edge of an attached chain its own continuity.
+const EDGE_ORDER: &str = "surface.tspline.edge_order";
 /// The commands that change picked points' weights and read the factors they may take.
 const WEIGHT: &str = "surface.tspline.weight";
 const WEIGHT_RANGE: &str = "surface.tspline.weight_range";
 
-/// A pick of the cage: a point, a line, a square or a flip widget, by its index in the net.
+/// A pick of the cage: a point, a line, a square, a flip widget or an attached chain's edge marker,
+/// by its index in the net.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Pick {
     Point(usize),
     Line(usize),
     Square(usize),
     Flip(usize),
+    Edge(usize),
 }
 
 impl Pick {
     fn of(handle: usize) -> Pick {
-        if handle >= FLIPS {
+        if handle >= EDGES {
+            Pick::Edge(handle - EDGES)
+        } else if handle >= FLIPS {
             Pick::Flip(handle - FLIPS)
         } else if handle >= SQUARES {
             Pick::Square(handle - SQUARES)
@@ -116,6 +135,7 @@ impl Pick {
             Pick::Line(k) => LINES + k,
             Pick::Square(k) => SQUARES + k,
             Pick::Flip(k) => FLIPS + k,
+            Pick::Edge(k) => EDGES + k,
         }
     }
 }
@@ -195,6 +215,17 @@ struct Flip {
     pinned: bool,
 }
 
+/// An edge of an attached side's chain of edges as the net reply gives it: at its middle, with the
+/// continuity the side meets it at and whether that is its own, not the side's.
+#[derive(Clone, Debug)]
+struct ChainEdge {
+    /// The side whose chain holds the edge, as the commands name it.
+    side: SheetSide,
+    at: Vec3,
+    order: usize,
+    own: bool,
+}
+
 /// A grid square as the editor uses it: its middle in its chart's parameters and its chart (what a
 /// split takes), its outline as cage point indices, and the star point in whose rings it lies.
 #[derive(Clone, Debug)]
@@ -227,6 +258,8 @@ pub struct Net {
     /// The attached sides that run along sketch curves: Touch only.
     on_curves: Vec<SheetSide>,
     flips: Vec<Flip>,
+    /// The edges of the attached chains of edges, each with its continuity.
+    chain_edges: Vec<ChainEdge>,
     /// The bodies a side may attach to, as the net names them (made before the T-spline in the
     /// timeline); `None` while the net cannot be read, when the command alone decides.
     attachable: Option<BTreeSet<String>>,
@@ -282,6 +315,8 @@ pub struct Edit {
     pub later: Option<(Pos2, Later)>,
     /// The flip widget the open menu is for.
     pub menu_flip: Option<usize>,
+    /// The chain edge marker the open menu is for.
+    pub menu_edge: Option<usize>,
     /// The move of the drag in progress, drawn on the picked points until it is let go.
     pub dragging: Option<Vec3>,
     /// The weight ring drag in progress, drawn on the rings until it is let go.
@@ -343,6 +378,7 @@ pub fn open(app: &mut SolveApp, feature: u64) {
         stage: None,
         later: None,
         menu_flip: None,
+        menu_edge: None,
         dragging: None,
         weighting: None,
         locked_tip: None,
@@ -410,6 +446,14 @@ fn refresh(app: &SolveApp, e: &mut Edit) {
         })
         .collect();
     let v = |p: [f64; 3]| Vec3::new(p[0], p[1], p[2]);
+    let chain_edges: Vec<ChainEdge> = n
+        .chain_edges
+        .iter()
+        .filter_map(|q| {
+            let side = (q.chart, Side::parse(&q.side)?);
+            Some(ChainEdge { side, at: v(q.at), order: continuity::parse(&q.order)?, own: q.own })
+        })
+        .collect();
     let mut hidden = vec![false; n.points.len()];
     for k in n.frame {
         if let Some(h) = hidden.get_mut(k) {
@@ -435,6 +479,7 @@ fn refresh(app: &SolveApp, e: &mut Edit) {
         attached,
         on_curves,
         flips,
+        chain_edges,
         attachable: Some(n.attachable.into_iter().collect()),
         attachable_sketches: Some(n.attachable_sketches.into_iter().collect()),
         weights: n.weights,
@@ -447,6 +492,9 @@ fn refresh(app: &SolveApp, e: &mut Edit) {
     }
     if e.menu_flip.is_some_and(|k| k >= net.flips.len()) {
         e.menu_flip = None;
+    }
+    if e.menu_edge.is_some_and(|k| k >= net.chain_edges.len()) {
+        e.menu_edge = None;
     }
     e.net = net;
 }
@@ -686,9 +734,10 @@ fn flip_arrow(proj: &Proj, f: &Flip) -> Option<(Pos2, Pos2)> {
     Some((foot, tip))
 }
 
-/// The flip widget, cage point, line or square under `pos`: a flip widget first, then a point
-/// (not a locked one), then a line, then a square. The screen maths is the shared one: the
-/// viewport's glyph pick, the Forms editor's segment hit, the selection's polygon test.
+/// The flip widget, chain edge marker, cage point, line or square under `pos`: a flip widget
+/// first, then an edge marker, then a point (not a locked one), then a line, then a square. The
+/// screen maths is the shared one: the viewport's glyph pick, the Forms editor's segment hit, the
+/// selection's polygon test.
 pub(crate) fn hit(app: &SolveApp, proj: &Proj, pos: Pos2) -> Option<usize> {
     let e = app.dialog.as_ref().and_then(edit)?;
     if !proj.rect.contains(pos) || crate::shell::covered(app, pos) {
@@ -697,6 +746,10 @@ pub(crate) fn hit(app: &SolveApp, proj: &Proj, pos: Pos2) -> Option<usize> {
     let net = &e.net;
     let flips = net.flips.iter().enumerate().filter_map(|(k, f)| flip_arrow(proj, f).map(|(_, tip)| (Pick::Flip(k).handle(), tip)));
     if let Some((h, _)) = crate::selection::nearest_glyph(flips, pos, POINT_REACH) {
+        return Some(h);
+    }
+    let edges = marked_edges(net).filter_map(|(k, c)| screen(proj, c.at).map(|s| (Pick::Edge(k).handle(), s)));
+    if let Some((h, _)) = crate::selection::nearest_glyph(edges, pos, POINT_REACH) {
         return Some(h);
     }
     let at = |k: usize| net.points.get(k).and_then(|p| screen(proj, *p));
@@ -737,11 +790,15 @@ pub(crate) fn boxed(app: &SolveApp, proj: &Proj, takes: impl Fn(Pos2) -> bool) -
 }
 
 /// Pick the cage handles `handles`: replace the picks, add them, or toggle each one. A flip
-/// widget is not picked: a click on it turns it to the other face ([`flip`]).
+/// widget is not picked: a click on it turns it to the other face ([`flip`]). An edge marker is not
+/// picked either, and a click on it keeps the picks: its menu is its own.
 pub(crate) fn apply_picks(app: &mut SolveApp, handles: impl Iterator<Item = usize>, add: bool, toggle: bool) {
     let handles: Vec<usize> = handles.collect();
     if let Some(k) = handles.iter().find_map(|h| if let Pick::Flip(k) = Pick::of(*h) { Some(k) } else { None }) {
         flip(app, k, false);
+        return;
+    }
+    if handles.iter().any(|h| matches!(Pick::of(*h), Pick::Edge(_))) {
         return;
     }
     let Some(e) = edit_mut(app) else { return };
@@ -755,7 +812,7 @@ pub(crate) fn apply_picks(app: &mut SolveApp, handles: impl Iterator<Item = usiz
             Pick::Point(k) => (&mut e.points, k),
             Pick::Line(k) => (&mut e.lines, k),
             Pick::Square(k) => (&mut e.squares, k),
-            Pick::Flip(_) => continue,
+            Pick::Flip(_) | Pick::Edge(_) => continue,
         };
         if toggle && !set.insert(k) {
             set.remove(&k);
@@ -892,6 +949,7 @@ pub(crate) fn canvas(app: &mut SolveApp, ui: &mut egui::Ui, painter: &egui::Pain
         painter.circle(tip, if lit { 5.0 } else { 4.0 }, fill, stroke);
         crate::scenario::publish_handle(&format!("tspline:flip:{k}"), tip);
     }
+    chain_edge_marks(app, ui, painter, proj, e, hover);
     later_tip(app, ui, painter, e);
     let feature = e.feature;
     weight_rings(app, ui, painter, proj, d);
@@ -916,6 +974,49 @@ pub(crate) fn canvas(app: &mut SolveApp, ui: &mut egui::Ui, painter: &egui::Pain
     {
         app.set_status(crate::friendly_error("surface.tspline.move_points", &error), true);
     }
+}
+
+/// The attached chains' edge markers: a small diamond at each edge's middle, filled where the edge
+/// has its own continuity (not its side's), with that continuity written beside it; hovered, it
+/// says the edge's continuity and that a right-click changes it.
+fn chain_edge_marks(app: &SolveApp, ui: &egui::Ui, painter: &egui::Painter, proj: &Proj, e: &Edit, hover: Option<Pick>) {
+    let t = Tokens::get();
+    for (k, c) in marked_edges(&e.net) {
+        let Some(at) = screen(proj, c.at) else { continue };
+        let lit = hover == Some(Pick::Edge(k)) || e.menu_edge == Some(k);
+        let r = if lit { EDGE_MARK + 1.5 } else { EDGE_MARK };
+        let diamond = vec![at + egui::vec2(0.0, -r), at + egui::vec2(r, 0.0), at + egui::vec2(0.0, r), at + egui::vec2(-r, 0.0)];
+        let stroke = if lit { Stroke::new(2.0, t.hover_edge) } else { Stroke::new(1.5, t.surface_accent) };
+        let fill = if c.own { t.surface_accent } else { t.viewport_top };
+        painter.add(Shape::convex_polygon(diamond, fill, stroke));
+        crate::scenario::publish_handle(&format!("tspline:edge:{k}"), at);
+        if c.own {
+            // The continuity's control label, as the menu names it.
+            painter.text(
+                at + egui::vec2(r + 4.0, 0.0),
+                egui::Align2::LEFT_CENTER,
+                app.tr_label(continuity::label(c.order)),
+                egui::FontId::proportional(t.font_label),
+                t.text,
+            );
+        }
+    }
+    // One tip at a time: a locked point's, where a press on one is saying why, wins.
+    if let Some(Pick::Edge(k)) = hover
+        && let Some(c) = e.net.chain_edges.get(k)
+        && e.locked_tip.is_none()
+        && !ui.input(|i| i.pointer.any_down())
+    {
+        let tip = tr!(app, "ui.tspline.edge_tip", order = &app.tr_label(continuity::label(c.order)).to_string()).to_string();
+        pointer_tip(ui, painter, egui::Id::unique(("tspline_edge_tip", k)), "tspline:edge_tip", tip);
+    }
+}
+
+/// The chain edges that have a marker, each with its index in the net: those of chains of two
+/// edges or more. On a chain of one edge, Edge Continuity would only repeat the side's Continuity
+/// (and its marker would cover the side's middle point).
+fn marked_edges(net: &Net) -> impl Iterator<Item = (usize, &ChainEdge)> {
+    net.chain_edges.iter().enumerate().filter(move |(_, c)| net.chain_edges.iter().filter(|d| d.side == c.side).count() > 1)
 }
 
 /// A weight ring's radius on screen for weight `w`: the theme's radius at weight 1 times the cube
@@ -1127,6 +1228,10 @@ pub(crate) fn open_menu(app: &mut SolveApp, at: Pos2) -> bool {
             Some(Pick::Flip(k)) => Some(k),
             _ => None,
         };
+        e.menu_edge = match hover {
+            Some(Pick::Edge(k)) => Some(k),
+            _ => None,
+        };
     }
     if let Some(p) = hover
         && let Some(e) = app.dialog.as_ref().and_then(edit)
@@ -1135,7 +1240,7 @@ pub(crate) fn open_menu(app: &mut SolveApp, at: Pos2) -> bool {
             Pick::Point(k) => e.points.contains(&k),
             Pick::Line(k) => e.lines.contains(&k),
             Pick::Square(k) => e.squares.contains(&k),
-            Pick::Flip(_) => true,
+            Pick::Flip(_) | Pick::Edge(_) => true,
         };
         if !picked {
             apply_picks(app, std::iter::once(p.handle()), false, false);
@@ -1213,8 +1318,23 @@ pub(crate) fn menu_items(app: &SolveApp) -> Vec<crate::ui_kit::Item> {
         v.extend(tail());
         return v;
     }
+    // On an edge marker: that edge's continuity alone, its own checked (the side's where it has
+    // none). The side's own level takes the edge's away.
+    if let Some(c) = e.menu_edge.and_then(|k| e.net.chain_edges.get(k)) {
+        let levels = offered_levels(&e.net, c.side, Some(c.order));
+        let mut v = vec![Item::submenu(
+            "ui.tsplineEdgeContinuity",
+            tr!(app, "ui.tspline.edge_continuity"),
+            "continuity",
+            level_rows(app, "ui.tsplineEdgeG", &levels, Some(c.order), None),
+        )];
+        v.extend(tail());
+        return v;
+    }
     let mut v = vec![
         act("ui.tsplineSplit", tr!(app, "ui.tspline.split_four"), "surface_tspline_split").on(!e.squares.is_empty()),
+        act("ui.tsplineSplitLengthwise", tr!(app, "ui.tspline.split_lengthwise"), "surface_tspline_split_lengthwise").on(!e.squares.is_empty()),
+        act("ui.tsplineSplitCrosswise", tr!(app, "ui.tspline.split_crosswise"), "surface_tspline_split_crosswise").on(!e.squares.is_empty()),
         act("ui.tsplineMerge", tr!(app, "ui.tspline.merge"), "surface_tspline_merge").on(e.squares.len() >= 2),
     ];
     // At a star point: its rings split or merged as one (step 2 design §6.1). Whether a merge is the
@@ -1275,6 +1395,7 @@ pub(crate) fn begin_attach(app: &mut SolveApp, p: &Value) {
     let Kind::TsplineEdit(e) = &mut d.kind else { return };
     e.stage = Some(Stage { side, order });
     e.menu_flip = None;
+    e.menu_edge = None;
     e.weighting = None;
     // Edges, many, with Tangent Chain on: a pick brings the edges that continue it smoothly. A
     // curve has no faces beside it, so curves are taken at Touch only.
@@ -1378,14 +1499,38 @@ pub(crate) fn automatic(app: &mut SolveApp) {
     }
 }
 
+/// Edge Continuity ▸ a level on a chain edge's marker: that edge alone meets its faces at the level
+/// (one it is offered at, else the highest offered below it); the side's own level takes the
+/// edge's own away.
+pub(crate) fn set_edge_order(app: &mut SolveApp, p: &Value) {
+    let Some(e) = app.dialog.as_ref().and_then(edit) else { return };
+    let Some(c) = e.menu_edge.and_then(|k| e.net.chain_edges.get(k)) else { return };
+    let asked = p.get("order").and_then(Value::as_u64).and_then(|n| usize::try_from(n).ok()).unwrap_or(0);
+    let level = offered_levels(&e.net, c.side, Some(c.order)).into_iter().filter(|level| *level <= asked).max().unwrap_or(0);
+    let mut params = json!({"feature": e.feature, "edge": [c.at.x, c.at.y, c.at.z], "order": continuity::word(level)});
+    side_params(&mut params, c.side);
+    run(app, EDGE_ORDER, params);
+}
+
 /// Split the picked squares in four (the menu's Split in Four).
 pub(crate) fn split(app: &mut SolveApp) {
-    on_squares(app, "surface.tspline.split", 1);
+    on_squares(app, "surface.tspline.split", 1, None);
+}
+
+/// Split each picked square in two along the row the picks make (the menu's Split Lengthwise):
+/// which way that is, the kernel says.
+pub(crate) fn split_lengthwise(app: &mut SolveApp) {
+    on_squares(app, "surface.tspline.split", 1, Some("lengthwise"));
+}
+
+/// Split each picked square in two across the row the picks make (the menu's Split Crosswise).
+pub(crate) fn split_crosswise(app: &mut SolveApp) {
+    on_squares(app, "surface.tspline.split", 1, Some("crosswise"));
 }
 
 /// Make the picked squares one (the menu's Merge Squares).
 pub(crate) fn merge(app: &mut SolveApp) {
-    on_squares(app, "surface.tspline.merge", 2);
+    on_squares(app, "surface.tspline.merge", 2, None);
 }
 
 /// Split the rings round the picked star point (the menu's Split Round Star Point).
@@ -1407,14 +1552,18 @@ fn round_star(app: &mut SolveApp, id: &str) {
     run(app, id, params);
 }
 
-/// Run `id` on the picked squares, when at least `fewest` are picked; a refusal goes to the status line.
-fn on_squares(app: &mut SolveApp, id: &str, fewest: usize) {
+/// Run `id` on the picked squares, when at least `fewest` are picked, with a split's `cut` when
+/// given; a refusal goes to the status line.
+fn on_squares(app: &mut SolveApp, id: &str, fewest: usize, cut: Option<&str>) {
     let Some(e) = app.dialog.as_ref().and_then(edit) else { return };
     let squares: Vec<Value> = e.squares.iter().filter_map(|k| e.net.squares.get(*k)).map(square_value).collect();
     if squares.len() < fewest {
         return;
     }
-    let params = json!({"feature": e.feature, "squares": squares});
+    let mut params = json!({"feature": e.feature, "squares": squares});
+    if let Some(cut) = cut {
+        params["cut"] = json!(cut);
+    }
     if let Err(error) = app.run(id, params) {
         app.set_status(crate::friendly_error(id, &error), true);
     }

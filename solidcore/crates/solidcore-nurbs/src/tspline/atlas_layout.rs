@@ -36,6 +36,21 @@
 //! that is not a stop lies at the place that map gives it, which the plan records
 //! ([`FillPlan::boundary_at`]): the attachment's join is there.
 //!
+//! **Spans for the ring rule** (step 2 §2.2: no blending function may read one line of the sheet
+//! twice along its knots, so every closed line round a region needs at least `p + 2` squares
+//! across it). In the O-grid a line one square in from the centre's side, in the ring charts, goes
+//! round the centre and is one line on both sides of it: a function anchored in the centre reads it
+//! `n + 2` lines apart (the centre's `n` squares and one each side). In the lens the line one square
+//! from a corner chart's spoke goes up through the corner chart, along the middle chart across from
+//! it and back down the other corner chart: in the corner chart's extended chart its two copies are
+//! `3n − 2k` lines apart for the `k`-th line, `n + 2` at the nearest (`k = n − 1`). A function's
+//! knots span `p + 1` intervals, so the two copies are both among one function's knots exactly when
+//! `n + 2 ≤ p + 1`: the rule asks `n ≥ p`. So the O-grid's and the lens's spans are raised to `p`
+//! (3 for a cubic, which the default of 2 would break), and the corner ring's and a cut's too,
+//! there conservatively: neither is derived here (the corner ring's charts turn round its centre,
+//! which step 2 does not build yet; a cut's pieces meet along seams). Fans and one chart keep the
+//! spans asked: their lines all end on the loop. The spans used are [`FillPlan::spans`].
+//!
 //! # Certificates
 //!
 //! [`TSpline::from_charts`]' own checks (step 2 §2.2: conforming joins, fans, the ring rule, (Z)),
@@ -66,7 +81,7 @@ use super::attach::{Stop, StopPin};
 use super::{
     ChartDef, Join, Segment, Side, SplineError, SplineResult, TSpline, MAX_CHARTS, MAX_POINTS,
 };
-use crate::layout::{Layout, LoopPos, Point};
+use crate::layout::{Family, Layout, LoopPos, Point};
 use crate::ordered_solve::{MAX_COORDINATES, MAX_SHARED_UNKNOWNS};
 use cad_geom::bezier::HPoint;
 use cad_values::Vec3;
@@ -127,7 +142,7 @@ pub struct Kink {
 pub struct FillPlan {
     /// The layout.
     pub layout: Layout,
-    /// The spans per region side, raised past the one asked where passed reflex vertices need it.
+    /// The spans per region side, raised past the one asked where the ring rule or passed reflex vertices need it (module notes).
     pub spans: usize,
     /// The degree both ways.
     pub degree: usize,
@@ -188,7 +203,13 @@ fn index_along(e: usize, k: usize, n: usize) -> usize {
 
 /// The frame counts (S0, S1, T0, T1) of a region whose sides `loop_side` lie on the loop.
 fn frames_of(loop_side: [bool; 4], h: usize) -> [usize; 4] {
-    let f = |e: usize| if loop_side.get(e).copied().unwrap_or(false) { h } else { 0 };
+    let f = |e: usize| {
+        if loop_side.get(e).copied().unwrap_or(false) {
+            h
+        } else {
+            0
+        }
+    };
     // S0 is region side 3, S1 side 1, T0 side 0, T1 side 2
     [f(3), f(1), f(0), f(2)]
 }
@@ -197,7 +218,7 @@ fn frames_of(loop_side: [bool; 4], h: usize) -> [usize; 4] {
 fn chart(n: usize, frames: [usize; 4]) -> ChartDef {
     let [fs0, fs1, ft0, ft1] = frames;
     let line = |lo: usize, hi: usize| -> Vec<Option<f64>> {
-        (0..lo + n + hi + 1)
+        (0..=(lo + n + hi))
             .map(|i| Some(small(i) - small(lo)))
             .collect()
     };
@@ -262,7 +283,11 @@ pub fn fill_plan(layout: Layout, spans: usize, degree: usize) -> SplineResult<Fi
         ));
     }
     // the passed reflex vertices' knots, `n` raised until each has its own
-    let mut n = spans;
+    // the ring rule's spans (module notes, Spans for the ring rule)
+    let mut n = match layout.family {
+        Family::OGrid | Family::Lens | Family::CornerRing | Family::Cut(_) => spans.max(degree),
+        Family::Fan(_) | Family::OneChart => spans,
+    };
     let knots = loop {
         if let Some(k) = passed_knots(&layout, n) {
             break k;
@@ -322,7 +347,8 @@ pub fn fill_plan(layout: Layout, spans: usize, degree: usize) -> SplineResult<Fi
         charts.push(chart(n, frames_of(on_loop, h)));
     }
     // sizes, before anything is built
-    let shared = interior * n.saturating_sub(1) + layout.inner.len() + layout.splits.len() * (1 + h);
+    let shared =
+        interior * n.saturating_sub(1) + layout.inner.len() + layout.splits.len() * (1 + h);
     if shared > MAX_SHARED_UNKNOWNS {
         return too_large(format!(
             "the opening needs {shared} shared points; the most is {MAX_SHARED_UNKNOWNS}: use fewer spans"
@@ -364,7 +390,11 @@ pub fn fill_plan(layout: Layout, spans: usize, degree: usize) -> SplineResult<Fi
                 r
             }
         };
-        let length = if from == to { total } else { rel(pos.get(to).copied().unwrap_or(0.0)) };
+        let length = if from == to {
+            total
+        } else {
+            rel(pos.get(to).copied().unwrap_or(0.0))
+        };
         // each part: its chart, its region side
         let mut parts = Vec::new();
         for w in run.points.windows(2) {
@@ -548,7 +578,10 @@ pub fn fill_plan(layout: Layout, spans: usize, degree: usize) -> SplineResult<Fi
             stops: stops.into_iter().map(|(_, _, v, s)| (v, s)).collect(),
         });
     }
-    if kinks.iter().any(|k| !(k.lambda.is_finite() && k.lambda > 0.0)) {
+    if kinks
+        .iter()
+        .any(|k| !(k.lambda.is_finite() && k.lambda > 0.0))
+    {
         return invalid("a kink's cross speed is not positive: a defect of the plan");
     }
     let boundary_at = layout
@@ -556,7 +589,10 @@ pub fn fill_plan(layout: Layout, spans: usize, degree: usize) -> SplineResult<Fi
         .iter()
         .map(|&p| match p {
             Point::Corner(v) => LoopPos { edge: v, at: 0.0 },
-            q => at_of.get(&q).copied().unwrap_or(LoopPos { edge: 0, at: 0.0 }),
+            q => at_of
+                .get(&q)
+                .copied()
+                .unwrap_or(LoopPos { edge: 0, at: 0.0 }),
         })
         .collect();
     Ok(FillPlan {
@@ -592,13 +628,22 @@ impl FillPlan {
                 layout.boundary.len()
             ));
         }
-        let mut place: BTreeMap<Point, Vec3> = layout.boundary.iter().copied().zip(at.iter().copied()).collect();
+        let mut place: BTreeMap<Point, Vec3> = layout
+            .boundary
+            .iter()
+            .copied()
+            .zip(at.iter().copied())
+            .collect();
         let centroid = at.iter().fold(Vec3::ZERO, |s, &p| s + p) * (1.0 / small(at.len().max(1)));
         for k in 0..layout.inner.len() {
             let mut sum = Vec3::ZERO;
             let mut count = 0usize;
             let mut seen = BTreeSet::new();
-            for q in layout.regions.iter().filter(|q| q.contains(&Point::Inner(k))) {
+            for q in layout
+                .regions
+                .iter()
+                .filter(|q| q.contains(&Point::Inner(k)))
+            {
                 for p in q {
                     if let (false, Some(&x)) = (matches!(p, Point::Inner(_)), place.get(p)) {
                         if seen.insert(*p) {
@@ -624,7 +669,12 @@ impl FillPlan {
         )?;
         let mut home: Vec<Option<(usize, usize)>> = vec![None; self.points];
         for c in 0..self.charts.len() {
-            for (v, g) in first.chart_points(c).unwrap_or_default().into_iter().enumerate() {
+            for (v, g) in first
+                .chart_points(c)
+                .unwrap_or_default()
+                .into_iter()
+                .enumerate()
+            {
                 if let Some(slot) = home.get_mut(g) {
                     slot.get_or_insert((c, v));
                 }
@@ -642,7 +692,12 @@ impl FillPlan {
             ) else {
                 return invalid("a chart with no region: a defect of the plan");
             };
-            let corner = |i: usize| q.get(i).and_then(|p| place.get(p)).copied().unwrap_or(centroid);
+            let corner = |i: usize| {
+                q.get(i)
+                    .and_then(|p| place.get(p))
+                    .copied()
+                    .unwrap_or(centroid)
+            };
             let (u, w) = (s / n, t / n);
             let p = corner(0) * ((1.0 - u) * (1.0 - w))
                 + corner(1) * (u * (1.0 - w))

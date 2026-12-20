@@ -72,6 +72,8 @@ pub(crate) fn run(app: &mut SolveApp, item: &Item, p: &Value, _bodies: &[String]
         }
         "ui.loftAddConnector" => crate::loft_handles::add_from_menu(app),
         "ui.tsplineSplit" => crate::tspline_edit::split(app),
+        "ui.tsplineSplitLengthwise" => crate::tspline_edit::split_lengthwise(app),
+        "ui.tsplineSplitCrosswise" => crate::tspline_edit::split_crosswise(app),
         "ui.tsplineMerge" => crate::tspline_edit::merge(app),
         "ui.tsplineSplitStar" => crate::tspline_edit::split_star(app),
         "ui.tsplineMergeStar" => crate::tspline_edit::merge_star(app),
@@ -81,6 +83,7 @@ pub(crate) fn run(app: &mut SolveApp, item: &Item, p: &Value, _bodies: &[String]
         "ui.tsplineContinuityG0" | "ui.tsplineContinuityG1" | "ui.tsplineContinuityG2" => crate::tspline_edit::reattach(app, p),
         "ui.tsplineDetach" => crate::tspline_edit::detach(app),
         "ui.tsplineAutomatic" => crate::tspline_edit::automatic(app),
+        "ui.tsplineEdgeG0" | "ui.tsplineEdgeG1" | "ui.tsplineEdgeG2" => crate::tspline_edit::set_edge_order(app, p),
         "ui.togglePlacementDiameter" => {
             if !crate::dim_view::toggle_radial_placement(app)
                 && let Some(t) = app.tool.as_mut()

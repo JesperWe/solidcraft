@@ -63,7 +63,7 @@ pub mod start;
 mod weight;
 
 pub use atlas::{AddedLine, ChartDef, Join, MAX_CHARTS, MAX_POINTS, MAX_VALENCE};
-pub use cage::CageSquare;
+pub use cage::{CageSquare, RowCut};
 pub use extract::{BezierPatch, Tensor};
 pub use mesh::Extension;
 pub use mesh::IndexRect;

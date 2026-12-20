@@ -20,6 +20,7 @@ use crate::kernel::Kernel;
 use crate::mass::enclosure::{volume_sign, VolumeSign};
 use crate::offset::offset_geometry_creation::make_edges_on_analytics_exact;
 use crate::query::api_queries::{brep_is_closed_manifold, brep_is_manifold_solid};
+use crate::surface::surface::{Surface, SurfaceKind};
 use crate::topology::brep::p1 as bp1;
 use crate::topology::brep::p2::is_manifold_solid;
 use crate::topology::brep::validation::validate_and_update_tolerances;
@@ -99,6 +100,46 @@ pub fn orient_closed_sheet_outward(k: &mut Kernel, b: &Brep) -> Result<Option<(B
 /// Replaces any implicit offset surfaces on `brep` with certified B-spline nets, preserving
 /// `brep`'s own attributes.
 fn replace_implicit_offsets_simple(k: &mut Kernel, brep: &mut Brep, tolerance: f64) -> Result<()> {
+    replace_offsets_simple(k, brep, tolerance, false)
+}
+
+/// (not upstream) The implicit offset surfaces on `brep`, a finished body of the simple offset
+/// and shell calls ([`offset_brep_simple`], `shell_brep_simple`), replaced by certified B-spline
+/// nets within `tolerance` where each net is made, `brep`'s own attributes kept
+/// ([`OffsetExecutive::replace_certifiable_implicit_offsets`]): no other face changes, and a face
+/// whose net is refused keeps its implicit offset. Nothing is done to a body with no implicit
+/// offset.
+///
+/// # Errors
+///
+/// Those of [`OffsetExecutive::replace_certifiable_implicit_offsets`] and of the attributes'
+/// write-back.
+pub fn replace_certifiable_offsets_simple(
+    k: &mut Kernel,
+    brep: &mut Brep,
+    tolerance: f64,
+) -> Result<()> {
+    let mut implicit = false;
+    for f in bp1::faces(brep, None)? {
+        implicit |= matches!(
+            brep.face(f)?.surface.as_ref().map(Surface::kind),
+            Some(SurfaceKind::OffsetSurface(_))
+        );
+    }
+    if !implicit {
+        return Ok(());
+    }
+    replace_offsets_simple(k, brep, tolerance, true)
+}
+
+/// [`replace_implicit_offsets_simple`], or (`finished`) [`replace_certifiable_offsets_simple`]
+/// past its check for an implicit offset.
+fn replace_offsets_simple(
+    k: &mut Kernel,
+    brep: &mut Brep,
+    tolerance: f64,
+    finished: bool,
+) -> Result<()> {
     let saved_key = brep.key();
     brep.set_key(attributes::result_key(EntityRef::Brep(BrepId::from_index(0))).key);
     let mut records = attributes::simple_records(brep);
@@ -110,7 +151,11 @@ fn replace_implicit_offsets_simple(k: &mut Kernel, brep: &mut Brep, tolerance: f
             attributes: &mut store,
             key_of: &attributes::result_key,
         };
-        OffsetExecutive::replace_implicit_offsets(k, brep, tolerance, &mut stores)
+        if finished {
+            OffsetExecutive::replace_certifiable_implicit_offsets(k, brep, tolerance, &mut stores)
+        } else {
+            OffsetExecutive::replace_implicit_offsets(k, brep, tolerance, &mut stores)
+        }
     };
     if result.is_ok() {
         attributes::write_back_attributes(brep, &attributes::result_key, &store)?;

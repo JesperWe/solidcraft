@@ -235,7 +235,9 @@ fn invalid<T>(msg: impl Into<String>) -> SplineResult<T> {
 }
 
 fn defect(what: &str) -> SplineError {
-    SplineError::Invalid(format!("a fill layout fails its own check ({what}): a defect"))
+    SplineError::Invalid(format!(
+        "a fill layout fails its own check ({what}): a defect"
+    ))
 }
 
 /// How a split point is placed (module notes, Split points).
@@ -389,7 +391,10 @@ fn place(vertices: &[LoopVertex], pos: &[f64], abs: f64) -> LoopPos {
     let at = (abs - start) / len;
     if at >= 1.0 {
         let next = if k + 1 >= vertices.len() { 0 } else { k + 1 };
-        return LoopPos { edge: next, at: 0.0 };
+        return LoopPos {
+            edge: next,
+            at: 0.0,
+        };
     }
     LoopPos {
         edge: k,
@@ -456,7 +461,7 @@ fn place_run(
     for (i, p) in run.points.iter().enumerate() {
         if let Point::Split(id) = p {
             if let (Some(&v), Some(slot)) = (anchors.get(id), fixed.get_mut(i)) {
-                if v == from {
+                if v == from && i == 0 {
                     *slot = Some((0.0, Some(v)));
                 }
             }
@@ -466,7 +471,9 @@ fn place_run(
         if let Some(Some((r, _))) = fixed.get(i) {
             return *r;
         }
-        let a = (0..i).rev().find(|&j| matches!(fixed.get(j), Some(Some(_))));
+        let a = (0..i)
+            .rev()
+            .find(|&j| matches!(fixed.get(j), Some(Some(_))));
         let b = (i + 1..fixed.len()).find(|&j| matches!(fixed.get(j), Some(Some(_))));
         match (a, b) {
             (Some(a), Some(b)) => {
@@ -603,9 +610,7 @@ pub fn quad_layout(
 ) -> SplineResult<Layout> {
     let n = vertices.len();
     if n == 0 || n > MAX_LOOP_VERTICES {
-        return invalid(format!(
-            "a loop of {n} vertices (1 to {MAX_LOOP_VERTICES})"
-        ));
+        return invalid(format!("a loop of {n} vertices (1 to {MAX_LOOP_VERTICES})"));
     }
     if !FANS.contains(&largest_fan) {
         return invalid(format!("a largest fan of {largest_fan} (5 to 16)"));
@@ -628,7 +633,14 @@ pub fn quad_layout(
         .filter(|&k| vertices.get(k).is_some_and(|v| v.class == Class::Corner))
         .collect();
     let c = corners.len();
-    let corner = |k: usize| Point::Corner(corners.get(k.checked_rem(c).unwrap_or(0)).copied().unwrap_or(0));
+    let corner = |k: usize| {
+        Point::Corner(
+            corners
+                .get(k.checked_rem(c).unwrap_or(0))
+                .copied()
+                .unwrap_or(0),
+        )
+    };
     let mut b = Build {
         made: Vec::new(),
         anchors: BTreeMap::new(),
@@ -653,7 +665,12 @@ pub fn quad_layout(
             let s1 = b.split(s0, s2, Rule::Middle)?;
             let s3 = b.split(s2, s0, Rule::Middle)?;
             let s = [s0, s1, s2, s3];
-            let cs = [b.inner_point(), b.inner_point(), b.inner_point(), b.inner_point()];
+            let cs = [
+                b.inner_point(),
+                b.inner_point(),
+                b.inner_point(),
+                b.inner_point(),
+            ];
             for k in 0..4 {
                 let next = (k + 1) & 3;
                 if let (Some(&a), Some(&bb), Some(&cn), Some(&ck)) =
@@ -678,7 +695,12 @@ pub fn quad_layout(
                 s.push(x);
                 left = x;
             }
-            let [x, y, z, w] = [b.inner_point(), b.inner_point(), b.inner_point(), b.inner_point()];
+            let [x, y, z, w] = [
+                b.inner_point(),
+                b.inner_point(),
+                b.inner_point(),
+                b.inner_point(),
+            ];
             let at = |k: usize| s.get(k).copied().unwrap_or(a);
             let (s1, s2, s3, s4, s5) = (at(0), at(1), at(2), at(3), at(4));
             b.regions.push([a, s1, x, s5]);
@@ -721,8 +743,7 @@ pub fn quad_layout(
                 .map(|k| PieceSide::Loop(corner(k), corner(k + 1)))
                 .collect();
             if c == 4 {
-                b.regions
-                    .push([corner(0), corner(1), corner(2), corner(3)]);
+                b.regions.push([corner(0), corner(1), corner(2), corner(3)]);
                 Family::OneChart
             } else if c <= largest_fan {
                 b.fan(&whole)?;
@@ -810,7 +831,12 @@ pub fn quad_layout(
         .iter()
         .map(|&v| (pos.get(v).copied().unwrap_or(0.0), Point::Corner(v)))
         .collect();
-    boundary.extend(splits.iter().enumerate().map(|(k, s)| (s.arc, Point::Split(k))));
+    boundary.extend(
+        splits
+            .iter()
+            .enumerate()
+            .map(|(k, s)| (s.arc, Point::Split(k))),
+    );
     boundary.sort_by(|x, y| x.0.total_cmp(&y.0));
     let boundary: Vec<Point> = boundary.into_iter().map(|(_, p)| p).collect();
     // passed reflex vertices
@@ -832,7 +858,9 @@ pub fn quad_layout(
             if x.class != Class::Straight || !(x.turn > 180.0) || on_split.contains(&v) {
                 continue;
             }
-            let side = ra.windows(2).position(|w| matches!(w, [a, b] if *a < rv && rv < *b));
+            let side = ra
+                .windows(2)
+                .position(|w| matches!(w, [a, b] if *a < rv && rv < *b));
             let Some(side) = side else {
                 return Err(defect("a passed reflex vertex on no region side"));
             };
@@ -959,8 +987,10 @@ fn certify(l: &Layout) -> SplineResult<()> {
     let k = l.boundary.len();
     let mut loop_sides = BTreeSet::new();
     for i in 0..k {
-        let (Some(&a), Some(&b)) = (l.boundary.get(i), l.boundary.get(if i + 1 == k { 0 } else { i + 1 }))
-        else {
+        let (Some(&a), Some(&b)) = (
+            l.boundary.get(i),
+            l.boundary.get(if i + 1 == k { 0 } else { i + 1 }),
+        ) else {
             return Err(defect("a loop side"));
         };
         loop_sides.insert((a, b));

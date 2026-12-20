@@ -36,14 +36,22 @@ pub use solidcraft_kernel_api::op_values::Frame;
 /// chain may close. Each is an edge of the body's record (its index) with whether the chain runs
 /// along it. Used with [`frames`], whose chain must be a chain of one face's own edges.
 pub fn chain(body: &Body, at: &[Vec3]) -> Result<Chain> {
+    chain_picked(body, at).map(|(chain, _)| chain)
+}
+
+/// [`chain`], with the edge each point picked (its index in the body's edge order), one per point
+/// in `at`: what a caller that names an edge by its pick finds in the chain.
+pub fn chain_picked(body: &Body, at: &[Vec3]) -> Result<(Chain, Vec<usize>)> {
     body.require_brep("blend")?;
     if at.is_empty() || at.len() > 10_000 || at.iter().any(|p| !p.is_finite()) {
         return Err(KernelError::Invalid("pick 1 to 10000 points on the edges of a chain".into()));
     }
     let r = body.record();
+    let mut picked: Vec<usize> = Vec::with_capacity(at.len());
     let mut pool: Vec<usize> = Vec::new();
     for p in at {
         let e = crate::surfaces::edge_near(body, *p).ok_or_else(|| KernelError::Invalid("no edge near a picked point".to_string()))?;
+        picked.push(e);
         if !pool.contains(&e) {
             pool.push(e);
         }
@@ -71,7 +79,7 @@ pub fn chain(body: &Body, at: &[Vec3]) -> Result<Chain> {
     if !pool.is_empty() {
         return Err(KernelError::Invalid("the picked edges do not run on from one another".into()));
     }
-    Ok(chain)
+    Ok((chain, picked))
 }
 
 /// The edges of `body` a path, rail or boundary pick of edges `edges` (the record's edge indices,

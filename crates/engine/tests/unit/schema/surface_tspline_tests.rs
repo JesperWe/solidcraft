@@ -1,4 +1,7 @@
-use super::{AttachParams, ContinueParams, DetachParams, MovePointsParams, NetParams, SquaresParams, TsplineEdited, TsplineParams, TsplineSheetSide};
+use super::{
+    AttachParams, ContinueParams, DetachParams, EdgeOrderParams, MovePointsParams, NetParams, SquaresParams, TsplineEdited, TsplineParams,
+    TsplineSheetSide,
+};
 use crate::schema::input_schema_for;
 use crate::schema::tests::assert_keys;
 
@@ -14,6 +17,7 @@ fn schemas_and_the_key_check_agree() {
     assert_keys(input_schema_for::<AttachParams>(), &["body", "chart", "curves", "edges", "feature", "order", "side"]);
     assert_keys(input_schema_for::<DetachParams>(), &["chart", "feature", "side"]);
     assert_keys(input_schema_for::<ContinueParams>(), &["chart", "edge", "face", "feature", "side"]);
+    assert_keys(input_schema_for::<EdgeOrderParams>(), &["chart", "edge", "feature", "order", "side"]);
 }
 
 /// A square is `[s, t]` (chart 0) or `{chart, at: [s, t]}`, and both read as the same pick; a

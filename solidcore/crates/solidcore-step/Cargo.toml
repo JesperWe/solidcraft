@@ -29,3 +29,8 @@ solidcore = { path = "../solidcore" }
 solidcore-convert = { path = "../solidcore-convert" }
 solidcore-ops = { path = "../solidcore-ops" }
 solidcore-record = { path = "../solidcore-record" }
+
+[features]
+# The kernel's profiler through ops (`solidcore_ops::session::profiled`), for the diagnoses that
+# print where an operation's time went (`--features profile`). Off by default.
+profile = ["solidcore-ops/profile"]

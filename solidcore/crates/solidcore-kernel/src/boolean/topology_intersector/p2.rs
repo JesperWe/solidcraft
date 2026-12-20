@@ -1472,6 +1472,8 @@ impl<O: ClassObject + SolutionObject + Ord> TopologyIntersector<O> {
         // each other, end for end, are one coincident interval, where a crossing of the two
         // is no event (`ProtoTopologyManager::set_coincident_edges`). Both precede the
         // capture distance below, which the split vertices bound like every other.
+        // (each step's scope runs to the end: its own time is the step)
+        crate::profile::profile_scope!(k, "boolean::iir::vertices_on_edges");
         self.vertices_on_edges = split_edges_at_vertices(k, brep, this, other)?;
         for (v, nv) in split_edges_at_vertices(k, brep, other, this)? {
             self.vertices_on_edges.push((nv, v));
@@ -1486,6 +1488,7 @@ impl<O: ClassObject + SolutionObject + Ord> TopologyIntersector<O> {
         // points are one. Upstream's capture distance is unbounded: with a STEP file's
         // tolerances (0.01 everywhere) it is 10 mm, every vertex of a 30 mm rim was captured
         // into one proto vertex, and the rim minus its own copy failed in the merge.
+        crate::profile::profile_scope!(k, "boolean::iir::nearest_vertices");
         let mut nearest = f64::INFINITY;
         for b in [brep.brep_arena(this)?, brep.brep_arena(other)?] {
             nearest = nearest.min(nearest_vertex_pair_distance(b)?);
@@ -1494,6 +1497,7 @@ impl<O: ClassObject + SolutionObject + Ord> TopologyIntersector<O> {
             capture_distance = capture_distance.min(max2(0.5 * nearest, topo_int_tol));
         }
 
+        crate::profile::profile_scope!(k, "boolean::iir::manager");
         let mut mgr = ProtoTopologyManager::new(
             k,
             (this, brep.brep_arena(this)?),
@@ -1512,9 +1516,11 @@ impl<O: ClassObject + SolutionObject + Ord> TopologyIntersector<O> {
         self.proto_topo_mgr = Some(mgr);
 
         // Intersect Topology; if that didn't work, quit before we mess up the Breps.
+        crate::profile::profile_scope!(k, "boolean::iir::intersect_topology");
         let mut deleted = self.intersect_topology(k, brep)?;
 
         // Resolve Intersections; if that didn't work, quit before we mess up the Breps.
+        crate::profile::profile_scope!(k, "boolean::iir::resolve");
         deleted.extend(self.resolve_intersections(k, brep)?);
 
         // Imprint Intersections, now we'll modify the Breps. If that didn't work and a
@@ -1556,6 +1562,7 @@ impl<O: ClassObject + SolutionObject + Ord> TopologyIntersector<O> {
         }
 
         // Set relationship maps.
+        crate::profile::profile_scope!(k, "boolean::iir::relationships");
         let status = self.set_relationships(k, brep);
 
         // all done - clean up and exit

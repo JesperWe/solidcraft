@@ -10124,3 +10124,166 @@ fn issue_33643_rectangular_trimmed_surface_honours_senses() {
         assert!(faces[0].forward, "expected outward face normal");
     }
 }
+
+/// The owner's stitched pipe-and-cap sheet (`pipe-e2e.sc`'s `Body2 (3)`, 57 faces: half pipes and
+/// two hexagon T-spline caps tied to their end arcs at G2; written by SolidCraft's STEP export on
+/// 2026-12-20, `tests/fixtures/pipe-e2e-body.step`, the owner's own model) thickened as the app
+/// thickens it (`solidcore_ops::offset::thicken`): 0.4 mm one way, along the faces' normals and
+/// against them, and 1 mm half each way. The owner measured 46 s for +0.4, 53 s and SMLib's
+/// "SmBSplineSurface::Test #2 Bad Internal Pole" for -0.4, and minutes for the symmetric one;
+/// each face alone thickens in under a second with no pole, so the cost and the pole are the
+/// whole body's. For each thicken it prints its time, its outcome and the full check's verdict,
+/// the result's face count, every face whose B-spline fails test #2 at its tolerance 1e-6
+/// ([`pole_report`]), and with `--features profile` the kernel's scopes by call path
+/// ([`scope_tree`]): how many booleans the offset's merge ran and where the time went. A
+/// diagnosis, run on demand: `cargo test -p solidcore-step --release --features profile
+/// the_owners_pipe_body_thickens -- --ignored --nocapture`.
+#[test]
+#[ignore = "a diagnosis of the owner's body: minutes, run on demand"]
+fn the_owners_pipe_body_thickens() {
+    use std::time::Instant;
+    solidcore_ops::session::set_thread_fixes(solidcore::kernel::UpstreamFixes::NAMES.iter().copied()).unwrap();
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/pipe-e2e-body.step");
+    let text = std::fs::read_to_string(path).unwrap();
+    let read = read_solids_with(&p21::parse(&text).unwrap(), &Fitted);
+    assert!(read.failures.is_empty(), "{:?}", read.failures);
+    let [sheet] = read.solids.as_slice() else { panic!("{} bodies, not one", read.solids.len()) };
+    assert!(sheet.sheet, "the owner's body is an open sheet");
+    let mut lines = vec![format!("the owner's sheet: {} faces, {} edges", sheet.brep.faces.len(), sheet.brep.edges.len())];
+    let mut fine = true;
+    for (what, thickness, symmetric) in [("+0.4 one way", 0.4, false), ("-0.4 one way", -0.4, false), ("1 half each way", 1.0, true)] {
+        let (body, _) = solidcore_ops::body::Body::from_record(&sheet.brep, true).unwrap();
+        let start = Instant::now();
+        #[cfg(feature = "profile")]
+        let (made, calls) = solidcore_ops::session::profiled(|| solidcore_ops::offset::thicken(&body, thickness, symmetric));
+        #[cfg(not(feature = "profile"))]
+        let made = solidcore_ops::offset::thicken(&body, thickness, symmetric);
+        let ms = start.elapsed().as_secs_f64() * 1e3;
+        let outcome = match &made {
+            Ok(()) => match body.check(solidcore_ops::check::CheckLevel::All) {
+                Ok(report) if report.is_valid() => "a valid solid".to_string(),
+                Ok(report) => format!("a solid the full check refuses: {report}"),
+                Err(e) => format!("a solid the full check could not run on: {e:?}"),
+            },
+            Err(e) => format!("refused: {e}"),
+        };
+        let poles = pole_report(&body);
+        fine &= made.is_ok() && poles.is_empty();
+        lines.push(format!(
+            "{what}: {outcome} in {ms:.0} ms, {} faces; internal poles: {}",
+            body.counts().map_or(0, |c| c[0]),
+            if poles.is_empty() { "none".to_string() } else { poles.join("; ") }
+        ));
+        #[cfg(feature = "profile")]
+        lines.push(scope_tree(&calls));
+    }
+    println!("{}", lines.join("\n"));
+    assert!(fine, "{}", lines.join("\n"));
+}
+
+/// The faces of `body` whose B-spline fails SMLib's `SmBSplineSurface` test #2 at 1e-6
+/// (`has_internal_pole`), each with its index, what it is (an offset's certified net, which
+/// carries its offset as its definition, or another B-spline: a sheet face, a side wall), its
+/// degrees and control point counts, and where: each interior knot line and span across it whose
+/// control points there lie within 1e-6 of one point, with that point.
+fn pole_report(body: &solidcore_ops::body::Body) -> Vec<String> {
+    use solidcore::surface::surface::SurfaceKind;
+    use solidcore::surface::surface::assert_valid::has_internal_pole;
+    let found = solidcore_ops::session::with_body("internal_poles", body, |k, b| {
+        let mut out = Vec::new();
+        for (i, f) in solidcore::topology::brep::p1::faces(b, None)?.into_iter().enumerate() {
+            let Some(s) = b.face(f)?.surface.as_ref() else { continue };
+            let SurfaceKind::BSpline(part) = s.kind() else { continue };
+            if !has_internal_pole(k, s, part, 1e-6)? {
+                continue;
+            }
+            let what = if s.offset_definition().is_some() { "an offset net" } else { "a B-spline" };
+            let Some(n) = part.gw_nurb() else {
+                out.push(format!("face {i}, {what} with no NURB"));
+                continue;
+            };
+            let net = part.control_point_net()?;
+            let (p, q) = n.degrees();
+            let at = |r: usize, c: usize| net.points[r * net.v_count + c];
+            let mut wheres = Vec::new();
+            for along_u in [true, false] {
+                let (knots, deg, other, odeg) = if along_u { (n.u_knots(), p, n.v_knots(), q) } else { (n.v_knots(), q, n.u_knots(), p) };
+                let (lo, hi) = (knots[0], knots[knots.len() - 1]);
+                // each interior knot value: its multiplicity and its last index
+                let mut idx = deg + 1;
+                while idx + deg + 1 < knots.len() {
+                    let t = knots[idx];
+                    let mut last = idx;
+                    while last + 1 < knots.len() && knots[last + 1] == t {
+                        last += 1;
+                    }
+                    let mult = last + 1 - idx;
+                    idx = last + 1;
+                    if t <= lo || t >= hi || mult > deg {
+                        continue;
+                    }
+                    // each nonzero span across it, by its last knot index
+                    let mut j = odeg;
+                    while j + odeg + 1 < other.len() {
+                        let mut end = j;
+                        while end + 1 < other.len() && other[end + 1] == other[j] {
+                            end += 1;
+                        }
+                        if end + 1 < other.len() && other[end + 1] > other[end] {
+                            let rows = (last - deg)..=(last - mult);
+                            let cols = (end - odeg)..=end;
+                            let point = |r: usize, c: usize| if along_u { at(r, c) } else { at(c, r) };
+                            let first = point(*rows.start(), *cols.start());
+                            if rows.clone().all(|r| cols.clone().all(|c| point(r, c).distance(first) <= 1e-6)) {
+                                wheres.push(format!(
+                                    "{} = {t} (x{mult}) over {} [{}, {}] at {first:?}",
+                                    if along_u { "u" } else { "v" },
+                                    if along_u { "v" } else { "u" },
+                                    other[end],
+                                    other[end + 1]
+                                ));
+                            }
+                        }
+                        j = end + 1;
+                    }
+                }
+            }
+            out.push(format!(
+                "face {i}, {what} of degrees ({p}, {q}), {} x {} control points: {}",
+                net.u_count,
+                net.v_count,
+                if wheres.is_empty() { "no knot line found pinched by this reading".to_string() } else { wheres.join(", ") }
+            ));
+        }
+        Ok(Some(out))
+    })
+    .unwrap();
+    found.unwrap_or_default()
+}
+
+/// The kernel's scopes of `calls` by call path (feature `profile`), those of 1% of the time or
+/// more: each with its depth, calls, total and own time, and the surface intersections' march
+/// steps inside it.
+#[cfg(feature = "profile")]
+fn scope_tree(calls: &[solidcore_ops::session::CallProfile]) -> String {
+    let mut out = Vec::new();
+    for call in calls {
+        let total = call.profile.scopes.iter().filter(|s| s.depth == 0).filter_map(|s| s.dur_ns).sum::<u64>().max(1);
+        for s in &call.profile.scopes {
+            let dur = s.dur_ns.unwrap_or(0);
+            if dur.saturating_mul(100) < total {
+                continue;
+            }
+            out.push(format!(
+                "  {}{} x{} {:.0} ms (own {:.0} ms), march steps {}",
+                "  ".repeat(s.depth as usize),
+                s.name,
+                s.calls,
+                dur as f64 * 1e-6,
+                s.self_ns.unwrap_or(0) as f64 * 1e-6,
+                s.counters[5]
+            ));
+        }
+    }
+    out.join("\n")
+}

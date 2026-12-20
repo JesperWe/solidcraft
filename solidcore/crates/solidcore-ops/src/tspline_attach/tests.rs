@@ -2111,6 +2111,326 @@ fn thicken_measured(net: &Net, thickness: f64) -> (bool, String) {
     (fine, line)
 }
 
+/// The tolerance SMLib's export fitted the owner's implicit offset faces to (`pipe-e2e.sc`,
+/// 2026-12-20): half the least tolerance its record states for each face.
+const EXPORT_TOLERANCE: f64 = 5e-6;
+
+/// The interior knots of `knots` (degree `deg`), each `value x multiplicity`, those of multiplicity
+/// `deg - 1` or more marked `!`: where the base is at most `C1` in its parameter, so its offset is
+/// only `C0` there and the offset's certified net takes a `C0` knot.
+fn knot_runs(knots: &[f64], deg: usize) -> String {
+    let (Some(&lo), Some(&hi)) = (knots.first(), knots.last()) else {
+        return String::new();
+    };
+    let interior: Vec<f64> = knots
+        .iter()
+        .copied()
+        .filter(|&x| x > lo && x < hi)
+        .collect();
+    let runs: Vec<String> = interior
+        .chunk_by(|a, b| a == b)
+        .map(|run| {
+            let mark = if run.len() + 1 >= deg { "!" } else { "" };
+            format!("{:.4}x{}{mark}", run[0], run.len())
+        })
+        .collect();
+    if runs.is_empty() {
+        "none".to_string()
+    } else {
+        runs.join(" ")
+    }
+}
+
+/// What SMLib's export did with the implicit offset of `net` by `d` (`approximate_face_surface`
+/// in `crates/smlib/src/core/convert.rs`): the kernel's certified net within
+/// [`EXPORT_TOLERANCE`] (its time and bound, or its refusal; one with a `C0` knot inside is not
+/// written), and where it wrote no net, its fit `SmSurface::ApproximateSurface` at its level 5:
+/// the largest sampled distance after its last pass, and the time. (On 2026-12-20 every star
+/// face's net had a `C0` knot at its base's double knots 3 and 6, and the fit's error halved
+/// with each level, a derivative jump it never put a knot on: 1.3e-3 to 1.8e-5 over levels 0
+/// to 6 on one, never within 5e-6.) What an export does with an implicit offset face; a
+/// thicken leaves none ([`symmetric_measured`]).
+fn export_measured(net: &Net, d: f64) -> String {
+    use solidcore::surface::offset_surface::{OffsetSurface, SS_UNKNOWN};
+    use solidcore::surface::surface::Surface;
+    use std::time::Instant;
+    let ms = |t: Instant| t.elapsed().as_secs_f64() * 1e3;
+    let k = Kernel::default();
+    let start = Instant::now();
+    let made = certified_offset(&k, net, d, EXPORT_TOLERANCE);
+    let net_ms = ms(start);
+    let c0 = |knots: &[f64]| {
+        let (Some(&lo), Some(&hi)) = (knots.first(), knots.last()) else {
+            return false;
+        };
+        let interior: Vec<f64> = knots
+            .iter()
+            .copied()
+            .filter(|&x| x > lo && x < hi)
+            .collect();
+        interior.chunk_by(|a, b| a == b).any(|run| run.len() >= 3)
+    };
+    let (written, said) = match &made {
+        Ok(s) => {
+            let c0 = c0(s.surface.u_knots()) || c0(s.surface.v_knots());
+            (
+                s.bound <= EXPORT_TOLERANCE && !c0,
+                format!(
+                    "net bound {:.1e} in {net_ms:.0} ms ({} rounds, {} patch certificates){}",
+                    s.bound,
+                    k.work_counters.offset_sheet_rounds(),
+                    k.work_counters.offset_error_forms(),
+                    if c0 {
+                        ", with a C0 knot, so not written"
+                    } else {
+                        ""
+                    }
+                ),
+            )
+        }
+        Err(e) => (
+            false,
+            format!(
+                "net refused in {net_ms:.0} ms ({e}; {} rounds, {} patch certificates)",
+                k.work_counters.offset_sheet_rounds(),
+                k.work_counters.offset_error_forms()
+            ),
+        ),
+    };
+    if written {
+        return format!("d {d}: {said}");
+    }
+    let base = Surface::from(BSplineSurface::from_gw_nurb(net));
+    let offset = match OffsetSurface::new(&k, d, base, true, SS_UNKNOWN) {
+        Ok(o) => Surface::from(o),
+        Err(e) => return format!("d {d}: {said}; no offset surface to fit ({e})"),
+    };
+    let tol = solidcore::geom::tol::approx_tol3d(&k, EXPORT_TOLERANCE);
+    let start = Instant::now();
+    let fit = offset.approximate_surface_ignoring_status(&k, tol, 5, true);
+    let fit_ms = ms(start);
+    let fitted = match fit {
+        Ok(a) => format!(
+            "{:.1e}{}",
+            a.achieved_tol,
+            if a.surface.is_some() {
+                " (fits)"
+            } else {
+                " (no fit)"
+            }
+        ),
+        Err(e) => e.to_string(),
+    };
+    format!("d {d}: {said}; the export's fit: {fitted} in {fit_ms:.0} ms")
+}
+
+/// How many faces of `body` are on an implicit offset surface, which a writer must stand a net in
+/// for.
+fn implicit_offsets(body: &Body) -> usize {
+    crate::session::read_body("implicit_offsets", body, |_, b| {
+        let mut n = 0usize;
+        for f in solidcore::topology::brep::p1::faces(b, None)? {
+            if matches!(
+                b.face(f)?
+                    .surface
+                    .as_ref()
+                    .map(solidcore::surface::surface::Surface::kind),
+                Some(solidcore::surface::surface::SurfaceKind::OffsetSurface(_))
+            ) {
+                n += 1;
+            }
+        }
+        Ok(n)
+    })
+    .unwrap()
+}
+
+/// The faces of `body` whose B-spline fails SMLib's `SmBSplineSurface` test #2, "Bad Internal
+/// Pole" (degree + 1 control points of a span coincident within 1e-6, its tolerance: the owner's
+/// 0.4 mm thicken against the normals of `pipe-e2e.sc` was refused so, 2026-12-20), each with
+/// its index, whether it is an offset's certified net (it carries an offset definition), its
+/// degrees, its spans and its shortest span in each direction.
+fn internal_poles(body: &Body) -> Vec<String> {
+    use solidcore::surface::surface::assert_valid::has_internal_pole;
+    use solidcore::surface::surface::SurfaceKind;
+    let found = crate::session::read_body("internal_poles", body, |k, b| {
+        let mut out = Vec::new();
+        for (i, f) in solidcore::topology::brep::p1::faces(b, None)?
+            .into_iter()
+            .enumerate()
+        {
+            let Some(s) = b.face(f)?.surface.as_ref() else {
+                continue;
+            };
+            let SurfaceKind::BSpline(part) = s.kind() else {
+                continue;
+            };
+            if !has_internal_pole(k, s, part, 1e-6)? {
+                continue;
+            }
+            let spans = |knots: &[f64]| {
+                let mut distinct = knots.to_vec();
+                distinct.dedup();
+                let shortest = distinct
+                    .windows(2)
+                    .map(|w| w[1] - w[0])
+                    .fold(f64::INFINITY, f64::min);
+                format!(
+                    "{} spans, shortest {shortest:.1e}",
+                    distinct.len().saturating_sub(1)
+                )
+            };
+            let what = if s.offset_definition().is_some() {
+                "an offset net"
+            } else {
+                "a B-spline"
+            };
+            out.push(match part.gw_nurb() {
+                Some(n) => {
+                    let (p, q) = n.degrees();
+                    format!(
+                        "face {i}, {what} of degrees ({p}, {q}), u {}, v {}",
+                        spans(n.u_knots()),
+                        spans(n.v_knots())
+                    )
+                }
+                None => format!("face {i}, {what} with no NURB"),
+            });
+        }
+        Ok(Some(out))
+    })
+    .unwrap();
+    found.unwrap_or_default()
+}
+
+/// The kernel's scopes that took the most time of their own in `calls` (feature `profile`: run
+/// with `--features profile`), summed over the calls by name.
+#[cfg(feature = "profile")]
+fn top_scopes(calls: &[crate::session::CallProfile]) -> String {
+    let mut by_name: Vec<(&'static str, u64, u64)> = Vec::new();
+    for call in calls {
+        for s in &call.profile.summary {
+            let own = s.self_ns.unwrap_or(0);
+            match by_name.iter_mut().find(|(n, _, _)| *n == s.name) {
+                Some(entry) => {
+                    entry.1 += s.count;
+                    entry.2 += own;
+                }
+                None => by_name.push((s.name, s.count, own)),
+            }
+        }
+    }
+    by_name.sort_by_key(|entry| std::cmp::Reverse(entry.2));
+    let top: Vec<String> = by_name
+        .iter()
+        .take(10)
+        .map(|(name, count, own)| format!("{name} x{count} {:.0} ms", *own as f64 * 1e-6))
+        .collect();
+    format!("; its own time by scope: {}", top.join(", "))
+}
+
+/// `net`'s face thickened by `d` one way only (negative: against its normals), as the owner's
+/// 0.4 mm thickens of `pipe-e2e.sc` (2026-12-20: +0.4 built in 46 s; -0.4 ran 53 s, then SMLib's
+/// check refused it, "SmBSplineSurface::Test #2 Bad Internal Pole"): whether it made a valid solid
+/// with no implicit offset face and no face failing that test ([`internal_poles`]), and one line
+/// saying so with its time and, with `--features profile`, where the time went.
+fn one_sided_measured(net: &Net, d: f64) -> (bool, String) {
+    use std::time::Instant;
+    let body = net_body(net);
+    let start = Instant::now();
+    #[cfg(feature = "profile")]
+    let (made, calls) = crate::session::profiled(|| crate::offset::thicken(&body, d, false));
+    #[cfg(not(feature = "profile"))]
+    let made = crate::offset::thicken(&body, d, false);
+    let thicken_ms = start.elapsed().as_secs_f64() * 1e3;
+    #[cfg(feature = "profile")]
+    let profile = top_scopes(&calls);
+    #[cfg(not(feature = "profile"))]
+    let profile = String::new();
+    let (fine, outcome) = match made {
+        Ok(()) => match body.check_solid() {
+            Ok(()) => (true, "a valid solid".to_string()),
+            Err(e) => (false, format!("no valid solid: {e}")),
+        },
+        Err(e) => (false, format!("refused: {e}")),
+    };
+    let implicit = implicit_offsets(&body);
+    let poles = internal_poles(&body);
+    (
+        fine && implicit == 0 && poles.is_empty(),
+        format!(
+            "one-sided {d}: {outcome} in {thicken_ms:.0} ms, {implicit} implicit offset faces, \
+             internal poles: {}{profile}",
+            if poles.is_empty() {
+                "none".to_string()
+            } else {
+                poles.join("; ")
+            }
+        ),
+    )
+}
+
+/// `net`'s face thickened by `2 thickness`, half each way, as the owner's 1 mm symmetric thicken of
+/// `pipe-e2e.sc` (2026-12-20: 164 s, then SMLib's export refused the body: "the approximation is
+/// 1.3e-3 from the surface after its last pass, above the tolerance 5e-6"). The skin behind the
+/// sheet kept its faces' implicit offsets (the shell certifies its own offsets before it copies
+/// the sheet in), which that export certified again within 5e-6 and fitted where the net was
+/// refused or has a `C0` knot (every star face: seconds each, never within 5e-6). Whether it made
+/// a valid solid with no implicit offset face left (so the record is written from the faces'
+/// own certified nets, no fit: its time is printed) and no face failing SMLib's internal pole
+/// test ([`internal_poles`]), and one line saying so with its time, the base's interior knots
+/// ([`knot_runs`]), and what an export did with an implicit offset of the face on each side
+/// ([`export_measured`]).
+fn symmetric_measured(net: &Net, thickness: f64) -> (bool, String) {
+    use std::time::Instant;
+    let body = net_body(net);
+    let start = Instant::now();
+    let (made, certificates) =
+        crate::session::counted(solidcore::kernel::WorkCounters::offset_error_forms, || {
+            crate::offset::thicken(&body, 2.0 * thickness, true)
+        });
+    let thicken_ms = start.elapsed().as_secs_f64() * 1e3;
+    let (fine, outcome) = match made {
+        Ok(()) => match body.check_solid() {
+            Ok(()) => (true, "a valid solid".to_string()),
+            Err(e) => (false, format!("no valid solid: {e}")),
+        },
+        Err(e) => (false, format!("refused: {e}")),
+    };
+    let implicit = implicit_offsets(&body);
+    let poles = internal_poles(&body);
+    // the record written: an implicit offset face would be certified again there
+    let start = Instant::now();
+    let record = match body.to_record() {
+        Ok(_) => "written".to_string(),
+        Err(e) => format!("not written ({e})"),
+    };
+    let record_ms = start.elapsed().as_secs_f64() * 1e3;
+    let (p, q) = net.degrees();
+    let sides: Vec<String> = [-thickness, thickness]
+        .iter()
+        .map(|&d| export_measured(net, d))
+        .collect();
+    (
+        fine && implicit == 0 && poles.is_empty(),
+        format!(
+            "symmetric {}: {outcome} in {thicken_ms:.0} ms ({certificates} sheet patch certificates \
+             in its kernels), {implicit} implicit offset faces left, internal poles: {}, record \
+             {record} in {record_ms:.0} ms; base knots u [{}] v [{}]; \
+             the export's offsets within {EXPORT_TOLERANCE:.0e}: {}",
+            2.0 * thickness,
+            if poles.is_empty() {
+                "none".to_string()
+            } else {
+                poles.join("; ")
+            },
+            knot_runs(net.u_knots(), p),
+            knot_runs(net.v_knots(), q),
+            sides.join("; ")
+        ),
+    )
+}
+
 /// The owner's report (2026-12-20, `pipe-e2e.sc`): a hexagon tied at Curvature to a pipe's end arc
 /// and at Tangent to the next side at the arc's end made its sheet, but thickening it by any wall
 /// failed with "Bernstein product degree too large". Where two tied sides meet, the corner face
@@ -2128,9 +2448,15 @@ fn thicken_measured(net: &Net, thickness: f64) -> (bool, String) {
 /// sheet must build and every face the attachment raised (all but the cage's bicubic faces) must
 /// thicken by the owner's 0.5 mm into a valid solid through the thicken the app uses, and so must
 /// the largest rational face raised exactly to the owner's corner degrees (8, 10) (a 1 mm thicken
-/// of the owner's body ran for minutes). The message (printed with `--nocapture`, and on failure)
-/// lists every face's degrees, whether it is rational, how it thickened and what that cost, where
-/// ([`thicken_measured`]).
+/// of the owner's body ran for minutes). Each must also thicken by 1 mm half each way, the owner's
+/// symmetric thicken, into a valid solid with both skins certified nets, none left an implicit
+/// offset for the export to fit ([`symmetric_measured`]), and by 0.4 mm one way, along its normals
+/// and against them, into a valid solid none of whose faces fails SMLib's internal pole test
+/// ([`one_sided_measured`]), and so must every face the owner's own tie raises (`TSpline2`: the flat hexagon at Curvature to the top half of the split pipe, whose
+/// end arc has a knot inside it). The message (printed with `--nocapture`, and on failure) lists
+/// every face's degrees, whether it is rational, how it thickened and what that cost, where
+/// ([`thicken_measured`]), and what SMLib's export did with each side's offset of it
+/// ([`export_measured`]).
 #[test]
 fn a_sheet_with_a_corner_beside_a_pipe_arc_at_curvature_thickens() {
     crate::session::set_thread_fixes(solidcore::kernel::UpstreamFixes::NAMES.iter().copied())
@@ -2230,8 +2556,11 @@ fn a_sheet_with_a_corner_beside_a_pipe_arc_at_curvature_thickens() {
         let raised = (p, q) != (3, 3) || net.is_rational();
         let outcome = if raised {
             let (thickens, line) = thicken_measured(&net, 0.5);
-            fine &= thickens;
-            line
+            let (both_ways, symmetric) = symmetric_measured(&net, 0.5);
+            let (out_ok, outward) = one_sided_measured(&net, 0.4);
+            let (in_ok, inward) = one_sided_measured(&net, -0.4);
+            fine &= thickens && both_ways && out_ok && in_ok;
+            format!("{line}\n    {symmetric}\n    {outward}\n    {inward}")
         } else {
             "the cage's own (not thickened here)".to_string()
         };
@@ -2266,13 +2595,66 @@ fn a_sheet_with_a_corner_beside_a_pipe_arc_at_curvature_thickens() {
         };
         let (p, q) = raised.degrees();
         let (thickens, line) = thicken_measured(&raised, 0.5);
-        fine &= thickens;
+        let (both_ways, symmetric) = symmetric_measured(&raised, 0.5);
+        fine &= thickens && both_ways;
         lines.push(format!(
-            "  face {i} raised to degrees ({p}, {q}), rational (the owner's corner): {line}"
+            "  face {i} raised to degrees ({p}, {q}), rational (the owner's corner): {line}\n    \
+             {symmetric}"
         ));
     } else {
         fine = false;
         lines.push("  no rational face to raise to the owner's corner degrees".to_string());
+    }
+    // The owner's own tie (`TSpline2` of pipe-e2e.sc): the flat hexagon's kite 0 `T1` at Curvature
+    // to the end arc of the top half of the owner's split pipe, a half circle whose NURBS form has
+    // a knot inside it, which the faces along it carry (the base's knots, [`knot_runs`])
+    let (halves, note) = pipe_halves();
+    lines.push(format!(
+        "the owner's tie, hexagon kite 0 T1 at Curvature to the top pipe half ({note}):"
+    ));
+    match halves.iter().find(|h| h.0 == "top") {
+        Some((_, rec, chain)) => {
+            let tie = Tie {
+                side: Side::T1,
+                order: 2,
+                target: rec,
+                chain: chain.clone(),
+                pins: Vec::new(),
+            };
+            match attached_sheet_on(&ts, &[(0, tie)]) {
+                Ok(owner) => {
+                    for (i, f) in owner.faces.iter().enumerate() {
+                        let net = face_net(f);
+                        let (p, q) = net.degrees();
+                        if (p, q) == (3, 3) && !net.is_rational() {
+                            continue;
+                        }
+                        let (both_ways, symmetric) = symmetric_measured(&net, 0.5);
+                        let (out_ok, outward) = one_sided_measured(&net, 0.4);
+                        let (in_ok, inward) = one_sided_measured(&net, -0.4);
+                        fine &= both_ways && out_ok && in_ok;
+                        lines.push(format!(
+                            "  face {i} over {:?}: degrees ({p}, {q}), {}: {symmetric}\n    \
+                             {outward}\n    {inward}",
+                            f.rect,
+                            if net.is_rational() {
+                                "rational"
+                            } else {
+                                "polynomial"
+                            }
+                        ));
+                    }
+                }
+                Err(e) => {
+                    fine = false;
+                    lines.push(format!("  the sheet does not build: {e}"));
+                }
+            }
+        }
+        None => {
+            fine = false;
+            lines.push("  no top half".to_string());
+        }
     }
     // (with --nocapture: what each face's thicken cost, and where)
     println!("the sheet's faces thickened by 0.5:\n{}", lines.join("\n"));

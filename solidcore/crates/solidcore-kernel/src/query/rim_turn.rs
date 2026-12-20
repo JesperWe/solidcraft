@@ -199,38 +199,24 @@ pub fn loop_area(curves: &[(&Curve, bool)]) -> Result<Vec3> {
 mod tests {
     use super::*;
 
-    /// The square corner, the L's inner corner and a smooth point, against the design's table
-    /// (§2.3), a fold by the band, and a slit.
+    /// A fold (design §2.3, F11): the rim's tangents at a right angle, as at a box's corner, but
+    /// the loop's vector area along the corner plane, as where a rim crosses a box's crease
+    /// straight; with the area square to it (the open box's rim, F30), the same tangents make a
+    /// corner of 90°. The fill's ops tests reach every other answer.
     #[test]
-    fn rim_turns_read_corners_reflex_points_folds_and_slits() {
+    fn a_vector_area_in_the_corner_plane_is_a_fold() {
         let (x, y, z) = (
             Vec3::new(1.0, 0.0, 0.0),
             Vec3::new(0.0, 1.0, 0.0),
             Vec3::new(0.0, 0.0, 1.0),
         );
-        assert_eq!(
-            rim_turn(x, y, z, CORNER_BAND_DEG).unwrap(),
-            RimTurn::Corner { theta: 90.0 }
-        );
-        assert_eq!(
-            rim_turn(x, -y, z, CORNER_BAND_DEG).unwrap(),
-            RimTurn::Straight { theta: 270.0 }
-        );
-        assert_eq!(
-            rim_turn(x, x, z, CORNER_BAND_DEG).unwrap(),
-            RimTurn::Straight { theta: 180.0 }
-        );
-        // A along the corner plane (F11: a rim crossing a crease)
         assert!(matches!(
             rim_turn(x, y, x + y * 0.5, CORNER_BAND_DEG).unwrap(),
             RimTurn::Fold { .. }
         ));
-        // a notch at 359.4°: the tangents 0.6° from running back, reflex
-        let (s, c) = crate::math::det::sin_cos(0.6_f64.to_radians());
-        let back = Vec3::new(-c, -s, 0.0);
-        assert!(matches!(
-            rim_turn(x, back, z, CORNER_BAND_DEG).unwrap(),
-            RimTurn::Slit { .. }
-        ));
+        assert_eq!(
+            rim_turn(x, y, z, CORNER_BAND_DEG).unwrap(),
+            RimTurn::Corner { theta: 90.0 }
+        );
     }
 }

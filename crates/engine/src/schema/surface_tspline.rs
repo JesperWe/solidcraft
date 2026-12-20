@@ -3,9 +3,10 @@
 //! [`super::features::FeatureResult`]; `surface.tspline.move_points`, `surface.tspline.split` and
 //! `surface.tspline.merge`
 //! change one in place and return a [`TsplineEdited`], as do `surface.tspline.attach`,
-//! `surface.tspline.detach` and `surface.tspline.continue`, which tie a side of the cage to a chain
-//! of another body's edges or to sketch curves, untie it, and choose the face an attached edge
-//! continues, and `surface.tspline.weight`, which changes control points' weights;
+//! `surface.tspline.detach`, `surface.tspline.continue` and `surface.tspline.edge_order`, which tie
+//! a side of the cage to a chain of another body's edges or to sketch curves, untie it, choose the
+//! face an attached edge continues and give one edge of the chain its own continuity, and
+//! `surface.tspline.weight`, which changes control points' weights;
 //! `surface.tspline.weight_range` reads the factors those weights may take
 //! ([`TsplineWeightRange`]).
 //!
@@ -104,7 +105,7 @@ impl SquarePick {
     }
 }
 
-/// Grid squares of a T-spline Surface to split, or to merge.
+/// Grid squares of a T-spline Surface to merge.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(deny_unknown_fields)]
 pub struct SquaresParams {
@@ -115,6 +116,37 @@ pub struct SquaresParams {
     /// holds `[i + 0.5, j + 0.5]`.
     #[schemars(length(min = 1, max = MAX_PICKS))]
     pub squares: Vec<SquarePick>,
+}
+
+/// Grid squares of a T-spline Surface to split, and how each is cut.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct SplitParams {
+    /// The T-spline Surface feature, by id or name.
+    pub feature: IdOrName,
+    /// The grid squares, each named by a parameter point inside it: `[s, t]` in chart 0, or
+    /// `{chart, at: [s, t]}`. Grid line `k` of a new grid has knot value `k`, so square `(i, j)`
+    /// holds `[i + 0.5, j + 0.5]`.
+    #[schemars(length(min = 1, max = MAX_PICKS))]
+    pub squares: Vec<SquarePick>,
+    /// How each square is cut (default `both`, in four).
+    #[serde(default)]
+    pub cut: Option<SplitCut>,
+}
+
+/// How a split cuts each square: in four, or in two along or across the row the squares make.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SplitCut {
+    /// In four: a cross through its middle.
+    #[default]
+    Both,
+    /// In two, by one line along the row: the way picked neighbours lie (beside it, or across a
+    /// join), or for a square with none, its longer pair of sides. A row of squares beside an edge
+    /// gains one row of points parallel to it.
+    Lengthwise,
+    /// In two, by one line across the row.
+    Crosswise,
 }
 
 /// Read the control net of a T-spline Surface.
@@ -264,6 +296,28 @@ pub struct ContinueParams {
     pub face: Option<Point3>,
 }
 
+/// Give one edge of an attached side's chain its own continuity (per-edge orders).
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct EdgeOrderParams {
+    /// The T-spline Surface feature, by id or name.
+    pub feature: IdOrName,
+    /// The attached side whose chain holds the edge.
+    #[schemars(schema_with = "side_schema")]
+    pub side: String,
+    /// The chart whose side it is (default 0; any chart side of the side of the sheet, as for
+    /// attach).
+    #[serde(default)]
+    pub chart: Option<usize>,
+    /// A world point on the edge (mm): an edge of the side's chain, as the net's `chain_edges`
+    /// lists them.
+    pub edge: Point3,
+    /// How the side meets the faces beside that edge. The side's own order takes the edge's own
+    /// order away, so it follows the side's again.
+    #[schemars(schema_with = "order_schema")]
+    pub order: String,
+}
+
 /// A grid square of the cage.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct TsplineSquare {
@@ -349,6 +403,10 @@ pub struct TsplineNet {
     /// One widget per attached edge with two faces beside it, at G1 and G2: the face it continues.
     /// Empty when the sheet does not build.
     pub flips: Vec<TsplineFlip>,
+    /// Every edge of the attached sides' chains of edges, once each, with the order the side meets
+    /// it at: its own (`own`, set with `surface.tspline.edge_order`), else the side's. None for
+    /// sides along sketch curves.
+    pub chain_edges: Vec<TsplineChainEdge>,
     /// The bodies a side may attach to: those in the model just before this feature in the
     /// timeline, which is what the sheet is built from (a body made after it is not there yet).
     /// Mesh bodies, which have no exact edges, are left out.
@@ -369,6 +427,23 @@ pub struct TsplineAttached {
     pub order: String,
     /// What it runs along: `edges` (a body's) or `curves` (sketch curves, at g0 only).
     pub to: String,
+}
+
+/// An edge of an attached side's chain of edges.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct TsplineChainEdge {
+    /// The chart of the name of the side whose chain holds the edge, as `attached` names it.
+    pub chart: usize,
+    /// The side whose chain holds the edge, of that chart.
+    pub side: String,
+    /// The middle of the edge, in world coordinates (mm): what `surface.tspline.edge_order` takes
+    /// as `edge`.
+    pub at: [f64; 3],
+    /// How the side meets the faces beside the edge: g0, g1 or g2.
+    pub order: String,
+    /// Whether the edge has its own order, not the side's: the side is eased from one order to
+    /// the next over about one cage square past the vertex between them.
+    pub own: bool,
 }
 
 /// The face an attached edge with two faces continues, for the cage editor's flip widget.

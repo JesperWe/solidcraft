@@ -14,7 +14,8 @@ use solidcraft_kernel_api::record::Vec3;
 
 pub use solidcraft_kernel_api::tspline::{
     CageSquare, MAX_CHARTS, MAX_POINTS, MAX_VALENCE, MAX_WEIGHT, MIN_WEIGHT, TAddedLine, TAttached, TChain, TChart, TCurve, TDir, TFlip, TJoin, TNet,
-    TReweighted, TRuled, TRun, TSeam, TSheetSide, TSide, TSplineDef, TSplineError, TSplit, TStar, TTie, TWeightChange, TWeightRange, sentence,
+    TReweighted, TRowCut, TRuled, TRun, TSeam, TSheetSide, TSide, TSplineDef, TSplineError, TSplit, TStar, TTie, TWeightChange, TWeightRange,
+    sentence,
 };
 
 #[cfg(not(feature = "solidcore"))]
@@ -234,6 +235,39 @@ pub fn merge(ts: &TSplineDef, squares: &[(usize, [f64; 2])]) -> std::result::Res
     match which(OpKind::TSplines) {
         #[cfg(feature = "solidcore")]
         Which::Solidcore => Solidcore.tspline_merge(ts, squares),
+        #[cfg(not(feature = "solidcore"))]
+        Which::Stub => no_kernel(),
+    }
+}
+
+/// `ts` with the squares that hold the parameter points `squares` cut in two through their middles,
+/// along or across the row they make ([`TRowCut`]), each square `(chart, [s, t])`; a square in a
+/// star point's rings splits its cluster's rings ([`TSplit`]).
+///
+/// # Errors
+/// As [`split`]; squares that make no one row, with the tip to pick one.
+pub fn split_in_two(ts: &TSplineDef, squares: &[(usize, [f64; 2])], cut: TRowCut) -> std::result::Result<TSplit, TSplineError> {
+    match which(OpKind::TSplines) {
+        #[cfg(feature = "solidcore")]
+        Which::Solidcore => Solidcore.tspline_split_in_two(ts, squares, cut),
+        #[cfg(not(feature = "solidcore"))]
+        Which::Stub => no_kernel(),
+    }
+}
+
+/// [`merge`], then the attachment rule for `sides` (`(chart, side, order)`, as [`attach_rule`] takes
+/// them) on its result ([`TRuled`]); with none, the merge alone.
+///
+/// # Errors
+/// As [`merge`] and [`attach_rule`]; a merge the rule would undo, naming the line, with a tip.
+pub fn merge_ruled(
+    ts: &TSplineDef,
+    squares: &[(usize, [f64; 2])],
+    sides: &[(usize, TSide, Continuity)],
+) -> std::result::Result<TRuled, TSplineError> {
+    match which(OpKind::TSplines) {
+        #[cfg(feature = "solidcore")]
+        Which::Solidcore => Solidcore.tspline_merge_ruled(ts, squares, sides),
         #[cfg(not(feature = "solidcore"))]
         Which::Stub => no_kernel(),
     }

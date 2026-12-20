@@ -29,7 +29,7 @@ use solidcore::geom::attribute::{ids, Attribute, Behavior};
 use solidcore::offset::draft::{draft_surface, refuse_closing_wall, Draft, DraftRefusal};
 use solidcore::offset::offset_executive::by_shell::{offset_by_shell, shell_by_shell};
 use solidcore::offset::offset_executive::closed_thicken::{
-    orient_closed_sheet_outward, thicken_closed_symmetric,
+    orient_closed_sheet_outward, replace_certifiable_offsets_simple, thicken_closed_symmetric,
 };
 use solidcore::offset::offset_executive::p1::certified_offset_surface;
 use solidcore::offset::offset_executive::p2::{
@@ -984,7 +984,9 @@ fn faces_move_refused(exec: &OffsetFacesExecutive) -> Option<Error> {
 /// The sheet `body` thickened by `thickness` along its normals, or (`symmetric`) moved back by
 /// half first: a closed manifold solid ([`Expect::SOLID`] under the plain call's contract,
 /// [`finish_closed`]; [`Error::NotSolid`] if not). Its walls are offset surfaces, often with no
-/// NURBS form, so no proof of the volume's sign is asked for.
+/// NURBS form, so no proof of the volume's sign is asked for. Both skins' offsets of free-form
+/// faces are certified nets within the sheet's tolerance where the kernel makes them (the skin
+/// behind a symmetric thicken's sheet too, [`replace_certifiable_offsets_simple`]).
 ///
 /// # Errors
 /// [`Error::Argument`] for a thickness not finite, zero or past 1e6, or a body that is a
@@ -1011,7 +1013,20 @@ pub fn thicken(body: &Body, thickness: f64, symmetric: bool) -> Result<()> {
             }
         }
         match shell_brep_full(k, b, thickness, &[]) {
-            Ok(made) => replace_closed(k, b, made, expect),
+            Ok(mut made) => {
+                if symmetric {
+                    // The sheet moved back keeps its faces' implicit offsets: the shell replaced
+                    // its own offsets by certified nets before it copied the sheet in. They get
+                    // theirs here, within the sheet's tolerance as the shell's, so both skins
+                    // are written alike; otherwise every export certified them again within
+                    // half the face's tolerance and fitted densely where that net was refused
+                    // or has a `C0` knot (the owner's pipe-e2e.sc, 2026-12-20: minutes, then no
+                    // fit). A face whose net is refused here keeps its offset, as before.
+                    let tolerance = b.tolerance();
+                    replace_certifiable_offsets_simple(k, &mut made, tolerance)?;
+                }
+                replace_closed(k, b, made, expect)
+            }
             Err(e) if !symmetric && thickness > 0.0 && extended_face_collapses(&e) => {
                 // (solidcraft#13704) a face whose offset collapses (a bend thickened to its axis
                 // or past it, a half sphere to its centre) is mated across only by an inward

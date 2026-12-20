@@ -1,7 +1,8 @@
 //! The cage of a T-spline as an editor shows and changes it: a flat starting grid of even squares,
 //! which of its points are the hidden frame, its lines and squares, the share of a move that the
-//! frame points take so the edge follows the cage's edge points, a square split in four, squares
-//! that make a rectangle merged into one, the grid carried across to one tensor surface, and the
+//! frame points take so the edge follows the cage's edge points, a square split in four (or in two,
+//! along or across the row the picked squares make: the `split_two` module), squares that make a
+//! rectangle merged into one, the grid carried across to one tensor surface, and the
 //! cage closed to analysis-suitability. SolidCraft's T-spline Surface feature (#446) uses these; it
 //! keeps the saved form and the choices.
 //!
@@ -73,6 +74,9 @@ use super::atlas::{same_way, saved_form, turn, Atlas};
 use super::refine::extend_t_junction;
 use super::star_atlas::{named, SplitReport};
 mod refine_atlas;
+mod split_two;
+
+pub use split_two::RowCut;
 
 use super::{
     frame_of, grid_domain, invalid, weighted_points, AddedLine, ChartDef, Cut, Dir, Join, Segment,
@@ -577,6 +581,81 @@ impl TSpline {
         merge_in(e, mesh, &list)?;
         edits.remove_all()?;
         edits.into_spline()
+    }
+
+    /// [`TSpline::merge_squares_in`] on a sheet with attached sides, then their attach rule
+    /// ([`TSpline::attach_rule_report`], `sides` as it takes them), as an edit of an attached sheet
+    /// is kept; with no side, the merge alone. The rule carries a line that stops inside a side's
+    /// band out to the frame, so a merge that takes out only part of a line running across the band
+    /// (two squares side by side in the middle of a full grid) gets that part back from it: such a
+    /// merge, whose result has this cage's grid (or the grid the rule gives this cage), is refused
+    /// with a tip, naming the line, rather than kept as a change that changes nothing.
+    pub fn merge_squares_ruled(
+        &self,
+        squares: &[(usize, [f64; 2])],
+        sides: &[(usize, Side, usize)],
+    ) -> SplineResult<(TSpline, SplitReport)> {
+        let merged = self.merge_squares_in(squares)?;
+        if sides.is_empty() {
+            return Ok((merged, SplitReport::default()));
+        }
+        let (ruled, report) = merged.attach_rule_report(sides)?;
+        let same = |t: &TSpline| t.chart_defs() == ruled.chart_defs() && t.joins() == ruled.joins();
+        if same(self) || self.attach_rule_report(sides).is_ok_and(|(r, _)| same(&r)) {
+            return Err(self.unbalanced(squares));
+        }
+        Ok((ruled, report))
+    }
+
+    /// The refusal of a merge the attach rule undoes ([`TSpline::merge_squares_ruled`]), naming the
+    /// grid lines inside the squares' rectangle.
+    fn unbalanced(&self, squares: &[(usize, [f64; 2])]) -> SplineError {
+        let chart = squares.first().map_or(0, |q| q.0);
+        let mut lines = Vec::new();
+        if let Some(mesh) = self.chart_mesh(chart) {
+            let (mut s0, mut s1, mut t0, mut t1) = (
+                f64::INFINITY,
+                f64::NEG_INFINITY,
+                f64::INFINITY,
+                f64::NEG_INFINITY,
+            );
+            for &(_, [s, t]) in squares {
+                if let Ok([[a, b], [c, d]]) = square_values(mesh, s, t) {
+                    s0 = s0.min(a);
+                    s1 = s1.max(b);
+                    t0 = t0.min(c);
+                    t1 = t1.max(d);
+                }
+            }
+            let inside = |k: &[f64], lo: f64, hi: f64| -> Vec<f64> {
+                let mut v: Vec<f64> = k.iter().copied().filter(|&x| lo < x && x < hi).collect();
+                v.dedup();
+                v
+            };
+            lines.extend(
+                inside(mesh.s_knots(), s0, s1)
+                    .into_iter()
+                    .map(|x| format!("s = {x}")),
+            );
+            lines.extend(
+                inside(mesh.t_knots(), t0, t1)
+                    .into_iter()
+                    .map(|y| format!("t = {y}")),
+            );
+        }
+        let at = if lines.is_empty() {
+            String::new()
+        } else {
+            format!(" (at {})", lines.join(", "))
+        };
+        let of = if self.chart_count() > 1 {
+            format!(" of chart {chart}")
+        } else {
+            String::new()
+        };
+        SplineError::Invalid(format!(
+            "these squares can't be merged on their own: the line between them{at}{of} runs on across the sheet, through an attached side's band, and removing only this part would leave it unbalanced. Tip: pick the squares on both sides of the whole line, or merge squares that a split made."
+        ))
     }
 
     /// The refusal of a merge of squares in charts `a` and `b`, naming the join between them.
@@ -1191,60 +1270,85 @@ fn edge_share_line(
 
 /// Split the square of `mesh` that holds `(s, t)` in four in the grid `g` ([`TSpline::split_squares`]).
 fn split_in(g: &mut Edges, mesh: &TMesh, s: f64, t: f64) -> SplineResult<()> {
+    cut_in(g, mesh, s, t, None)
+}
+
+/// Cut the square of `mesh` that holds `(s, t)` through its middle in the grid `g`: in four with
+/// `only` none ([`TSpline::split_squares`]), else in two by the one line along `only` (a row for
+/// [`Dir::S`], [`TSpline::split_squares_in_two`]). Each line ends at the square's sides, its new
+/// points halfway along them (between the points on that side), and the cross's middle point
+/// halfway up its column; on the cage's edge a line goes on across the frame band. The four-way
+/// cut makes its points, lines and band edges in the order it always has.
+fn cut_in(g: &mut Edges, mesh: &TMesh, s: f64, t: f64, only: Option<Dir>) -> SplineResult<()> {
     let [[s0, s1], [t0, t1]] = square_values(mesh, s, t)?;
     let (sm, tm) = ((s0 + s1) / 2.0, (t0 + t1) / 2.0);
+    // A column at the middle s (running along t), a row at the middle t.
+    let (column, row) = (only != Some(Dir::S), only != Some(Dir::T));
     // The new points, from the cage before the cuts.
-    let (bottom, top) = (g.along_row(t0, sm)?, g.along_row(t1, sm)?);
-    let (left, right) = (g.along_column(s0, tm)?, g.along_column(s1, tm)?);
-    let middle = lerp(bottom, top, (tm - t0) / (t1 - t0));
-    let x = g.insert_s(sm)?;
-    let y = g.insert_t(tm)?;
+    let mut fresh = Vec::new();
+    let mut ends = None;
+    if column {
+        let (bottom, top) = (g.along_row(t0, sm)?, g.along_row(t1, sm)?);
+        fresh.extend([((sm, t0), bottom), ((sm, t1), top)]);
+        ends = Some((bottom, top));
+    }
+    if row {
+        let (left, right) = (g.along_column(s0, tm)?, g.along_column(s1, tm)?);
+        fresh.extend([((s0, tm), left), ((s1, tm), right)]);
+    }
+    if let (Some((bottom, top)), true) = (ends, row) {
+        fresh.push(((sm, tm), lerp(bottom, top, (tm - t0) / (t1 - t0))));
+    }
+    let x = if column { Some(g.insert_s(sm)?) } else { None };
+    let y = if row { Some(g.insert_t(tm)?) } else { None };
     let (i0, i1, j0, j1) = (
         g.s_index(s0)?,
         g.s_index(s1)?,
         g.t_index(t0)?,
         g.t_index(t1)?,
     );
-    g.v.extend((j0..j1).map(|j| (x, j)));
-    g.h.extend((i0..i1).map(|i| (i, y)));
-    for ((a, b), point) in [
-        ((sm, t0), bottom),
-        ((sm, t1), top),
-        ((s0, tm), left),
-        ((s1, tm), right),
-        ((sm, tm), middle),
-    ] {
+    if let Some(x) = x {
+        g.v.extend((j0..j1).map(|j| (x, j)));
+    }
+    if let Some(y) = y {
+        g.h.extend((i0..i1).map(|i| (i, y)));
+    }
+    for ((a, b), point) in fresh {
         g.at.entry(key(a, b)).or_insert(point);
     }
     // On the cage's edge, the new line goes on across the frame band of that side (a side
-    // with no frame lines has no band).
+    // with no frame lines has no band). Each entry: a column (its line, the row k) or a row.
     let [s0f, s1f, t0f, t1f] = g.frames;
     let (ns, nt) = (g.s.len(), g.t.len());
     let mut band = Vec::new();
-    if t0f > 0 && j0 == t0f {
-        band.extend((0..j0).map(|j| (Some(x), j)));
+    if let Some(x) = x {
+        if t0f > 0 && j0 == t0f {
+            band.extend((0..j0).map(|j| (true, x, j)));
+        }
+        if t1f > 0 && j1 + 1 + t1f == nt {
+            band.extend((j1..nt - 1).map(|j| (true, x, j)));
+        }
     }
-    if t1f > 0 && j1 + 1 + t1f == nt {
-        band.extend((j1..nt - 1).map(|j| (Some(x), j)));
+    if let Some(y) = y {
+        if s0f > 0 && i0 == s0f {
+            band.extend((0..i0).map(|i| (false, y, i)));
+        }
+        if s1f > 0 && i1 + 1 + s1f == ns {
+            band.extend((i1..ns - 1).map(|i| (false, y, i)));
+        }
     }
-    if s0f > 0 && i0 == s0f {
-        band.extend((0..i0).map(|i| (None, i)));
-    }
-    if s1f > 0 && i1 + 1 + s1f == ns {
-        band.extend((i1..ns - 1).map(|i| (None, i)));
-    }
-    for (column, k) in band {
+    for (in_column, line, k) in band {
         // A column edge from row k to k + 1, or a row edge from column k to k + 1; the point at
         // its far end from the cage, on the frame line.
-        let (far, point) = if column.is_some() {
+        let (far, point) = if in_column {
             let far = if k < j0 { k } else { k + 1 };
             let tf = g.t.get(far).copied().ok_or_else(missing_line)?;
-            g.v.insert((x, k));
+            g.v.insert((line, k));
             ((sm, tf), g.along_row(tf, sm)?)
         } else {
             let far = if k < i0 { k } else { k + 1 };
             let sf = g.s.get(far).copied().ok_or_else(missing_line)?;
-            g.h.insert((k, y));
+            g.h.insert((k, line));
             ((sf, tm), g.along_column(sf, tm)?)
         };
         g.at.entry(key(far.0, far.1)).or_insert(point);

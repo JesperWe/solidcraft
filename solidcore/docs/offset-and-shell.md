@@ -130,7 +130,12 @@ to a face it was given an implicit offset for (a B-spline or extruded face moved
 normal, §6), within the input's tolerance, once the faces around it are mitred on the implicit
 offset and before its final gate (`local_operation_on`, `topology/brep/local_operation.rs`):
 the gate proves the sign of the body's volume on the faces' NURBS forms, and an implicit
-offset has none. The replacement takes the base through
+offset has none. A symmetric thicken of an open sheet moves the sheet back by half with the
+plain offset, so the shell copies that sheet in, implicit offsets and all, after its own
+replacement: ops' `thicken` replaces them after the shell, within the same tolerance and
+without the shrink, so no other face of the finished body changes
+(`replace_certifiable_offsets_simple`, `offset_executive/closed_thicken.rs`); a face whose net
+is refused keeps its implicit offset. The replacement takes the base through
 `with_nurb(..).gw_nurb()`, the base's net. For a B-spline face that is
 S. For a Gⁿ round, a radius law or a round on a B-spline support, it is B, so the shell's offset of
 such a round is the offset of its net. That breaks the one rule, and the ledger
@@ -1073,9 +1078,18 @@ local operation.
   own distance (§5.2) hide the touch, so the second builds, and the first with "Certify geometry"
   off. But then a Form Quadball is refused at 1.0 to 1.5, and with "Certify geometry" off a Form Box
   of 3 x 3 x 3 faces at 2.1 comes out with a wrong volume.
-- A symmetric thicken of an open sheet offsets an offset, which has no certified net
-  (`certified_offset_net`). The app's export fits it densely instead, which on spline patches of
-  20 and more knots a side takes many minutes.
+- An implicit offset face left in a body (a symmetric thicken's back skin whose net was refused,
+  §3.2) is certified again by the app's export within half the face's tolerance, and where that
+  net is refused or has a `C0` knot inside it, fitted densely (`ApproximateSurface`). For a base
+  above cubic the fit starts from one cubic patch and only halves its spans, so it puts a knot on
+  a breakpoint of the base only where a halving falls on it. Where the base is at most `C1` in
+  its parameter at a breakpoint it misses (a knot of multiplicity `p - 1` or `p`), the offset's
+  derivatives jump there, so the fit's error only halves with each level and can stop above the
+  tolerance after its five. A star face (bicubic over `[0, 9]`, double knots at 3 and 6) is one:
+  on `pipe-e2e.sc` (2026-12-20) its fit went from 1.3e-3 to 1.8e-5 over levels 0 to 6, never
+  within 5e-6, while its certified net was within 4e-6 in milliseconds but has `C0` knots there,
+  which the export does not write for a face with no offset definition (a later offset of that
+  bare net would have to prove it tangent continuous at them).
 
 ## 10. If you're stuck
 

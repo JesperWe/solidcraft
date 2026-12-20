@@ -85,6 +85,39 @@ fn a_split_and_a_merge_keep_a_flat_sheet_one_face() {
     assert!(s.execute("surface.tspline.merge", &json!({"feature": name, "squares": [[0.5, 0.5], [2.5, 2.5]]})).is_err());
 }
 
+/// `cut` on the 4 × 4 bicubic sheet (grid lines −1…5 each way, 49 points): squares (0, 1) and
+/// (1, 1) make a row along s. Lengthwise, one row of lines at t = 1.5 from s = 0 to 2: 3 points on
+/// the cage and one hidden in the frame band at s = −1, 7 lines along s by 8 along t. Crosswise,
+/// columns at s = 0.5 and 1.5 from t = 1 to 2: 4 points, 9 by 7. `both` is the split in four (5
+/// points). A 2 × 2 block makes no one row, refused with the tip, and an unknown cut is refused;
+/// neither changes the design. With side t0 attached, merging the two middle squares (1, 1) and
+/// (2, 1), whose line at s = 2 runs on through the side's band and which the side's rule would put
+/// back, is refused with the kernel's tip in the reply, not kept as a change that changes nothing.
+#[test]
+fn a_split_in_two_follows_its_row_and_a_merge_the_rule_undoes_is_refused() {
+    let mut s = Session::default();
+    block_then_sheet(&mut s, 3);
+    for (cut, points, lines) in [("lengthwise", 49 + 4, [7, 8]), ("crosswise", 49 + 4, [9, 7]), ("both", 49 + 5, [8, 8])] {
+        let squares = if cut == "both" { json!([[1.5, 1.5]]) } else { json!([[0.5, 1.5], [1.5, 1.5]]) };
+        let r = run(&mut s, "surface.tspline.split", json!({"feature": "Sheet", "squares": squares, "cut": cut}));
+        assert_eq!((&r["points"], &r["lines"]), (&json!(points), &json!(lines)), "{cut}: {r}");
+        run(&mut s, "edit.undo", json!({}));
+    }
+    let before = s.doc.clone();
+    let block = json!({"feature": "Sheet", "squares": [[0.5, 0.5], [1.5, 0.5], [0.5, 1.5], [1.5, 1.5]], "cut": "lengthwise"});
+    let error = s.execute("surface.tspline.split", &block).map_or_else(|e| e.to_string(), |r| format!("split: {r}"));
+    assert!(error.contains("no one row") && error.contains("Tip: select one row"), "{error}");
+    assert!(s.execute("surface.tspline.split", &json!({"feature": "Sheet", "squares": [[1.5, 1.5]], "cut": "diagonal"})).is_err());
+    assert_eq!(s.doc, before, "a refused split changes nothing");
+
+    run(&mut s, "surface.tspline.attach", json!({"feature": "Sheet", "side": "t0", "edges": [[60, 0, 20]], "order": "g0"}));
+    let before = s.doc.clone();
+    let middle = json!({"feature": "Sheet", "squares": [[1.5, 1.5], [2.5, 1.5]]});
+    let error = s.execute("surface.tspline.merge", &middle).map_or_else(|e| e.to_string(), |r| format!("merged: {r}"));
+    assert!(error.contains("can't be merged on their own") && error.contains("Tip:"), "{error}");
+    assert_eq!(s.doc, before, "a refused merge changes nothing");
+}
+
 /// The net of a 4 × 4 bicubic grid: 7 × 7 control points, of which the cage shows 5 × 5 (the ring
 /// round it is the hidden frame), 5 rows and 5 columns of 4 lines each, and 16 squares of 4 corners. Square (1, 2) is named by its middle, (1.5, 2.5), where the flat sheet's point
 /// is (30 · 1.5, 30 · 2.5, 0) = (45, 75, 0).
@@ -528,8 +561,9 @@ fn a_locked_point_does_not_move_and_a_linear_cage_takes_no_g1() {
 /// A cubic control point spline starts on its first control point and ends on its last, and at G0
 /// the side is the curve itself, one strip for one curve: so the sheet has an edge from
 /// (0, −10, 10) to (120, −10, 10). The net says the side runs along curves and lists the sketch as
-/// attachable. Tangent is refused with its reason, asked with the curves or as an order change, and
-/// so are edges and curves at once; each changes nothing. The last control point moved up to z = 30,
+/// attachable. Tangent is refused with its reason, asked with the curves, as an order change or for
+/// one curve alone (`surface.tspline.edge_order`), and so are edges and curves at once; each changes
+/// nothing. The last control point moved up to z = 30,
 /// the rebuilt side ends there. A sketch made after the sheet is refused with the tip to move the
 /// sheet, and the net leaves it out; the curve deleted, the sheet fails asking for its curves again,
 /// and so it does with the whole sketch deleted, which keeps the sheet and its cage. First, a planar
@@ -577,6 +611,9 @@ fn a_side_attached_to_a_3d_spline_follows_it_at_touch_only() {
     let before = s.doc.clone();
     let refused = s.execute("surface.tspline.attach", &json!({"feature": "Sheet", "side": "t0", "order": "g1"}));
     assert!(refused.as_ref().is_err_and(|e| e.to_string().contains("Side t0 is attached to sketch curves")), "{refused:?}");
+    // Nor does one of its curves take Tangent of its own (per-edge orders, step 3 design §5.3).
+    let refused = s.execute("surface.tspline.edge_order", &json!({"feature": "Sheet", "side": "t0", "edge": [60, -20, 20], "order": "g1"}));
+    assert!(refused.as_ref().is_err_and(|e| e.to_string().contains("Tangent and Curvature need a body's edges")), "{refused:?}");
     assert_eq!(s.doc, before, "a refused order change changes nothing");
 
     // The sketch edited: the side follows its curve by name.
@@ -766,4 +803,85 @@ fn a_pentagons_side_attaches_by_either_of_its_kites() {
         assert!(s.execute("surface.tspline.attach", &p).is_err(), "{p} should be refused");
         assert_eq!(s.doc, before, "{p} changed the design");
     }
+}
+
+/// Per-edge orders (step 3 design §5.3), on the block [0, 10] × [−5, 0] × [−10, 0] of solidcore's
+/// own case: side t0 of a flat 15 × 5 sheet attached at Touch to the top's short left edge, from
+/// (0, −5, 0) to (0, 0, 0), and on to its front edge, to (10, 0, 0). The front edge set to Tangent
+/// alone (continuing the top face, the one the sheet points away from, as solidcore's case pins the
+/// front face only to fold the sheet), the net lists both edges of the chain at their middles,
+/// only the front one with its own order, and the side is saved with that edge by name. The order
+/// reaches the build: it locks a second row along the front edge only, so more points than at Touch
+/// throughout and fewer than at Tangent throughout, and a point the whole side's Tangent rows
+/// would lock moves. Set back to the side's Touch, the edge's own order goes, fewer points are
+/// locked, and a side of one order has no ease. An edge off the chain is refused and changes
+/// nothing.
+#[test]
+fn an_edge_of_a_chain_takes_its_own_order_and_the_side_eases_between() {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"corner": [0, -5, -10], "length": 10, "width": 5, "height": 10, "body_name": "Block"}));
+    run(&mut s, "surface.tspline", json!({"size": [15, 5], "spans": [4, 2], "centred": false, "name": "Sheet"}));
+    run(&mut s, "surface.tspline.attach", json!({"feature": "Sheet", "side": "t0", "edges": [[0, -2.5, 0], [5, 0, 0]], "order": "g0"}));
+    let r = run(&mut s, "surface.tspline.edge_order", json!({"feature": "Sheet", "side": "t0", "edge": [5, 0, 0], "order": "g1"}));
+    assert_eq!(r["side"], json!({"chart": 0, "side": "t0"}), "{r}");
+
+    let n = run(&mut s, "surface.tspline.net", json!({"feature": "Sheet"}));
+    let edges = n["chain_edges"].as_array().cloned().unwrap_or_default();
+    assert_eq!(edges.len(), 2, "one per edge of the chain: {n}");
+    let near = |e: &Value, p: [f64; 3]| (0..3).all(|i| (f(&e["at"][i]) - p[i]).abs() < 1e-6);
+    let front = edges.iter().find(|e| near(e, [5.0, 0.0, 0.0])).cloned().unwrap_or_default();
+    let left = edges.iter().find(|e| near(e, [0.0, -2.5, 0.0])).cloned().unwrap_or_default();
+    assert_eq!((&front["order"], &front["own"], &front["side"]), (&json!("g1"), &json!(true), &json!("t0")), "{n}");
+    assert_eq!((&left["order"], &left["own"]), (&json!("g0"), &json!(false)), "{n}");
+    assert_eq!(n["attached"], json!([{"chart": 0, "side": "t0", "order": "g0", "to": "edges"}]), "the side keeps its own order: {n}");
+
+    let sheet = |s: &Session| match s.doc.features.iter().find(|f| f.name == "Sheet").map(|f| (f.id, f.component, &f.kind)) {
+        Some((id, component, solidcraft_doc::FeatureKind::SurfaceTspline { definition, attached })) => {
+            Some((id, component, (**definition).clone(), attached.clone()))
+        }
+        _ => None,
+    };
+    let Some((_, _, definition, attached)) = sheet(&s) else { panic!("no sheet") };
+    let own = &attached[0].edge_orders;
+    assert!(own.len() == 1 && own[0].order == solidcraft_kernel::Continuity::G1 && !own[0].edge_name.is_empty(), "{own:?}");
+    let locked = |n: &Value| n["locked"].as_array().map(|l| l.iter().map(|x| *x == Value::Bool(true)).collect::<Vec<bool>>()).unwrap_or_default();
+    let count = |l: &Vec<bool>| l.iter().filter(|x| **x).count();
+    let per_edge = locked(&n);
+    // The whole side at Tangent locks its first two rows; the build locks the second only along
+    // the front edge, so a point of the left edge's second row is free, and moves.
+    let whole =
+        solidcraft_doc::tspline_surface::Attachment { order: solidcraft_kernel::Continuity::G1, edge_orders: Vec::new(), ..attached[0].clone() };
+    let side_wide = definition.locked(std::slice::from_ref(&whole)).unwrap_or_default();
+    assert!(count(&per_edge) < count(&side_wide), "fewer than the whole side at Tangent: {per_edge:?} {side_wide:?}");
+    let hidden: Vec<u64> = n["frame"].as_array().into_iter().flatten().filter_map(Value::as_u64).collect();
+    let k = (0..per_edge.len())
+        .find(|&k| side_wide.get(k) == Some(&true) && !per_edge[k] && !hidden.contains(&(k as u64)))
+        .unwrap_or_else(|| panic!("a point the side's Tangent rows would lock, free beside the Touch edge: {n}"));
+    run(&mut s, "surface.tspline.move_points", json!({"feature": "Sheet", "points": [n["points"][k].clone()], "by": [0, 0, 1]}));
+    // How the side meets its chain, as the sheet is built.
+    let seam = |s: &Session| {
+        let Some((id, component, definition, attached)) = sheet(s) else { panic!("no sheet") };
+        let st = s.model.state_before(id);
+        match solidcraft_doc::tspline_surface::build_attached(&s.doc, &st, component, &definition, &attached) {
+            Ok(made) => made.seams.first().cloned().unwrap_or_else(|| panic!("no seam")),
+            Err(e) => panic!("the sheet builds: {e}"),
+        }
+    };
+    let eased = seam(&s);
+    assert!(eased.gap < 1e-6, "{eased:?}");
+
+    let before = s.doc.clone();
+    let off = s.execute("surface.tspline.edge_order", &json!({"feature": "Sheet", "side": "t0", "edge": [10, -2.5, 0], "order": "g1"}));
+    assert!(off.as_ref().is_err_and(|e| e.to_string().contains("Tip: pick an edge of side t0's chain")), "{off:?}");
+    assert_eq!(s.doc, before, "a refused order changes nothing");
+
+    run(&mut s, "surface.tspline.edge_order", json!({"feature": "Sheet", "side": "t0", "edge": [5, 0, 0], "order": "g0"}));
+    let Some((_, _, _, attached)) = sheet(&s) else { panic!("no sheet") };
+    assert!(attached[0].edge_orders.is_empty(), "the side's own order takes the edge's away: {attached:?}");
+    let n = run(&mut s, "surface.tspline.net", json!({"feature": "Sheet"}));
+    assert!(n["chain_edges"].as_array().is_some_and(|e| e.len() == 2 && e.iter().all(|e| e["own"] == json!(false))), "{n}");
+    let touch = locked(&n);
+    assert!(count(&touch) < count(&per_edge), "Tangent along the front edge locked a second row there: {touch:?} {per_edge:?}");
+    let one = seam(&s);
+    assert_eq!((one.ease_angle, one.ease_curvature), (0.0, 0.0), "a side of one order has no ease: {one:?}");
 }

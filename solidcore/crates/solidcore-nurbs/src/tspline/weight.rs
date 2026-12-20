@@ -14,6 +14,8 @@
 //! weight a change gives, the picked points' and the frame points' after their share, must lie in
 //! it; one that would not is refused, naming the point (a frame point by the edge point whose share
 //! moved it, the user never seeing frame points). Weights the change leaves alone are not checked.
+//! **The back-toward rule:** a weight already outside the range (an imported one, or one at its
+//! bound to rounding) may move back toward it, and is refused only further out than it was.
 //!
 //! **The factors' range.** Scaling the picked weights by `f` gives every weight of the cage as
 //! `w + (f − 1) v` in exact arithmetic: `v` the picked weights and their frame shares. Every star
@@ -21,8 +23,11 @@
 //! Rational cages), so it is `L w + (f − 1) L v`, affine in `f` too. The safe factors are where
 //! every changing weight stays in the weights' range (`w + (f − 1) v − 1/8 ≥ 0` and
 //! `8 − w − (f − 1) v ≥ 0`, both affine) and every star coefficient above 0: an interval round 1,
-//! each end the root of one affine constraint. A changing weight already outside the weights' range
-//! leaves no room either way: the range is then `[1, 1]`. What the build and the check compare are
+//! each end the root of one affine constraint. A constraint not provably kept at `f = 1` (a weight
+//! at its bound, to rounding, or past it) stops only the moves that take it further out: by the
+//! back-toward rule the factors that certainly bring it back (its slope's sign beyond the slope's
+//! rounding bound) are free of it, so it bounds the range on one side only, at 1, and every other
+//! constraint keeps its exact end. What the build and the check compare are
 //! computed numbers, so each constraint is kept above its rounding bound, not above 0 (Higham,
 //! *Accuracy and Stability of Numerical
 //! Algorithms*, 2002, §3.1): the computed `L w` and `L v` lie within `γ_K` of their magnitudes
@@ -99,7 +104,9 @@ struct Line {
 
 impl Line {
     /// How far `t` may go up from 0 and `s = −t` down from 0 with the constraint certainly kept
-    /// (module notes): `0` where it is not certain even at 0, infinite where it does not bound.
+    /// (module notes), infinite where it does not bound. Where it is not certain even at 0 (at its
+    /// bound to rounding, or past it), the back-toward rule: a direction that certainly brings it
+    /// back is free, the other stopped at 0.
     fn room(&self) -> (f64, f64) {
         let k = self.k;
         let g = 4.0
@@ -107,7 +114,12 @@ impl Line {
             * (1.0 + gamma(k.saturating_mul(2).saturating_add(27)));
         let alpha = self.a - g * (self.ma + 2.0 * self.mb);
         if !(alpha > 0.0) {
-            return (0.0, 0.0);
+            if self.b == 0.0 && self.mb == 0.0 {
+                return (f64::INFINITY, f64::INFINITY);
+            }
+            let slope = 2.0 * g * self.mb;
+            let free = |x: f64| if x > slope { f64::INFINITY } else { 0.0 };
+            return (free(self.b), free(-self.b));
         }
         let beta = self.b - 2.0 * g * self.mb;
         let up = if beta >= 0.0 {
@@ -168,8 +180,9 @@ impl TSpline {
     ///
     /// Refused: no pick, a pick that is no cage point or a frame point, a point picked twice, a
     /// factor that is not a positive number, a weight count other than the picks', and a new weight
-    /// outside [`MIN_WEIGHT`] to [`MAX_WEIGHT`]: a picked point's naming it, a frame point's naming
-    /// the edge point whose share moved it (module notes).
+    /// outside [`MIN_WEIGHT`] to [`MAX_WEIGHT`] that is not back toward it from the weight before
+    /// (the back-toward rule, module notes): a picked point's naming it, a frame point's naming the
+    /// edge point whose share moved it.
     pub fn weighted_by(
         &self,
         picks: &[usize],
@@ -177,7 +190,13 @@ impl TSpline {
     ) -> SplineResult<Reweighted> {
         self.check_picks(picks)?;
         let positive = |x: f64| x.is_finite() && x > 0.0;
-        let in_range = |x: f64| (MIN_WEIGHT..=MAX_WEIGHT).contains(&x);
+        // the back-toward rule (module notes): in the range, or outside it no further than before
+        let allowed = |new: f64, old: f64| {
+            (MIN_WEIGHT..=MAX_WEIGHT).contains(&new)
+                || (new.is_finite()
+                    && new > 0.0
+                    && ((new < MIN_WEIGHT && new >= old) || (new > MAX_WEIGHT && new <= old)))
+        };
         let olds = picks
             .iter()
             .map(|&k| {
@@ -206,7 +225,7 @@ impl TSpline {
         let mut weights = self.weights();
         let mut delta = vec![HPoint::ZERO; self.ctrl.len()];
         for ((&k, b), &w) in picks.iter().zip(&olds).zip(&news) {
-            if !in_range(w) {
+            if !allowed(w, b.w) {
                 return Err(SplineError::Invalid(format!(
                     "{}'s weight would be {w}, outside 1/8 to 8: keep weights within that range",
                     self.named_point(k)
@@ -246,7 +265,7 @@ impl TSpline {
             let after = b + *d;
             let place = after
                 .project()
-                .filter(|_| in_range(after.w) && after.is_finite());
+                .filter(|_| allowed(after.w, b.w) && after.is_finite());
             let (Some(p), Some(slot)) = (place, weights.get_mut(k)) else {
                 return Err(SplineError::Invalid(format!(
                     "the hidden point beyond {} on the edge would get a weight of {}, outside 1/8 to 8: change that edge point's weight with it, or keep the change smaller",

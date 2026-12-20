@@ -14,6 +14,11 @@
 //! (`PATCH_TOLERANCE`), and are put end to end there first (`curve_chain`), so a gap, a branch or a
 //! closed chain is refused naming the curves by their labels.
 //!
+//! An edge of a chain with its own order (`TChain::Edges`'s `orders`, per-edge orders) is named by
+//! the pick whose edge it is, found as the chain finds its picks (`bridge::chain_picked`), and given
+//! to `solidcore_ops::tspline_attach::attached_sheet_ordered` by its place in the chain; one that
+//! names no edge of the chain is refused. With no such edge every side is built as before.
+//!
 //! A cage point's weight changes through `TSpline::weighted_by`, its safe factors through
 //! `TSpline::weight_range`: the hidden frame points take their share, so the sheet's edge follows its
 //! edge points.
@@ -25,11 +30,11 @@
 //! side is chart 0's, and the calls are step 1's.
 
 use solidcore_nurbs::tspline::attach::Side;
-use solidcore_nurbs::tspline::{AddedLine, ChartDef, Dir, Join, Segment, SplineError, TMesh, TSpline, WeightChange, weighted_points};
-use solidcore_ops::tspline_attach::{self as attach, AttachedSheet, ChainBreak, CurveTie, Tie, Tied};
+use solidcore_nurbs::tspline::{AddedLine, ChartDef, Dir, Join, RowCut, Segment, SplineError, TMesh, TSpline, WeightChange, weighted_points};
+use solidcore_ops::tspline_attach::{self as attach, AttachedSheet, ChainBreak, CurveTie, EdgeOrders, Tie, Tied};
 use solidcraft_kernel_api::tspline::{
-    CageSquare, TAddedLine, TAttached, TChain, TChart, TCurve, TDir, TFlip, TJoin, TNet, TReweighted, TRuled, TRun, TSeam, TSheetSide, TSide,
-    TSplineDef, TSplineError, TSplit, TStar, TTie, TWeightChange, TWeightRange, sentence,
+    CageSquare, TAddedLine, TAttached, TChain, TChart, TCurve, TDir, TFlip, TJoin, TNet, TReweighted, TRowCut, TRuled, TRun, TSeam, TSheetSide,
+    TSide, TSplineDef, TSplineError, TSplit, TStar, TTie, TWeightChange, TWeightRange, sentence,
 };
 use solidcraft_kernel_api::{Construction, Continuity, TSplines, Vec3};
 
@@ -232,6 +237,34 @@ fn pin(target: &Body, chain: &[(usize, bool)], (on_edge, on_face): (Vec3, Vec3))
         .ok_or_else(|| KernelError::Invalid("no face beside a pinned edge near its picked point".into()))
 }
 
+/// The number of derivatives a tie (or one edge of its chain) holds at order `g`, as the kernel
+/// builds it ([`Construction::TsplineAttach`]).
+fn derivatives_of(g: Continuity) -> Result<usize> {
+    let g = crate::continuity_order::built_by(g, Construction::TsplineAttach)?;
+    order(g).map_err(|e| KernelError::Invalid(e.to_string()))
+}
+
+/// The per-edge orders `(pick, order)` of a tie whose chain is `chain`, each pick an index into
+/// the tie's picks whose edges are `picked` (as [`crate::bridge::chain_picked`] found them), as
+/// places in the chain. A pick past the list, an edge not in the chain and two orders on one edge
+/// are refused, naming them: the document ties each order to an edge of the chain by name, so a
+/// miss here is an error, never skipped.
+fn edge_orders(chain: &[(usize, bool)], picked: &[usize], orders: &[(usize, Continuity)]) -> Result<EdgeOrders> {
+    let mut out: EdgeOrders = Vec::with_capacity(orders.len());
+    for &(k, g) in orders {
+        let edge = picked.get(k).ok_or_else(|| KernelError::Invalid(format!("a per-edge order names pick {k} of {} picks", picked.len())))?;
+        let place = chain
+            .iter()
+            .position(|&(c, _)| c == *edge)
+            .ok_or_else(|| KernelError::Invalid(format!("a per-edge order's edge (pick {k}) is not on the side's chain")))?;
+        if out.iter().any(|&(p, _)| p == place) {
+            return Err(KernelError::Invalid(format!("two per-edge orders on one edge of the chain (pick {k})")));
+        }
+        out.push((place, derivatives_of(g)?));
+    }
+    Ok(out)
+}
+
 /// Why the picked `curves` make no open chain (`attach::curve_chain`), in words naming them by
 /// their labels, with the tip.
 fn chain_break(b: &ChainBreak, curves: &[TCurve]) -> String {
@@ -267,7 +300,7 @@ fn curve_tie(side: Side, order: usize, curves: &[TCurve]) -> Result<CurveTie> {
     Ok(tie)
 }
 
-/// What `attach::attached_sheet_tied` made, in the interface's terms, its faces assembled into a body.
+/// What `attach::attached_sheet_ordered` made, in the interface's terms, its faces assembled into a body.
 fn attached(sheet: AttachedSheet) -> Result<TAttached<Body>> {
     let form = crate::tspline::sheet_body(&sheet.faces)?;
     let point = |p: [f64; 3]| Vec3::new(p[0], p[1], p[2]);
@@ -287,6 +320,8 @@ fn attached(sheet: AttachedSheet) -> Result<TAttached<Body>> {
                 angle: m.angle,
                 curvature: m.curvature,
                 join_mismatch: if parted { m.join_mismatch } else { 0.0 },
+                ease_angle: m.ease_angle,
+                ease_curvature: m.ease_curvature,
             }
         })
         .collect();
@@ -385,6 +420,26 @@ impl TSplines for Solidcore {
         spline(ts)?.merge_squares_in(squares).map(|t| plain(&t)).map_err(invalid)
     }
 
+    fn tspline_split_in_two(&self, ts: &TSplineDef, squares: &[(usize, [f64; 2])], cut: TRowCut) -> std::result::Result<TSplit, TSplineError> {
+        let cut = match cut {
+            TRowCut::Lengthwise => RowCut::Lengthwise,
+            TRowCut::Crosswise => RowCut::Crosswise,
+        };
+        let (split, report) = spline(ts)?.split_squares_in_two(squares, cut).map_err(invalid)?;
+        Ok(TSplit { cage: plain(&split), round_star: report.round_star, closed: report.closed.iter().map(added).collect() })
+    }
+
+    fn tspline_merge_ruled(
+        &self,
+        ts: &TSplineDef,
+        squares: &[(usize, [f64; 2])],
+        sides: &[(usize, TSide, Continuity)],
+    ) -> std::result::Result<TRuled, TSplineError> {
+        let sides = sides_of(sides)?;
+        let (ruled, report) = spline(ts)?.merge_squares_ruled(squares, &sides).map_err(invalid)?;
+        Ok(TRuled { cage: plain(&ruled), closed: report.closed.iter().map(added).collect(), round_star: report.round_star })
+    }
+
     fn tspline_attach_rule(&self, ts: &TSplineDef, sides: &[(usize, TSide, Continuity)]) -> std::result::Result<TRuled, TSplineError> {
         let sides = sides_of(sides)?;
         // On a cage of one chart (every side chart 0's) this is step 1's rule, which closes the cage
@@ -411,25 +466,33 @@ impl TSplines for Solidcore {
             return Ok(TAttached { form, cage: plain(&spline), locked, seams: Vec::new(), flips: Vec::new() });
         }
         let mut ops_ties: Vec<(usize, Tied<'_>)> = Vec::with_capacity(ties.len());
+        let mut orders: Vec<EdgeOrders> = Vec::with_capacity(ties.len());
         for tie in ties {
-            let g = crate::continuity_order::built_by(tie.order, Construction::TsplineAttach)?;
-            let derivatives = order(g).map_err(|e| KernelError::Invalid(e.to_string()))?;
-            let tied = match &tie.chain {
-                TChain::Edges { target, edges, pins } => {
+            let derivatives = derivatives_of(tie.order)?;
+            let (tied, own) = match &tie.chain {
+                TChain::Edges { target, edges, pins, orders: own_orders } => {
                     let target: &Body = target;
                     target.require_brep("attaching a T-spline side")?;
-                    let chain = crate::bridge::chain(target, edges)?;
+                    let (chain, picked) = crate::bridge::chain_picked(target, edges)?;
                     let pins = pins.iter().filter_map(|&p| pin(target, &chain, p).transpose()).collect::<Result<Vec<_>>>()?;
-                    Tied::Edges(Tie { side: side(tie.side), order: derivatives, target: target.record(), chain, pins })
+                    let own = edge_orders(&chain, &picked, own_orders)?;
+                    (Tied::Edges(Tie { side: side(tie.side), order: derivatives, target: target.record(), chain, pins }), own)
                 }
                 // A curve has no faces beside it: solidcore refuses an order above G0, naming the side.
-                TChain::Curves(curves) => Tied::Curves(curve_tie(side(tie.side), derivatives, curves)?),
+                TChain::Curves(curves) => (Tied::Curves(curve_tie(side(tie.side), derivatives, curves)?), Vec::new()),
             };
             ops_ties.push((tie.chart, tied));
+            orders.push(own);
+        }
+        // With no edge of its own order, no list at all: every side is then built as before
+        // per-edge orders, call for call.
+        if orders.iter().all(Vec::is_empty) {
+            orders.clear();
         }
         // A refusal of the cage or of a side keeps solidcore's words (on a cage of several charts
         // `Declined`, naming the chart), which `ops_failure` passes on.
-        let sheet = attach::attached_sheet_tied(&spline, &ops_ties, &[]).map_err(|e| crate::body::ops_failure("attaching a T-spline's sides", e))?;
+        let sheet = attach::attached_sheet_ordered(&spline, &ops_ties, &[], &orders)
+            .map_err(|e| crate::body::ops_failure("attaching a T-spline's sides", e))?;
         attached(sheet)
     }
 
@@ -755,7 +818,12 @@ mod tests {
 
     /// Side T0 tied to the box's top front edge at G1, with `pins`.
     fn tie_top_front<'a>(target: &'a Body, pins: Vec<(Vec3, Vec3)>) -> TTie<'a, Body> {
-        TTie { side: TSide::T0, chart: 0, order: Continuity::G1, chain: TChain::Edges { target, edges: vec![Vec3::new(5.0, 0.0, 0.0)], pins } }
+        TTie {
+            side: TSide::T0,
+            chart: 0,
+            order: Continuity::G1,
+            chain: TChain::Edges { target, edges: vec![Vec3::new(5.0, 0.0, 0.0)], pins, orders: Vec::new() },
+        }
     }
 
     /// Side T0 attached at G1 to a box's top front edge through the interface: the sheet is a
@@ -836,7 +904,7 @@ mod tests {
             side,
             chart,
             order: Continuity::G1,
-            chain: TChain::Edges { target, edges: vec![middle], pins: Vec::new() },
+            chain: TChain::Edges { target, edges: vec![middle], pins: Vec::new(), orders: Vec::new() },
         };
 
         let out = Solidcore.tspline_attached_sheet(&def, &[tie(1, TSide::T1)]).unwrap();

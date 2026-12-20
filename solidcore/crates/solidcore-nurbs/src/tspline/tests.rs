@@ -922,7 +922,8 @@ fn a_split_on_the_edge_keeps_the_edge_when_its_middle_moves() {
 }
 
 /// Merging a 2 × 2 block takes out the one point inside it: 16 squares become 13. Squares that make
-/// no rectangle, or one square alone, are refused.
+/// no rectangle, or one square alone, are refused. A merge that an attached side's rule would undo
+/// is refused with a tip; with no side the same two squares merge, one line fewer.
 #[test]
 fn a_merge_takes_two_or_more_squares_that_make_a_rectangle() {
     let ts = cage([4, 4]);
@@ -941,6 +942,131 @@ fn a_merge_takes_two_or_more_squares_that_make_a_rectangle() {
         "an L of three"
     );
     assert!(ts.merge_squares(&[[0.5, 0.5]]).is_err());
+
+    // With side T0 attached, its band reaches across this cage, and the attach rule carries a
+    // column that stops inside it out to the frame: two middle squares side by side lose only part
+    // of the line at s = 2, which the rule puts back, so the merge is refused with its tip, not kept
+    // as a no-op. The whole band of squares either side of that line merges.
+    let t0 = [(0, Side::T0, 0)];
+    let r = ts.merge_squares_ruled(&[(0, [1.5, 1.5]), (0, [2.5, 1.5])], &t0);
+    assert!(
+        matches!(&r, Err(SplineError::Invalid(m)) if m.contains("can't be merged on their own") && m.contains("s = 2") && m.contains("Tip:")),
+        "{r:?}"
+    );
+    let band: Vec<(usize, [f64; 2])> = (0..4)
+        .flat_map(|j| {
+            [
+                (0, [1.5, f64::from(j) + 0.5]),
+                (0, [2.5, f64::from(j) + 0.5]),
+            ]
+        })
+        .collect();
+    let (m, _) = ts.merge_squares_ruled(&band, &t0).unwrap();
+    assert!(m.cage_lines().len() < ts.cage_lines().len());
+    let (plain, _) = ts
+        .merge_squares_ruled(&[(0, [1.5, 1.5]), (0, [2.5, 1.5])], &[])
+        .unwrap();
+    assert_eq!(plain.cage_lines().len(), ts.cage_lines().len() - 1);
+}
+
+/// Split in two (the `cage::split_two` module notes), on a 4 × 4 cage over 100 × 60 (point (s, t)
+/// at (25·s, 15·t)). A row of three squares running along t, s from 1 to 2 and t from 0 to 3:
+/// lengthwise, one column at s = 1.5 from t = 0 to 3, its 4 points halfway along the squares'
+/// sides and one hidden in the frame band below the edge, 3 squares more; crosswise, three rows
+/// at t = 0.5, 1.5, 2.5 from s = 1 to 2, 2 points each, none in a band. A lone square of a cage
+/// over 60 × 100 (15 × 25 squares) runs along its longer sides, along t: lengthwise a column,
+/// crosswise a row, 2 points each. The ring of 4 charts of 2 × 2 squares round a hole: its 8
+/// squares beside the rim (t from 0 to 1), lengthwise across the joins, gain one full row at
+/// t = 0.5 in every chart, 8 points round (shared on the joins), no column, no T-junction. A
+/// 2 × 2 block, or an L, makes no one row and is refused, naming a square, with the tip.
+#[test]
+fn a_split_in_two_cuts_along_or_across_the_row_the_squares_make() {
+    let ts = cage([4, 4]);
+    let column: Vec<(usize, [f64; 2])> = (0..3).map(|j| (0, [1.5, f64::from(j) + 0.5])).collect();
+    let (along, report) = ts
+        .split_squares_in_two(&column, RowCut::Lengthwise)
+        .unwrap();
+    assert_eq!(report, SplitReport::default());
+    assert_eq!(along.points().len(), ts.points().len() + 5);
+    assert_eq!(along.cage_squares().unwrap().len(), 16 + 3);
+    assert_eq!(
+        along.mesh().t_knots(),
+        ts.mesh().t_knots(),
+        "no row is added"
+    );
+    for y in [0.0, 15.0, 30.0, 45.0] {
+        assert!(
+            along.points().contains(&Vec3::new(37.5, y, 0.0)),
+            "a point at (37.5, {y})"
+        );
+    }
+    let (across, _) = ts.split_squares_in_two(&column, RowCut::Crosswise).unwrap();
+    assert_eq!(across.points().len(), ts.points().len() + 6);
+    assert_eq!(
+        across.mesh().s_knots(),
+        ts.mesh().s_knots(),
+        "no column is added"
+    );
+    for y in [7.5, 22.5, 37.5] {
+        for x in [25.0, 50.0] {
+            assert!(
+                across.points().contains(&Vec3::new(x, y, 0.0)),
+                "a point at ({x}, {y})"
+            );
+        }
+    }
+
+    let tall = TSpline::flat_cage([60.0, 100.0], [4, 4], 3).unwrap();
+    let lone = [(0, [2.5, 2.5])];
+    let (along, _) = tall
+        .split_squares_in_two(&lone, RowCut::Lengthwise)
+        .unwrap();
+    let (across, _) = tall.split_squares_in_two(&lone, RowCut::Crosswise).unwrap();
+    for (r, new) in [
+        (&along, [[37.5, 50.0], [37.5, 75.0]]),
+        (&across, [[30.0, 62.5], [45.0, 62.5]]),
+    ] {
+        assert_eq!(r.points().len(), tall.points().len() + 2);
+        for [x, y] in new {
+            assert!(
+                r.points().contains(&Vec3::new(x, y, 0.0)),
+                "a point at ({x}, {y})"
+            );
+        }
+    }
+
+    let round = ring(4, 2, &[-1.0, 0.0, 1.0, 2.0, 3.0]);
+    let rim: Vec<(usize, [f64; 2])> = (0..4)
+        .flat_map(|k| [(k, [0.5, 0.5]), (k, [1.5, 0.5])])
+        .collect();
+    let (along, _) = round
+        .split_squares_in_two(&rim, RowCut::Lengthwise)
+        .unwrap();
+    assert_eq!(along.points().len(), round.points().len() + 8);
+    assert_eq!(along.cage_squares().unwrap().len(), 16 + 8);
+    for k in 0..4 {
+        let m = along.chart_mesh(k).unwrap();
+        assert_eq!(
+            m.s_knots(),
+            round.chart_mesh(k).unwrap().s_knots(),
+            "chart {k}"
+        );
+        let y = m.t_knots().iter().position(|&v| v == 0.5).unwrap();
+        assert!(
+            (0..2).all(|i| m.row_edge(i, y)),
+            "chart {k}: the row runs its whole width"
+        );
+    }
+    assert!(along.is_analysis_suitable());
+
+    let block = [[0.5, 0.5], [1.5, 0.5], [0.5, 1.5], [1.5, 1.5]].map(|q| (0, q));
+    for picks in [&block[..], &block[..3]] {
+        let r = ts.split_squares_in_two(picks, RowCut::Lengthwise);
+        assert!(
+            matches!(&r, Err(SplineError::Invalid(m)) if m.contains("no one row") && m.contains("Tip: select one row")),
+            "{r:?}"
+        );
+    }
 }
 
 /// The grid lines carried across give one tensor surface, the same as the T-spline with its
@@ -2760,6 +2886,12 @@ fn reweighted(ts: &TSpline, picks: &[usize], f: f64) -> SplineResult<TSpline> {
 /// one a millionth past it is refused, by a weight outside the range (naming the point, or for a
 /// frame point the edge point beyond which it lies) or, naming the star point, by a star face's
 /// weight (S15, S29: FP's map is not convex, design §4.2).
+///
+/// The back-toward rule, on the middle point `(3, 3)` of a flat 4 × 4 cage (no frame point takes a
+/// share of it): at the greatest weight 8, a few ulps below it (7.999999999999861, where a drag
+/// clamped), and at an imported 20, the range is `[1/(8w), 1]`: down to the least weight, and no
+/// further up. Halving is accepted (20 to 10 is back toward the range), a factor just above 1 is
+/// refused.
 #[test]
 fn a_ring_points_weight_range_is_its_nearest_limit() {
     let ts = TSpline::polygon_cage(5, [40.0, 30.0], 2, 3).unwrap();
@@ -2827,6 +2959,28 @@ fn a_ring_points_weight_range_is_its_nearest_limit() {
         ts.weight_range(&[ts.star_points()[0].point, k, k]).is_err(),
         "a point picked twice"
     );
+
+    let flat = TSpline::flat_cage([100.0, 60.0], [4, 4], 3).unwrap();
+    let middle = 7 * 3 + 3;
+    for w in [MAX_WEIGHT, 7.999999999999861, 20.0] {
+        let mut weights = flat.weights();
+        weights[middle] = w;
+        let heavy = TSpline::new(flat.mesh().clone(), [3, 3], &flat.points(), &weights).unwrap();
+        let r = heavy.weight_range(&[middle]).unwrap();
+        let lowest = MIN_WEIGHT / w;
+        assert!((1.0..=1.0 + 1e-12).contains(&r.max), "{w}: {r:?}");
+        assert!(
+            r.min >= lowest && r.min <= lowest * (1.0 + 1e-9),
+            "{w}: {r:?} against {lowest}"
+        );
+        assert!(heavy
+            .weighted_by(&[middle], WeightChange::By(r.min))
+            .is_ok());
+        assert!(heavy.weighted_by(&[middle], WeightChange::By(0.5)).is_ok());
+        assert!(heavy
+            .weighted_by(&[middle], WeightChange::By(1.0 + 1e-9))
+            .is_err());
+    }
 }
 
 /// The sheet's sides and the star points as `net` lists them: a pentagon start has ten sheet sides,

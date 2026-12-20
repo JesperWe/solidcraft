@@ -112,6 +112,7 @@ pub(crate) fn merge_offset(
     no_ssi: &Relation<FaceId, FaceId>,
     notifications: &mut OffsetNotifications<'_>,
 ) -> (Result<Brep>, Option<Brep>) {
+    crate::profile::profile_scope!(kernel, "offset::merge_offset");
     let Some(bodies) = notifications.merge_identities else {
         return (
             Err(SolidError::invalid_input(

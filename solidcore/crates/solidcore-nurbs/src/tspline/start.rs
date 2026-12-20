@@ -31,6 +31,7 @@
 //!   - A point two columns claim (a sheet corner's frame and edge rows, where two runs' columns
 //!     cross, or a run meeting itself) is held where the fit put it, and a frame whose inner point
 //!     is held is held too: the corner columns are not eliminated twice.
+//!
 //!   Every other point is free. On a linear cage (no frame) the edge row is fixed and a kink's
 //!   inner point is `e + λ_v b` (the linear functions' derivatives `−1, 1`).
 //! - **Pass 2** ([`TSpline::locked_roles`]): after the attachment at the asked orders, every point
@@ -317,7 +318,11 @@ impl TSpline {
                     ))
                 })?;
             let e = points.get(col.edge).copied().unwrap_or(Vec3::ZERO);
-            claim(&mut claims, col.inner, Claim::Kink(e + k.bisector * k.lambda));
+            claim(
+                &mut claims,
+                col.inner,
+                Claim::Kink(e + k.bisector * k.lambda),
+            );
         }
         let frame = self.frame_vertices();
         let at = |p: usize| points.get(p).copied().unwrap_or(Vec3::ZERO);
@@ -328,7 +333,8 @@ impl TSpline {
                 [] => Role::Free,
                 [Claim::Kink(t)] => Role::Fixed(*t),
                 [Claim::Frame { edge, inner }] => {
-                    let edge_alone = matches!(claims.get(*edge).map(Vec::as_slice), Some([Claim::Edge]));
+                    let edge_alone =
+                        matches!(claims.get(*edge).map(Vec::as_slice), Some([Claim::Edge]));
                     let inner_free = !frame.get(*inner).copied().unwrap_or(true);
                     match claims.get(*inner).map(Vec::as_slice) {
                         Some([]) if edge_alone && inner_free => Role::Follows {
@@ -426,7 +432,11 @@ impl TSpline {
             .map(|&p| holders.get(p).and_then(|&(c, k)| (k == 1).then_some(c)))
             .collect();
         let mut normal = Normal::blocks(owner).map_err(defect)?;
-        let mut rhs = [vec![0.0; free.len()], vec![0.0; free.len()], vec![0.0; free.len()]];
+        let mut rhs = [
+            vec![0.0; free.len()],
+            vec![0.0; free.len()],
+            vec![0.0; free.len()],
+        ];
         let neighbours = self.cage_neighbours();
         let frame = self.frame_vertices();
         for (p, around) in neighbours.iter().enumerate() {
@@ -474,9 +484,8 @@ impl TSpline {
         let (Some(xs), Some(ys), Some(zs)) = (solved.first(), solved.get(1), solved.get(2)) else {
             return invalid("the start's solve gave no coordinates: a defect");
         };
-        let value = |k: usize| -> Option<Vec3> {
-            Some(Vec3::new(*xs.get(k)?, *ys.get(k)?, *zs.get(k)?))
-        };
+        let value =
+            |k: usize| -> Option<Vec3> { Some(Vec3::new(*xs.get(k)?, *ys.get(k)?, *zs.get(k)?)) };
         let mut ctrl = Vec::new();
         for (p, r) in roles.iter().enumerate() {
             let x = match r {
@@ -490,7 +499,9 @@ impl TSpline {
                     .map(|x| *base + x * *coef),
             };
             let Some(x) = x.filter(|x| x.is_finite()) else {
-                return invalid(format!("the start left point {p} without a finite place: a defect"));
+                return invalid(format!(
+                    "the start left point {p} without a finite place: a defect"
+                ));
             };
             ctrl.push(HPoint::weighted(x, 1.0));
         }
@@ -510,10 +521,9 @@ impl TSpline {
             if frame.get(p).copied().unwrap_or(true) || around.is_empty() {
                 continue;
             }
-            let mean = around
-                .iter()
-                .fold(Vec3::ZERO, |s, &q| s + points.get(q).copied().unwrap_or(Vec3::ZERO))
-                * (1.0 / around.len() as f64);
+            let mean = around.iter().fold(Vec3::ZERO, |s, &q| {
+                s + points.get(q).copied().unwrap_or(Vec3::ZERO)
+            }) * (1.0 / around.len() as f64);
             let l = mean - points.get(p).copied().unwrap_or(Vec3::ZERO);
             sum += l.len2();
         }
