@@ -40,6 +40,7 @@ use solidcore::nurbs::math::CPoint;
 use solidcore_nurbs::layout::{quad_layout, Family, Point};
 use solidcore_nurbs::tspline::attach::Side;
 use solidcore_nurbs::tspline::start::Role;
+use solidcore_nurbs::tspline::RowCut;
 use solidcore_record::brep::{Curve, Edge, Loop};
 use std::collections::BTreeSet;
 use std::f64::consts::PI;
@@ -1110,38 +1111,119 @@ fn assert_free_as_attached(rim: &FillRim<'_>, cage: &TSpline, locked: &[bool]) -
     free
 }
 
-/// A Split Lengthwise of a shaped Tangent fill keeps its free points and its shape (the owner's
-/// handle with four real corners; design §4.3, the rebase). A cylinder of radius `R = 25` about z
-/// with a window cut by a box `−15 ≤ x ≤ 15`, `y ≥ 0`, `20 ≤ z ≤ 200`: four corners, filled at G1
-/// with Join on at 3 spans, one chart. Each side attaches thin at G1, so it locks only its frame
-/// and edge rows; pass 2's G2 rows (`start_pass_two`) only seed the start, and the start's free
-/// points must be the attachment's. Before, the start took the G2 rows' locks (the first inner
-/// rows too): every column of the cage was held once each side had its own first inner column
-/// (here at 3 spans; on the owner's 2 spans after the split), so a rebase found no free point, kept no
-/// offset, and the sheet became the start: the shaping lost, and at each build the rim's rows were
-/// fitted again round a start every point of which was held, sweeping the sheet far off the
-/// cylinder (the owner's 66 points, all held).
+/// The owner's handle (`Handle.sc`): a cylinder of radius `R = 25` about z, 220 high, cut by a
+/// quadrilateral bar across x (in the plane x = 0: from `(y, z) = (30, 210)` to the window's top
+/// corner `A = (3.461, 205.431)`, down `y = 3.461` to its bottom corner `B = (3.461, 23.099)`,
+/// to `(30.627, 15.686)` and back; 60 long) and by a bar whose side is the sketch's cubic through
+/// `A`, `(−6.056, 110.585)` and `B` (two Bézier pieces, as the design's STEP export writes them;
+/// 120 long), its side face copied out as a sheet of its own (offset 0). The window has four real
+/// corners, at `A` and `B` on each side; its sides are curves that dip to `y = −6.06` at mid
+/// height, so the side at x > 0 crosses the cylinder's seam (x = 25) twice, and its top edge
+/// has a vertex in its middle (x = 0): seven edges. The rim is run from its corner at `A`, x < 0,
+/// down the side at x < 0, as the owner's fill runs (that side its T0, the top edge its S0).
+fn handle_window() -> (Body, Vec<(usize, bool)>) {
+    let at = |y: f64, z: f64, x: f64| [x, y, z];
+    let line = |a: [f64; 3], b: [f64; 3]| Profile::Line { start: a, end: b };
+    let (a, b) = (
+        (3.4610806766585007, 205.4305223409819),
+        (3.4610806766561133, 23.098999762431077),
+    );
+    let low = (30.627306819748465, 15.6860644039905);
+    let x = -30.0;
+    let quad = [
+        line(at(30.0, 210.0, x), at(a.0, a.1, x)),
+        line(at(a.0, a.1, x), at(b.0, b.1, x)),
+        line(at(b.0, b.1, x), at(low.0, low.1, x)),
+        line(at(low.0, low.1, x), at(30.0, 210.0, x)),
+    ];
+    let bar = extrude(&quad, [1.0, 0.0, 0.0], 60.0, 0.0, DraftCorner::Round, true).unwrap();
+    let side = [
+        (a.0, a.1),
+        (-1.4294227665111547, 173.80812783970305),
+        (-6.319926209680809, 142.1857333384242),
+        (-6.056049501199588, 110.58485876623703),
+        (-5.812436407904965, 81.4106779540878),
+        (-1.1756778656244258, 52.25483885825943),
+        (b.0, b.1),
+    ];
+    let x = -60.0;
+    let end = 1.9232080189902803;
+    let wall = [
+        line(at(40.0, 200.0, x), at(a.0, a.1, x)),
+        Profile::Nurbs {
+            degree: 3,
+            points: side.iter().map(|&(y, z)| [x, y, z, 1.0]).collect(),
+            knots: [0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, end, end, end, end].to_vec(),
+        },
+        line(at(b.0, b.1, x), at(40.0, 30.0, x)),
+        line(at(40.0, 30.0, x), at(40.0, 200.0, x)),
+    ];
+    let cut = extrude(&wall, [1.0, 0.0, 0.0], 120.0, 0.0, DraftCorner::Round, true).unwrap();
+    let tube = make_cylinder([0.0; 3], 25.0, 220.0).unwrap();
+    let barred = boolean(tube, bar, BooleanOp::Subtract).unwrap().unwrap();
+    let (sheet, chain) = window_sheet(
+        barred,
+        cut,
+        &|s: &Surface| matches!(s, Surface::Cylinder { .. }),
+        &|p: [f64; 3]| p[2] > 12.0 && p[2] < 215.0,
+    );
+    // from the side at x < 0, run down from `A`
+    let rec = sheet.to_record().unwrap().0;
+    let point = |v: u32| rec.vertices[v as usize].point;
+    let k = chain
+        .iter()
+        .position(|&(e, _)| rec.edges[e].vertices.iter().all(|&v| point(v)[0] < -20.0))
+        .unwrap();
+    let mut chain: Vec<(usize, bool)> = chain[k..].iter().chain(&chain[..k]).copied().collect();
+    let (e, forward) = chain[0];
+    let [v0, v1] = rec.edges[e].vertices;
+    if point(if forward { v0 } else { v1 })[2] < 100.0 {
+        chain = std::iter::once(chain[0])
+            .chain(chain[1..].iter().rev().copied())
+            .map(|(e, f)| (e, !f))
+            .collect();
+    }
+    (sheet, chain)
+}
+
+/// Splits of a shaped Tangent fill keep its free points and its shape (the owner's handle with
+/// four real corners, [`handle_window`]; design §4.3, the rebase), filled at G1 with Join on at 3
+/// spans, one chart. Each side attaches thin at G1, so it locks only its frame and edge rows; pass
+/// 2's G2 rows (`start_pass_two`) only seed the start, and the start's free points must be the
+/// attachment's. Before, the start took the G2 rows' locks (the first inner rows too): every
+/// column of the cage was held once each side had its own first inner column (here at 3 spans;
+/// on the owner's 2 spans after the split), so a rebase found no free point, kept no offset, and
+/// the sheet became the start: the shaping lost, and at each build the rim's rows were fitted
+/// again round a start every point of which was held, sweeping the sheet far off the cylinder
+/// (the owner's 66 points, all held).
 ///
-/// Unshaped and shaped (every free point moved 2 sideways, along x), as the app does it: built on
-/// the cage given (`fill_on`), the saved cage's corner square split lengthwise and closed under the
-/// sides' banded rule, the start solved on it and each free point rebuilt as `start + (absolute −
-/// start)`, then filled on again, then once more from that saved cage. At each step the free
-/// points are the attachment's, and there are some. Each free point comes back within the two
-/// roundings of that sum (`2u(|x − s| + |x|)`, as [`a_lid_on_a_pocket_rim_fills_the_pocket_solid`]
-/// derives it). A build again of the saved cage gives it back within the same bound (the
-/// locked rows a fit of the same free points). Unshaped, the fill still continues the face after
-/// the split: no sampled point farther from the axis than `R + s/10`, `s = R − √(R² − 15²) = 5` the
-/// window's sagitta, as [`fills_of_windows_in_curved_faces_continue_the_faces`] bounds it.
+/// Unshaped and shaped (every free point moved 2 sideways, along x), each split as the app does
+/// it: the saved cage's squares split, closed under the sides' banded rule, the start solved on
+/// it and each free point rebuilt as `start + (absolute − start)`, then filled on again. At each
+/// step the free points are the attachment's, and there are some. Each free point comes back
+/// within the two roundings of that sum (`2u(|x − s| + |x|)`, as
+/// [`a_lid_on_a_pocket_rim_fills_the_pocket_solid`] derives it). The splits:
+/// - the corner square split lengthwise, after which a build again of the saved cage gives it back
+///   within the same bound (the locked rows a fit of the same free points), and unshaped, the
+///   fill still continues the face: no sampled point farther from the axis than `R + s/10`, `s =
+///   R − 3.461 = 21.54` the window's depth below the face's top across its corners, as
+///   [`fills_of_windows_in_curved_faces_continue_the_faces`] bounds it;
+/// - the owner's sequence, on the shaped fill: every span along s halved (each column of squares
+///   split lengthwise), then each of the 18 squares split crosswise and, apart, lengthwise (which
+///   way a lone square's cut runs follows its sides' lengths on the cage, so either may be the
+///   line t = 2.5). Before, a square of the row beside T1 cut at t = 2.5 (the owner's four inner
+///   squares, split crosswise) failed with "record: knot multiplicity": that line is the end of a
+///   stretch of the top side S0, whose vertex at x = 0 lands a rounding off t = 1.5, and the
+///   vertex's fade of one span ended a rounding short of 2.5 (the kernel's `fade_ends`).
 #[test]
 fn a_split_of_a_shaped_tangent_fill_keeps_its_free_points_and_shape() {
     crate::test_corpus::rig_fixes();
-    let (sheet, chain) = window_sheet(
-        make_cylinder([0.0; 3], 25.0, 220.0).unwrap(),
-        make_box([-15.0, 0.0, 20.0], [30.0, 40.0, 180.0]).unwrap(),
-        &|s: &Surface| matches!(s, Surface::Cylinder { .. }),
-        &|p: [f64; 3]| p[1] > 0.0 && p[2] > 10.0 && p[2] < 210.0,
+    let (sheet, chain) = handle_window();
+    assert_eq!(
+        chain.len(),
+        7,
+        "four corners, the seam crossed twice, the top's middle"
     );
-    assert_eq!(chain.len(), 4, "four corners");
     let r = FillRim {
         order: 1,
         spans: 3,
@@ -1176,6 +1258,35 @@ fn a_split_of_a_shaped_tangent_fill_keeps_its_free_points_and_shape() {
             start,
         )
     };
+    // the app's split of the saved cage `saved`: closed under the sides' rule, rebuilt, its free
+    // points the attachment's and kept; the cage as built
+    let split = |saved: &TSpline, squares: &[(usize, [f64; 2])], cut: RowCut, what: &str| {
+        let (split, _) = saved.split_squares_in_two(squares, cut).unwrap();
+        let (edited, _) = split.attach_rule_banded(&sides, &bands).unwrap();
+        assert!(
+            edited.points().len() > saved.points().len(),
+            "{what}: the split added points"
+        );
+        let (again, start) = rebuilt(&edited);
+        let free = assert_free_as_attached(&r, &edited, &again.filled.sheet.locked);
+        assert!(free > 0, "{what}: no free point after the split");
+        let back = again.filled.sheet.cage.points();
+        let (_, roles) = fill_start_on(&r, &edited).unwrap();
+        for (((a, s), b), role) in edited
+            .points()
+            .iter()
+            .zip(start.points())
+            .zip(&back)
+            .zip(&roles)
+        {
+            if *role == Role::Free {
+                for (x, y, z) in [(a.x, s.x, b.x), (a.y, s.y, b.y), (a.z, s.z, b.z)] {
+                    assert!(kept(x, y, z), "{what}: a free point {a:?} came back {b:?}");
+                }
+            }
+        }
+        again
+    };
     for shaped in [false, true] {
         let mut points = cage.points();
         if shaped {
@@ -1190,38 +1301,12 @@ fn a_split_of_a_shaped_tangent_fill_keeps_its_free_points_and_shape() {
             .filled
             .sheet
             .cage;
-        let (split, _) = saved
-            .split_squares_in_two(
-                &[(0, [0.25, 0.5])],
-                solidcore_nurbs::tspline::RowCut::Lengthwise,
-            )
-            .unwrap();
-        let (edited, _) = split.attach_rule_banded(&sides, &bands).unwrap();
-        assert!(
-            edited.points().len() > saved.points().len(),
-            "the split added points"
+        let again = split(
+            &saved,
+            &[(0, [0.25, 0.5])],
+            RowCut::Lengthwise,
+            &format!("shaped {shaped}, the corner square lengthwise"),
         );
-        let (again, start) = rebuilt(&edited);
-        let free = assert_free_as_attached(&r, &edited, &again.filled.sheet.locked);
-        assert!(free > 0, "shaped {shaped}: no free point after the split");
-        let back = again.filled.sheet.cage.points();
-        let (_, roles) = fill_start_on(&r, &edited).unwrap();
-        for (((a, s), b), role) in edited
-            .points()
-            .iter()
-            .zip(start.points())
-            .zip(&back)
-            .zip(&roles)
-        {
-            if *role == Role::Free {
-                for (x, y, z) in [(a.x, s.x, b.x), (a.y, s.y, b.y), (a.z, s.z, b.z)] {
-                    assert!(
-                        kept(x, y, z),
-                        "shaped {shaped}: a free point {a:?} came back {b:?}"
-                    );
-                }
-            }
-        }
         let once = again.filled.sheet.cage;
         let (twice, _) = rebuilt(&once);
         for (a, b) in once.points().iter().zip(twice.filled.sheet.cage.points()) {
@@ -1245,10 +1330,33 @@ fn a_split_of_a_shaped_tangent_fill_keeps_its_free_points_and_shape() {
                     }
                 }
             }
+            let depth = 25.0 - 3.4610806766585007;
             assert!(
-                farthest <= 25.0 + 0.5,
+                farthest <= 25.0 + depth / 10.0,
                 "after the split the fill reaches {farthest} from the axis"
             );
+        }
+        if !shaped {
+            continue;
+        }
+        // the owner's sequence on the shaped fill: every span along s halved, a column of squares
+        // at a time, then each square split either way
+        let mut halved = saved;
+        for s in [0.5, 1.5, 2.5] {
+            let column: Vec<(usize, [f64; 2])> = [0.5, 1.5, 2.5].map(|t| (0, [s, t])).to_vec();
+            let what = format!("shaped {shaped}, the column at s = {s} lengthwise");
+            halved = split(&halved, &column, RowCut::Lengthwise, &what)
+                .filled
+                .sheet
+                .cage;
+        }
+        let squares = halved.cage_squares().unwrap();
+        assert_eq!(squares.len(), 18, "shaped {shaped}: 6 × 3 squares");
+        for q in &squares {
+            for cut in [RowCut::Crosswise, RowCut::Lengthwise] {
+                let what = format!("shaped {shaped}, the square at {:?} {cut:?}", q.at);
+                split(&halved, &[(q.chart, q.at)], cut, &what);
+            }
         }
     }
 }

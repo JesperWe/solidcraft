@@ -1,0 +1,1 @@
+make: T-spline sides attached to edges: a vertex's fade that ends within rounding of a stretch's end is put on that end, so a split cage no longer gets a knot repeated a rounding apart that the face record refused ("knot multiplicity")

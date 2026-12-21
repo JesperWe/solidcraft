@@ -965,12 +965,30 @@ fn row_bound(row: &Curve, levels: usize, magnitude: f64) -> f64 {
 /// are one). Two knots that close would leave the row a span of rounding width, which the face's
 /// knot merge cannot take (their copies together pass the row's degree); as one value they are one
 /// knot, which that merge then lays on the face's line.
-fn fade_ends(lo: f64, hi: f64, [f0, f1]: [f64; 2]) -> [f64; 2] {
+///
+/// For the same reason a far end within that reach of one of `breaks` (the piece's ends, and in a
+/// run the ends of its stretches) is that break, the nearest: the fade ends there in exact
+/// arithmetic. A smooth vertex in the middle of a side of 3 spans lands a rounding off `1.5`
+/// (`1.4999999999999958` on the owner's handle), and its fade of one span then ends a rounding
+/// short of the line at `2.5` that ends its stretch: a knot of multiplicity 3 a rounding before
+/// the stretch's end, where the stretches are joined with the degree's copies, which the record
+/// then reads as one knot of more copies than the degree allows.
+fn fade_ends(lo: f64, hi: f64, [f0, f1]: [f64; 2], breaks: &[f64]) -> [f64; 2] {
+    let reach = super::strip::KNOT_REACH * (lo.abs() + hi.abs());
+    let onto_break = |x: f64| {
+        breaks
+            .iter()
+            .copied()
+            .filter(|&k| (k - x).abs() <= reach)
+            .min_by(|p, q| (p - x).abs().total_cmp(&(q - x).abs()))
+            .unwrap_or(x)
+    };
     let (a, b) = (lo + f0, hi - f1);
-    if (a - b).abs() <= super::strip::KNOT_REACH * (lo.abs() + hi.abs()) {
+    if (a - b).abs() <= reach {
+        let a = onto_break(a);
         [a, a]
     } else {
-        [a, b]
+        [onto_break(a), onto_break(b)]
     }
 }
 
@@ -1083,7 +1101,13 @@ fn run_fades(plan: &SidePlan, first: usize, last: usize) -> Result<Vec<RunFade>>
     let hi = plan.rows.get(last).ok_or_else(missing)?.bounds().1;
     let f0 = plan.fades.get(first).ok_or_else(missing)?[0];
     let f1 = plan.fades.get(last).ok_or_else(missing)?[1];
-    let [g0, g1] = fade_ends(lo, hi, [f0, f1]);
+    // the run's breaks: each stretch's start, and the run's end
+    let mut breaks = Vec::with_capacity(last.saturating_sub(first) + 2);
+    for k in first..=last {
+        breaks.push(plan.rows.get(k).ok_or_else(missing)?.bounds().0);
+    }
+    breaks.push(hi);
+    let [g0, g1] = fade_ends(lo, hi, [f0, f1], &breaks);
     let mut out = Vec::new();
     if !(first == 0 && plan.corners[0]) {
         let e = plan.starts.get(first).ok_or_else(missing)?;
@@ -1173,7 +1197,7 @@ pub(super) fn piece_rows(
     }
     let beta = hermite3(lo, hi, [s.beta, s.slopes[0]], [t.beta, t.slopes[0]])?;
     let rho = hermite3(lo, hi, [s.rho, s.slopes[1]], [t.rho, t.slopes[1]])?;
-    let [g0, g1] = fade_ends(lo, hi, fades);
+    let [g0, g1] = fade_ends(lo, hi, fades, &[lo, hi]);
     let (f0, m0) = end_fade(lo, hi, g0, true, s, 1)?;
     let (f1, m1f) = end_fade(lo, hi, g1, false, t, 1)?;
     let (a_nu, b_e1, r_e) = (
