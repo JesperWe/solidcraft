@@ -69,8 +69,25 @@
 //! (`2 L/(c n) ≤ L (1 − 1/(c n))`): only corners raise `n`. Past [`MAX_SPANS`] the fill is
 //! refused naming the point and the way out. F4: a corner's `U` 20, the circle's 7.85, `L` 9.14
 //! give `n ≥ 4.05`, so 5. F22: the extra ends' `U` 4 (smooth, `L` 4) and the hexagon corner's 6
-//! give `n ≥ 3.5`, so 4. F21: every end smooth, so 3 stays. Columns with one kink, or ending at a
-//! star point, keep their `λ`: every one-loop layout's is unchanged.
+//! give `n ≥ 3.5`, so 4. F21: every end smooth, so 3 stays. Columns with one kink keep their `λ`.
+//!
+//! **λ across the opening** (rev 4.5: one loop's layouts). In a layout of one loop a kink's column
+//! runs to a star point, with free points beyond it, and a smooth kink's square cell is as wrong
+//! there as on a seam: the cell is as deep across as it is long along, so a long or narrow opening
+//! gets first cells deeper than the opening is wide. The start then crowds or folds them, and pass
+//! 2 turns that row into the neighbour's tangent plane at its full length, so a filled window of a
+//! curved face rose far off it (a window 150 × 49 in a cylinder of radius 25: `λ` 32.6 against
+//! about 5.4 across, the sheet 84 from the axis; the owner's handle's dome and the frame points
+//! far out at its tips). So a smooth kink's `λ` is taken down to the mean speed of its way across
+//! the opening, as on a seam: the straight way from the kink's loop point to the opening's middle
+//! (the mean of the loop's points, [`FillPlan::boundary_at`]'s), over the knot units of the
+//! column to the middle, `c n`, `c` the regions it crosses to there
+//! ([`Family::regions_to_middle`]: a fan's star point is its middle, 1; the O-grid's and the
+//! lens's middle lies half a region past their star points, 1.5). Corners keep their `λ` (above:
+//! their rows need it), and so does a cut, whose pieces' middles are not the opening's. A round
+//! hole of radius 10 at `n = 3`: `10 / 4.5 = 2.22` (the along speed was 5.24). An equilateral
+//! triangle of side 20 at `n = 2`: its side's middle `10/√3` from the centroid, `λ = 5/√3`
+//! (was 5).
 //!
 //! **Spans for the ring rule** (step 2 §2.2: no blending function may read one line of the sheet
 //! twice along its knots, so every closed line round a region needs at least `p + 2` squares
@@ -103,8 +120,9 @@
 //! shears them: four islands of radius 3 in a pocket of radius 25 overlap the sheet by 0.26% of the
 //! opening, though the result passes the solid proof and the B-rep check. More spans do not cure
 //! it (the ratio is the same at every `n`). Under discussion with the owner: fans up to 10 for the
-//! pieces, so none is cut (against D5's 8), or `λ` at the fans' middles from the column's speed on
-//! the plan's cage (which changes the one-loop layouts too).
+//! pieces, so none is cut (against D5's 8), or `λ` at a cut's fans' middles from the column's speed
+//! on the plan's cage (rev 4.5 caps one loop's fans by the opening's middle, above, but not a
+//! cut's pieces).
 //!
 //! # Certificates
 //!
@@ -259,6 +277,15 @@ fn invalid<T>(msg: impl Into<String>) -> SplineResult<T> {
 
 fn too_large<T>(msg: String) -> SplineResult<T> {
     Err(SplineError::TooLarge(msg))
+}
+
+/// The opening's middle for the cap of a one-loop layout's kinks (module notes, λ across the
+/// opening): the mean of the loop's points `at`, [`FillPlan::boundary_at`]'s; `None` for no point
+/// or a mean that is not finite.
+fn opening_middle(at: &[Vec3]) -> Option<Vec3> {
+    let count = small(at.len());
+    let m = at.iter().fold(Vec3::ZERO, |acc, &p| acc + p) / count;
+    (count > 0.0 && m.is_finite()).then_some(m)
 }
 
 fn small(x: usize) -> f64 {
@@ -772,7 +799,9 @@ impl FillPlan {
     /// kinks has room for their inner points, the loop's points placed again after each raise (a
     /// split point between passed reflex vertices, whose stops sit on knots that do not scale with
     /// `n`, moves), then each smooth kink's `λ` is taken down to its column's mean speed where above
-    /// it. The plan and its loop's points, in [`Layout::boundary`]'s order.
+    /// it: across to the other loop, or in a layout of one loop to the opening's middle (module
+    /// notes, λ across the opening). The plan and its loop's points, in [`Layout::boundary`]'s
+    /// order.
     ///
     /// # Errors
     /// `Unsupported` where the room needs more than [`MAX_SPANS`] spans, naming the point and the
@@ -809,6 +838,29 @@ impl FillPlan {
                 }
                 let chord = at.get(near)?.dist(*at.get(far)?);
                 Some(chord / (small(count) * n))
+            })
+            .collect();
+        // one loop's layouts: a smooth kink's column runs to a star point, and its room is the
+        // way from the kink to the opening's middle (module notes, λ across the opening)
+        let middle = opening_middle(&at);
+        let reach = plan.layout.family.regions_to_middle();
+        let caps: Vec<Option<f64>> = caps
+            .into_iter()
+            .zip(&plan.kinks)
+            .map(|(cap, k)| {
+                if cap.is_some() || k.across.is_some() || !plan.smooth(k) {
+                    return cap;
+                }
+                let (Some(o), Some(c)) = (middle, reach) else {
+                    return None;
+                };
+                let v = plan
+                    .boundary_at
+                    .iter()
+                    .position(|b| *b == k.at)
+                    .and_then(|i| at.get(i))?;
+                let room = v.dist(o) / (c * n);
+                (room.is_finite() && room > 0.0).then_some(room)
             })
             .collect();
         for (k, cap) in plan.kinks.iter_mut().zip(caps) {

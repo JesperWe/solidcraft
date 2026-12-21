@@ -717,7 +717,11 @@ fn a_lid_on_a_pocket_rim_fills_the_pocket_solid() {
 /// star points of valence 3, one closed run. The 2 spans asked are raised to 3, the ring rule's
 /// least for the O-grid (`atlas_layout` notes: a line one square in from the centre is read `n + 2`
 /// lines apart across it, and a cubic's knots span 4). Each split point is at a quarter of the rim,
-/// its λ a quarter of the circumference over 3 spans, `2π·10/12`.
+/// a smooth kink, its λ the mean speed of its way to the opening's middle (`atlas_layout`'s notes,
+/// λ across the opening; design §4.2, rev 4.5): the middle is the mean of the four split points,
+/// the circle's centre, 10 from each, over the 1.5 regions × 3 spans of the column to it,
+/// `10 / 4.5`. (Before rev 4.5 it was the along speed, a quarter of the circumference over 3 spans,
+/// `2π·10/12 = 5.24`: a cell more than twice as deep as the hole has room for across.)
 ///
 /// Join off (§6.1): a sheet of its own; the target is not changed (nor split); every face of the
 /// sheet is generated, every edge new; its open edges lie on the rim: at eighths of each, the point
@@ -725,21 +729,6 @@ fn a_lid_on_a_pocket_rim_fills_the_pocket_solid() {
 /// record (§6.1, §10). Join on: the hole is open below, so the lid bounds no space with the plate
 /// and the stitch glues nothing to the solid's edges: refused, naming the rim's edge, with the tip
 /// to set Join off (R9, D3); the target is not changed.
-///
-/// Tangent (G1) on a curved neighbour (the owner's handle, reduced): a cylinder of radius
-/// `R = 25` about z, 220 tall, with a window cut through its side by a round bar across it (axis
-/// x, radius 25, centre y = 30, z = 110, its seams at z = 110 ± 25, y = 30, off the cylinder, so
-/// the window's rim is one closed edge with one vertex, on a traced curve read as its spline),
-/// the side copied out as a sheet of its own (offset 0, as the owner's Body4) and the window
-/// filled at G1, joined to it. The rim is an O-grid; its neighbour is no plane, cylinder ruling or
-/// parallel along the whole rim, so its field is sampled. The seam's normals agree within the
-/// kernel's angle floor (`ANG_TOL_DEG`, 0.5°) at every station: a sampled field read at stations
-/// even in the parameter under clamped uniform knots rang near the rim's one vertex, and the
-/// sheet folded back along the rim there (13.2° on this window; the owner's handle reported
-/// 140.7°). The fill
-/// stays within the window's sagitta of the cylinder: no point of its cage's hull (which holds
-/// the faces, positive weights) is farther from the axis than `R + s`, `s = R − 5 = 20` the
-/// depth of the window (the bar reaches down to y = 30 − 25 = 5, the chord across the cylinder).
 #[test]
 fn a_round_hole_fills_as_an_o_grid_beside_its_rim_and_is_refused_joined() {
     crate::test_corpus::rig_fixes();
@@ -765,7 +754,7 @@ fn a_round_hole_fills_as_an_o_grid_beside_its_rim_and_is_refused_joined() {
     let lambdas = assert_start(s);
     assert_eq!(lambdas.len(), 4);
     for l in lambdas {
-        assert!((l - 2.0 * PI * 10.0 / 12.0).abs() < 1e-6, "λ {l}");
+        assert!((l - 10.0 / 4.5).abs() < 1e-6, "λ {l}");
     }
     assert!(!made.join && !made.closed);
     assert!(made.pieces.is_empty() && made.glued.is_empty());
@@ -806,61 +795,236 @@ fn a_round_hole_fills_as_an_o_grid_beside_its_rim_and_is_refused_joined() {
         rec,
         "a refused join does not change the target"
     );
-    // G1 on a curved neighbour: the window in a cylinder's side, filled and joined to the side
-    let r = 25.0;
-    let bar: Vec<Profile> = [0.0, PI]
-        .map(|a| Profile::Arc {
-            center: [-40.0, 30.0, 110.0],
-            axis: [1.0, 0.0, 0.0],
-            reference: [0.0, 0.0, 1.0],
-            radius: 25.0,
-            start: a,
-            end: a + PI,
-        })
-        .to_vec();
-    let bar = extrude(&bar, [1.0, 0.0, 0.0], 80.0, 0.0, DraftCorner::Round, true).unwrap();
-    let tube = make_cylinder([0.0; 3], r, 220.0).unwrap();
-    let cut = boolean(tube, bar, BooleanOp::Subtract).unwrap().unwrap();
-    let (cut_rec, cut_order) = cut.to_record().unwrap();
-    let in_window = |p: [f64; 3]| p[1] > 0.0 && p[2] > 60.0 && p[2] < 160.0;
-    let side = (0..cut_rec.faces.len())
+}
+
+/// A window cut in a curved face: `base` less `tool`, the face of `base` that holds the window's
+/// rim (the first whose surface passes `is_base`) copied out as a sheet of its own (offset 0, as the
+/// owner's handle's Body4), and the window's rim on it: the sheet's edges whose vertices pass
+/// `keep`.
+fn window_sheet(
+    base: Body,
+    tool: Body,
+    is_base: &dyn Fn(&Surface) -> bool,
+    keep: &dyn Fn([f64; 3]) -> bool,
+) -> (Body, Vec<(usize, bool)>) {
+    let cut = boolean(base, tool, BooleanOp::Subtract).unwrap().unwrap();
+    let (rec, order) = cut.to_record().unwrap();
+    let face = (0..rec.faces.len())
         .find(|&f| {
-            matches!(cut_rec.faces[f].surface, Surface::Cylinder { .. })
-                && face_vertices(&cut_rec, f)
+            is_base(&rec.faces[f].surface)
+                && face_vertices(&rec, f)
                     .iter()
-                    .any(|&v| in_window(cut_rec.vertices[v as usize].point))
+                    .any(|&v| keep(rec.vertices[v as usize].point))
         })
         .unwrap();
     let tolerance = cut.tolerance().unwrap();
-    let (sheet, _) =
-        crate::offset::offset_surface(&cut, &cut_order, &[side], 0.0, tolerance).unwrap();
-    let sheet_rec = sheet.to_record().unwrap().0;
-    let window = edges_where(&sheet_rec, in_window);
-    assert_eq!(window.len(), 1, "one closed edge round the window");
-    let chain = rim_loops(&sheet_rec, &window).unwrap().rim;
-    let tangent = FillRim {
-        order: 1,
-        ..rim(&sheet, &chain)
-    };
-    let made = fill(&tangent, true).unwrap();
-    assert!(made.join && !made.glued.is_empty());
-    assert_eq!(made.filled.start.layout().family, Family::OGrid);
-    let [seam] = made.filled.sheet.seams.as_slice() else {
-        panic!("one side: {:?}", made.filled.sheet.seams)
-    };
-    assert!(
-        seam.angle <= solidcore::geom::tol::ANG_TOL_RAD,
-        "the fill meets the cylinder at {}°",
-        seam.angle.to_degrees()
+    let (sheet, _) = crate::offset::offset_surface(&cut, &order, &[face], 0.0, tolerance).unwrap();
+    let window = edges_where(&sheet.to_record().unwrap().0, keep);
+    let chain = rim_loops(&sheet.to_record().unwrap().0, &window)
+        .unwrap()
+        .rim;
+    (sheet, chain)
+}
+
+/// A round bar across x, from x = −40, 80 long, its profile `profile` in the plane x = −40.
+fn bar_across_x(profile: &[Profile]) -> Body {
+    extrude(
+        profile,
+        [1.0, 0.0, 0.0],
+        80.0,
+        0.0,
+        DraftCorner::Round,
+        true,
+    )
+    .unwrap()
+}
+
+/// An arc about `center` (axis x, angle 0 along z) of radius `r` from angle `a` to `b`.
+fn arc_about_x(center: [f64; 3], r: f64, a: f64, b: f64) -> Profile {
+    Profile::Arc {
+        center,
+        axis: [1.0, 0.0, 0.0],
+        reference: [0.0, 0.0, 1.0],
+        radius: r,
+        start: a,
+        end: b,
+    }
+}
+
+/// A window for [`fills_of_windows_in_curved_faces_continue_the_faces`]: its name, its sheet and
+/// rim, the face's radius, the window's sagitta, and the distance from the face's axis.
+type Window = (
+    &'static str,
+    Body,
+    Vec<(usize, bool)>,
+    f64,
+    f64,
+    Box<dyn Fn([f64; 3]) -> f64>,
+);
+
+/// Windows in curved faces filled at G1 and at G2, each joined to its face copied out as a sheet
+/// (the owner's handle, reduced). Each rim is one smooth loop, so each fill is an O-grid, its
+/// neighbour's field sampled or analytic. The windows:
+/// - a cylinder of radius `R = 25` about z, cut by a round bar across it (radius 25 about y = 30,
+///   z = 110; its seams off the cylinder, so the rim is one closed edge with one vertex);
+/// - the same cylinder cut by a long bar: a stadium of half-circles of radius 25 about z = 60 and
+///   z = 160 (a window 150 long, as the owner's);
+/// - the same cylinder cut by a pointed bar: a lens of two arcs of radius 125 about y = 30 ± 100,
+///   z = 110, its tips at z = 35 and 185 off the cylinder, so the window ends in narrow turns (the
+///   owner's tips);
+/// - a sphere of radius 40 cut by a cylinder of radius 20 about z: a cap;
+/// - a torus of radii 40 and 15 cut on its outside by a bar of radius 10 along the bisector of x
+///   and y.
+///
+/// **What is asserted.** Every seam's normals agree within the kernel's angle floor (`ANG_TOL_DEG`)
+/// at every station. And the fill **continues the face**: no sampled point of it lies farther from
+/// the face's axis (the sphere's centre, the torus's tube circle) than the face's own radius plus
+/// a tenth of the window's sagitta, its depth below the face's top across it: `R − 5 = 20` for the
+/// three cylinder windows (each bar reaches down to y = 5), `40 − √(40² − 20²) = 5.36` for the cap,
+/// `15 − √(15² − 10²) = 3.82` for the torus. The sagitta is the scale of the window's shape: a
+/// sheet that continues the face across it stays near the face's radius, while one that does not
+/// stands out by a good part of it or more. A tenth leaves room for a fill that only approximates
+/// the face (a T-spline cage, its interior from the start's energy, not the face's own surface).
+/// Before rev 4.5 (design §4.2) the G1 fills stood out by 0.59, 2.94, 1.61, 2.07 and 0.67 of
+/// their sagittas (round, long and pointed windows, cap, torus) and the G2 fills of the long and
+/// pointed windows and the cap by 0.26, 0.41 and 0.34: the split points' first cells as deep across
+/// as the rim's spans are long, and at G1 the start's rows straight along the face's tangent plane
+/// (`atlas_layout`'s notes, λ across the opening; `start_pass_two`). Now each lies within 0.05 of
+/// its sagitta. The points are the faces' own at a 13 × 13 grid of each: a sample, so the farthest
+/// point measured is at most the sheet's.
+///
+/// Before the sampled field's stations sat at their knots' Greville abscissae, the first window
+/// at G1 met the cylinder at 13.2° (the field rang near the rim's one vertex).
+#[test]
+fn fills_of_windows_in_curved_faces_continue_the_faces() {
+    crate::test_corpus::rig_fixes();
+    let tube_side = |s: &Surface| matches!(s, Surface::Cylinder { frame, .. } if frame.x_axis[2].abs() < 1e-9 && frame.y_axis[2].abs() < 1e-9);
+    let tube = || make_cylinder([0.0; 3], 25.0, 220.0).unwrap();
+    let on_tube = |lo: f64, hi: f64| move |p: [f64; 3]| p[1] > 0.0 && p[2] > lo && p[2] < hi;
+    let from_axis = |p: [f64; 3]| (p[0] * p[0] + p[1] * p[1]).sqrt();
+    let round =
+        bar_across_x(&[0.0, PI].map(|a| arc_about_x([-40.0, 30.0, 110.0], 25.0, a, a + PI)));
+    let long = bar_across_x(&[
+        arc_about_x([-40.0, 30.0, 160.0], 25.0, -PI / 2.0, PI / 2.0),
+        Profile::Line {
+            start: [-40.0, 5.0, 160.0],
+            end: [-40.0, 5.0, 60.0],
+        },
+        arc_about_x([-40.0, 30.0, 60.0], 25.0, PI / 2.0, 1.5 * PI),
+        Profile::Line {
+            start: [-40.0, 55.0, 60.0],
+            end: [-40.0, 55.0, 160.0],
+        },
+    ]);
+    // the lens: cos a = ±0.6, sin a = ±0.8 at its tips (125 · 0.6 = 75 along z, 125 · 0.8 = 100)
+    let tip = det::atan2(0.8, 0.6);
+    let pointed = bar_across_x(&[
+        arc_about_x([-40.0, 130.0, 110.0], 125.0, tip, PI - tip),
+        arc_about_x([-40.0, -70.0, 110.0], 125.0, PI + tip, 2.0 * PI - tip),
+    ]);
+    let (rr, rt) = (40.0f64, 15.0f64);
+    let d = [
+        std::f64::consts::FRAC_1_SQRT_2,
+        std::f64::consts::FRAC_1_SQRT_2,
+        0.0,
+    ];
+    let torus_bar = extrude(
+        &[0.0, PI].map(|a| Profile::Arc {
+            center: [40.0 * d[0], 40.0 * d[1], 0.0],
+            axis: d,
+            reference: [0.0, 0.0, 1.0],
+            radius: 10.0,
+            start: a,
+            end: a + PI,
+        }),
+        d,
+        30.0,
+        0.0,
+        DraftCorner::Round,
+        true,
+    )
+    .unwrap();
+    let mut windows: Vec<Window> = Vec::new();
+    for (name, bar, keep) in [
+        ("round", round, on_tube(60.0, 160.0)),
+        ("long", long, on_tube(20.0, 200.0)),
+        ("pointed", pointed, on_tube(20.0, 200.0)),
+    ] {
+        let (sheet, chain) = window_sheet(tube(), bar, &tube_side, &keep);
+        windows.push((name, sheet, chain, 25.0, 20.0, Box::new(from_axis)));
+    }
+    let (sheet, chain) = window_sheet(
+        crate::body::make_sphere([0.0; 3], rr).unwrap(),
+        make_cylinder([0.0; 3], 20.0, 60.0).unwrap(),
+        &|s: &Surface| matches!(s, Surface::Sphere { .. }),
+        &|p: [f64; 3]| p[2] > 30.0,
     );
-    let reach = r + (r - 5.0);
-    for f in &made.filled.sheet.faces {
-        for h in f.surface.homogeneous() {
-            let (x, y) = (h.x / h.w, h.y / h.w);
+    let cap = rr - (rr * rr - 20.0 * 20.0).sqrt();
+    windows.push((
+        "cap",
+        sheet,
+        chain,
+        rr,
+        cap,
+        Box::new(|p: [f64; 3]| (p[0] * p[0] + p[1] * p[1] + p[2] * p[2]).sqrt()),
+    ));
+    let (sheet, chain) = window_sheet(
+        crate::body::make_torus([0.0; 3], rr, rt).unwrap(),
+        torus_bar,
+        &|s: &Surface| matches!(s, Surface::Torus { .. }),
+        &|p: [f64; 3]| {
+            (p[0] + p[1]) * std::f64::consts::FRAC_1_SQRT_2 > 45.0 && p[2].abs() < rt - 0.1
+        },
+    );
+    windows.push((
+        "torus",
+        sheet,
+        chain,
+        rt,
+        rt - (rt * rt - 10.0 * 10.0).sqrt(),
+        Box::new(move |p: [f64; 3]| {
+            let rho = (p[0] * p[0] + p[1] * p[1]).sqrt() - rr;
+            (rho * rho + p[2] * p[2]).sqrt()
+        }),
+    ));
+    for (name, sheet, chain, radius, sagitta, from_face_axis) in &windows {
+        for order in [1, 2] {
+            let made = fill(
+                &FillRim {
+                    order,
+                    ..rim(sheet, chain)
+                },
+                true,
+            )
+            .unwrap();
+            assert!(made.join && !made.glued.is_empty(), "{name} G{order}");
+            assert_eq!(made.filled.start.layout().family, Family::OGrid, "{name}");
+            for seam in &made.filled.sheet.seams {
+                assert!(
+                    seam.angle <= solidcore::geom::tol::ANG_TOL_RAD,
+                    "{name} G{order}: the fill meets the face at {}°",
+                    seam.angle.to_degrees()
+                );
+            }
+            let mut farthest = 0.0f64;
+            for f in &made.filled.sheet.faces {
+                let [[u0, u1], [v0, v1]] = f.rect;
+                for i in 0..=12 {
+                    for j in 0..=12 {
+                        let (p, _, _) = f
+                            .surface
+                            .derivs([
+                                u0 + (u1 - u0) * f64::from(i) / 12.0,
+                                v0 + (v1 - v0) * f64::from(j) / 12.0,
+                            ])
+                            .unwrap();
+                        farthest = farthest.max(from_face_axis([p.x, p.y, p.z]));
+                    }
+                }
+            }
             assert!(
-                (x * x + y * y).sqrt() <= reach,
-                "the fill reaches {} from the axis, past R + s = {reach}",
-                (x * x + y * y).sqrt()
+                farthest <= radius + 0.1 * sagitta,
+                "{name} G{order}: the fill reaches {farthest} from the face's axis, past {radius} + {sagitta} / 10"
             );
         }
     }
@@ -868,7 +1032,10 @@ fn a_round_hole_fills_as_an_o_grid_beside_its_rim_and_is_refused_joined() {
 
 /// F1 (c = 3), joined onto a sheet and then closed (F35's second case, D16): the tube of an
 /// equilateral triangle of side 20 (its walls a sheet, open at both ends). Its top rim is a fan of
-/// three kites round a star point of valence 3, each side split at its middle: λ = 10 / 2. Joined:
+/// three kites round a star point of valence 3, each side split at its middle, a smooth kink: its λ
+/// the mean speed of its way to the opening's middle (rev 4.5), the centroid, `10/√3` from each
+/// side's middle, over the one region (2 spans) to the star point: `5/√3` (the along speed, 10/2,
+/// before). Joined:
 /// every break of the fill's sides becomes a vertex of the rim, each side's middle among them, so
 /// each rim edge is cut, and its pieces and the fill's boundary edges are glued one to one; the
 /// three walls are kept, the fill's faces generated; the bottom rim stays open (three open edges,
@@ -889,7 +1056,7 @@ fn a_triangle_fills_as_a_fan_of_three_joined_onto_its_tube_and_closes_it() {
     assert_eq!(valences(s), [3]);
     assert_eq!(s.sides.len(), 3);
     for l in assert_start(s) {
-        assert!((l - 5.0).abs() < 1e-9, "λ {l}");
+        assert!((l - 5.0 / 3f64.sqrt()).abs() < 1e-9, "λ {l}");
     }
     assert_attaches(&made.filled);
     assert!(made.join && !made.closed);

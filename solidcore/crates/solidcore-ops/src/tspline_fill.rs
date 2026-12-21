@@ -56,10 +56,21 @@
 //!    each edge's map affine; then `start_roles` (the frames following the inner row, each kink's
 //!    inner point at `e + λ b`, `b` the kernel's bisector, at a split point inside an edge the
 //!    in-plane normal of the edge's tangent there) and `start_solve`.
-//! 7. **Pass 2 and the sheet** ([`filled_sheet`]): where some edge asks G1 or G2, the attachment at
-//!    the asked orders (`attached_sheet_ordered`) locks and fits its rows from pass 1's free rows,
-//!    the start is solved again with those held (`locked_roles`), and the attachment made on it;
-//!    at G0 everywhere the attachment is made on pass 1's start. The body is not changed.
+//! 7. **Pass 2 and the sheet** ([`filled_sheet`]): where some edge asks G1 or G2, the attachment
+//!    (`attached_sheet_ordered`) locks and fits its rows from pass 1's free rows, the start is
+//!    solved again with those held (`locked_roles`), and the attachment made on it at the asked
+//!    orders; at G0 everywhere the attachment is made on pass 1's start. The body is not changed.
+//!    **Pass 2's rows at G2 where G1 is asked** (design §4.2, rev 4.5; [`start_pass_two`]): at G1
+//!    pass 2 held only the rim's tangent plane, its first row pass 1's free row turned into the
+//!    neighbour's tangent plane at full length, and the start solved round it ran straight out
+//!    along that plane before it turned: a filled window of a curved face rose off it (a 49 × 49
+//!    window in a cylinder of radius 25: 36.9 from the axis at G1, 25.4 at G2). Built at G2 the
+//!    rows also follow the neighbour's curvature, so the start continues the face; the attachment
+//!    is then made at the orders asked, and the seams are as G1 asks. Where that start cannot be
+//!    had (the G2 attachment refused or failed, or its attach rule would refine the cage past
+//!    the asked orders' rule, so the cage's points would not be the start's) the start is pass 2
+//!    at the asked orders, as before: the G2 rows only seed the shape, so they never turn a fill
+//!    into a refusal.
 //! 8. **The result** ([`fill`], milestone F1b; design §6): the sheet's faces made one record
 //!    ([`crate::tspline_sheet::sheet_record`]); with Join off that record is the result, a body of
 //!    its own. With Join on, the target's rim edges are split where the sheet's sides along them
@@ -555,10 +566,7 @@ pub fn fill_start_on(rim: &FillRim<'_>, cage: &TSpline) -> Result<(TSpline, Vec<
     if laid.sides.iter().all(|s| s.order == 0) {
         return Ok((start, roles));
     }
-    let ties = ties_of(&laid.record, &laid.sides);
-    let layouts: Vec<TieLayout> = laid.sides.iter().map(|s| s.layout.clone()).collect();
-    let orders: Vec<EdgeOrders> = laid.sides.iter().map(|s| s.orders.clone()).collect();
-    let (solved, roles, _) = pass_two(&start, &ties, &layouts, &orders)?;
+    let (solved, roles) = start_pass_two(&start, &laid.record, &laid.sides)?;
     if solved.points().len() != cage.points().len() {
         return Err(Error::Internal(
             "tspline_fill: the attachment refined a cage its rule had closed".into(),
@@ -1137,6 +1145,62 @@ fn pass_two(
     Ok((cage, roles, first))
 }
 
+/// Each side as pass 2 builds its rows (module notes, step 7): every link asked G1 at G2, the
+/// rest as asked; a side's orders listed only where its links' differ.
+fn start_sides(sides: &[FillSide]) -> Vec<FillSide> {
+    let up = |o: usize| if o == 1 { 2 } else { o };
+    sides
+        .iter()
+        .map(|s| {
+            let order = up(s.order);
+            let orders: EdgeOrders = s.orders.iter().map(|&(i, o)| (i, up(o))).collect();
+            let orders = if orders.iter().all(|&(_, o)| o == order) {
+                Vec::new()
+            } else {
+                orders
+            };
+            FillSide {
+                order,
+                orders,
+                ..s.clone()
+            }
+        })
+        .collect()
+}
+
+/// Pass 2 of the start on `start`, pass 1's (module notes, step 7): its rows at G2 where G1 is
+/// asked ([`start_sides`]), where the attach rule of those orders leaves the cage as the asked
+/// orders' rule does and the G2 attachment and solve succeed; else at the asked orders. The solved
+/// cage and its roles. A cancel is passed on, never taken for a failure of the G2 rows.
+fn start_pass_two(
+    start: &TSpline,
+    record: &Brep,
+    sides: &[FillSide],
+) -> Result<(TSpline, Vec<Role>)> {
+    let layouts: Vec<TieLayout> = sides.iter().map(|s| s.layout.clone()).collect();
+    let ordered = |list: &[FillSide]| -> Vec<(usize, Side, usize)> {
+        list.iter().map(|s| (s.chart, s.side, s.order)).collect()
+    };
+    let raised = start_sides(sides);
+    if raised.as_slice() != sides {
+        let ruled = |list: &[FillSide]| start.attach_rule_report(&ordered(list)).map(|r| r.0);
+        if matches!((ruled(&raised), ruled(sides)), (Ok(a), Ok(b)) if a == b) {
+            let ties = ties_of(record, &raised);
+            let orders: Vec<EdgeOrders> = raised.iter().map(|s| s.orders.clone()).collect();
+            match pass_two(start, &ties, &layouts, &orders) {
+                Ok((cage, roles, _)) => return Ok((cage, roles)),
+                Err(Error::Cancelled) => return Err(Error::Cancelled),
+                // the G2 rows only seed the start: the asked orders' pass 2 below
+                Err(_) => {}
+            }
+        }
+    }
+    let ties = ties_of(record, sides);
+    let orders: Vec<EdgeOrders> = sides.iter().map(|s| s.orders.clone()).collect();
+    let (cage, roles, _) = pass_two(start, &ties, &layouts, &orders)?;
+    Ok((cage, roles))
+}
+
 /// The rim's points at a side's stations (module notes, step 6), as G0 jets: the chain's vertices
 /// placed on the run by arc length between its stops, each edge's map affine; each point
 /// `place(link, t)` at the link curve's parameter `t` (its point in space; for Replace's ψ, the
@@ -1221,7 +1285,7 @@ pub fn filled_sheet(rim: &FillRim<'_>) -> Result<Filled> {
     let above_g0 = start.sides.iter().any(|s| s.order > 0);
     let ties = start.ties();
     let (cage, sheet) = if above_g0 {
-        let (cage, _, _) = pass_two(&start.cage, &ties, &layouts, &orders)?;
+        let (cage, _) = start_pass_two(&start.cage, &start.record, &start.sides)?;
         let sheet = attached_sheet_ordered(&cage, &ties, &layouts, &orders)?;
         (cage, sheet)
     } else {

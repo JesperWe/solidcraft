@@ -236,6 +236,28 @@ pub enum Family {
     Pieces(usize),
 }
 
+impl Family {
+    /// How many regions a smooth split point's column crosses from the loop to the opening's
+    /// middle, in a layout of one loop (`atlas_layout`'s module notes, λ across the opening): a
+    /// fan's star point is its middle (1); the O-grid's middle is the centre region's, half a
+    /// region past its star points, and the lens's the middle of the side its two star points
+    /// share, half a region past them (1.5). `None` where the rule does not apply: the corner ring
+    /// (refused before its atlas is built), one chart (no kink), a cut (its pieces' middles are not
+    /// the opening's) and the holes' layouts (their columns run to another loop).
+    #[must_use]
+    pub fn regions_to_middle(self) -> Option<f64> {
+        match self {
+            Family::Fan(_) => Some(1.0),
+            Family::OGrid | Family::Lens => Some(1.5),
+            Family::CornerRing
+            | Family::OneChart
+            | Family::Cut(_)
+            | Family::Ring
+            | Family::Pieces(_) => None,
+        }
+    }
+}
+
 /// A split point of a layout.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Split {
