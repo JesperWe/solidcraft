@@ -223,7 +223,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         .contract(&MARK)
         .output(output_schema_for::<TsplineEdited>)
         .params(
-            "feature: id|name of a T-spline Surface made by surface.tspline.fill; at: [x,y,z] a world point on a rim edge, the mark there or where a new one goes (the edge's point nearest it); as: corner|straight|none. corner makes the place a corner of the layout, and where the rim runs on smoothly a turn of the grid (a split point there: four on a round hole give a symmetric O-grid with a star point per bend); straight makes a corner of the rim straight; none takes the mark at `at` away. A mark changes the layout, so the fill is laid out again from its rim: its cage is the new start, and shaping it had is lost. Refused, in the kernel's words: a mark off the rim, two marks on one point, a layout the marks make that the kernel does not take.",
+            "feature: id|name of a T-spline Surface made by surface.tspline.fill; at: [x,y,z] a world point on a rim edge, the mark there or where a new one goes (the edge's point nearest it); as: corner|straight|none. corner makes the place a corner of the layout, and where the rim runs on smoothly a turn of the grid (a split point there: four on a round hole give a symmetric O-grid with a star point per bend); straight makes a corner of the rim straight; none takes the mark at `at` away; to?: [x,y,z] a world point on a rim edge to move the mark at `at` to, as one edit, `as` (corner or straight) what it makes there (where `at` has no mark, a turn or corner the layout chose, a new mark goes at `to`). A mark changes the layout, so the fill is laid out again from its rim: its cage is the new start, and shaping it had is lost. Refused, in the kernel's words: a mark off the rim, two marks on one point (a move onto another mark too), a layout the marks make that the kernel does not take.",
         ),
     CommandSpec::new("surface.tspline.join", "Join T-spline Fill", crate::checked!("surface.tspline.join", join))
         .icon("surface_tspline")
@@ -603,7 +603,36 @@ pub fn net(s: &Session, id: u64) -> Result<TsplineNet> {
                 .into(),
             })
             .collect(),
+        fill_rim: f
+            .fill
+            .iter()
+            .filter_map(|x| x.start.rim.as_ref())
+            .flat_map(|rim| rim_polylines(s, &before, &f, rim))
+            .map(|line| line.into_iter().map(world).collect())
+            .collect(),
     })
+}
+
+/// How far a rim edge's sample may stand off the edge between its points (mm): fine enough that
+/// a marker dragged along it stays on the edge as drawn.
+const RIM_SAG: f64 = 0.01;
+
+/// A fill's rim edges in the model before it (`before`), each found by its name as a rebuild finds
+/// it (each edge once), as points on its exact curve in the feature's frame: where the editor puts
+/// and drags marks. An edge no longer found, or not read, is left out; the build says why.
+fn rim_polylines(s: &Session, before: &solidcraft_doc::ModelState, f: &Found, rim: &Rim) -> Vec<Vec<Vec3>> {
+    let Ok(shown) = solidcraft_doc::state_in_frame(&s.doc, before, f.component) else { return Vec::new() };
+    let Some(b) = shown.body(&rim.body) else { return Vec::new() };
+    let mut found: Vec<usize> = Vec::with_capacity(rim.edges.len());
+    for (p, name) in rim.edges.iter().zip(&rim.edge_names) {
+        if let Ok(hit) = solidcraft_doc::naming::locate_edge(b, name, p.0)
+            && !found.contains(&hit.edge)
+        {
+            found.push(hit.edge);
+        }
+    }
+    let q = solidcraft_kernel::query::Query::of(&b.body);
+    found.into_iter().filter_map(|e| q.edge_points(e, RIM_SAG)).map(|points| points.into_iter().map(|(_, p)| p).collect()).collect()
 }
 
 /// The cage of `f` as the sheet shown is built, from the model just before it, with its locked
@@ -1522,8 +1551,8 @@ fn mark_class(word: &str) -> Option<MarkClass> {
     }
 }
 
-/// `surface.tspline.mark`: add a mark on a fill's rim where there is none, change the one there, or
-/// take it away (`none`). A mark changes the layout, so the fill is laid out again from its rim, its
+/// `surface.tspline.mark`: add a mark on a fill's rim where there is none, change the one there,
+/// take it away (`none`), or move it (`to`; a layout's own turn moved becomes a mark). A mark changes the layout, so the fill is laid out again from its rim, its
 /// cage the new start: shaping it had is lost (design D6), as filling the opening again loses it.
 fn mark(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "surface.tspline.mark";
@@ -1545,18 +1574,39 @@ fn mark(s: &mut Session, p: &Value) -> Result<Value> {
     let reach = 1e-4 * (1.0 + at.len());
     let mut corners = rim.corners.clone();
     let there = corners.iter().position(|c| c.at.0.dist(at) <= reach);
-    match (there, class) {
-        (Some(k), None) => {
-            corners.remove(k);
+    // A move (`to`): the mark at `at` goes there, or where `at` has none (a layout's own turn or
+    // corner), a new one does; named again by the edge at its new place, as a new mark is.
+    if let Some(to) = q.to {
+        let to = solidcraft_doc::apply_point(&f.to_frame, to.0);
+        if !to.is_finite() {
+            return Err(bad(cmd, "`to` must be a finite point"));
         }
-        (Some(k), Some(class)) => {
-            if let Some(c) = corners.get_mut(k) {
-                c.class = class;
+        let Some(class) = class else {
+            return Err(bad(cmd, "`to` moves a mark, so `as` must be corner or straight. Tip: leave `to` out to take the mark away"));
+        };
+        let reach = 1e-4 * (1.0 + to.len());
+        if corners.iter().enumerate().any(|(k, c)| Some(k) != there && c.at.0.dist(to) <= reach) {
+            return Err(bad(cmd, "There is a mark at `to` already: two marks can't share a point. Tip: move it somewhere else on the rim"));
+        }
+        let moved = RimCorner { edge_name: String::new(), at: Position(to), class };
+        match there.and_then(|k| corners.get_mut(k)) {
+            Some(c) => *c = moved,
+            None => corners.push(moved),
+        }
+    } else {
+        match (there, class) {
+            (Some(k), None) => {
+                corners.remove(k);
             }
-        }
-        (None, Some(class)) => corners.push(RimCorner { edge_name: String::new(), at: Position(at), class }),
-        (None, None) => {
-            return Err(bad(cmd, "There is no mark there to take away. Tip: give `at` as the mark's own point (the net's or the fill's layout)"));
+            (Some(k), Some(class)) => {
+                if let Some(c) = corners.get_mut(k) {
+                    c.class = class;
+                }
+            }
+            (None, Some(class)) => corners.push(RimCorner { edge_name: String::new(), at: Position(at), class }),
+            (None, None) => {
+                return Err(bad(cmd, "There is no mark there to take away. Tip: give `at` as the mark's own point (the net's or the fill's layout)"));
+            }
         }
     }
     if corners == rim.corners {

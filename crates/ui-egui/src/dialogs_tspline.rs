@@ -11,6 +11,9 @@
 //! it closes; Smoothness is how the fill meets the faces beside the rim (Tangent by default, D4),
 //! Spans the cage squares along each side of a region, and Join sews it into the body. Enter
 //! applies and Esc backs out, as in every tool; the kernel's refusal shows as the tool's message.
+//! The rim's markers (`tspline_rim`) show where the grid turns: a plain click on a picked rim edge
+//! marks it there, Ctrl or Shift+click unpicks the edge as in any pick, a marker drags along the
+//! rim, and its right-click makes it a corner, straight, or takes it away.
 //! Face replaces a picked face (`surface.tspline.replace`, design §7, §9.2): Smoothness is as the
 //! old face met its neighbours unless chosen, and once the preview has built, the panel says how
 //! closely the new surface follows the old face, in the design's unit.
@@ -19,6 +22,7 @@ use crate::{
     dialogs::{Kind, tool_body::ToolBody},
     selection::{EDGES, FACES, PLANAR_FACES, PLANES, SelInput, SelectionExt as _, items, point_value as pt},
     tool_form::Field,
+    tspline_rim::{self, Marker, Origin, RimDrag},
 };
 use serde_json::{Value, json};
 use solidcraft_engine::Sel;
@@ -75,11 +79,18 @@ pub struct Tspline {
     /// A replacement's spans along each side of a region.
     pub replace_spans: String,
     /// An Opening's marks on the rim, each a point and whether it makes a corner (else it makes a
-    /// corner straight): set by clicking the layout's markers ([`overlay`]).
+    /// corner straight): a click on a picked rim edge adds one ([`click`]), a marker's drag moves
+    /// it and its menu changes it ([`overlay`], [`set_mark`]).
     pub marks: Vec<(cad_values::Vec3, bool)>,
-    /// Mark Corners: while on, a click on a picked rim edge marks a corner there instead of
-    /// toggling the edge's pick.
-    pub marking: bool,
+    /// The marker under the pointer: what a right-click opens the menu of.
+    pub(crate) hover: Option<Marker>,
+    /// The marker the open menu is for.
+    pub(crate) menu: Option<Marker>,
+    /// The marker drag in progress.
+    pub(crate) drag: Option<RimDrag>,
+    /// The marks before the last change, until the preview answers for the new ones: where the
+    /// fill is refused with them, they go back ([`settle`]).
+    pub(crate) dropped: Option<Vec<(cad_values::Vec3, bool)>>,
 }
 
 impl Default for Tspline {
@@ -99,7 +110,10 @@ impl Default for Tspline {
             replace_order: 0,
             replace_spans: "4".into(),
             marks: Vec::new(),
-            marking: false,
+            hover: None,
+            menu: None,
+            drag: None,
+            dropped: None,
         }
     }
 }
@@ -132,11 +146,8 @@ pub fn rows(app: &SolveApp, host: &mut impl ToolBody, k: &mut Tspline, picks: &m
         *picks = inputs(k.start);
     }
     if k.start == OPENING {
-        // Mark Corners: the rim's picks hold still while clicks mark it.
-        if let Some(rim) = picks.first_mut() {
-            rim.accept = if k.marking { 0 } else { EDGES };
-        }
-        return opening_rows(app, host, k);
+        let rim_picked = picks.first().is_some_and(|i| !i.items.is_empty());
+        return opening_rows(app, host, k, rim_picked);
     }
     if k.start == FACE {
         return face_rows(app, host, k);
@@ -173,8 +184,9 @@ fn linear(k: &Tspline) -> bool {
     DEGREES.get(k.degree).is_some_and(|d| d.0 == 1)
 }
 
-/// An Opening's rows: Degree, Smoothness, Spans and Join; true when Enter was pressed in a field.
-fn opening_rows(app: &SolveApp, host: &mut impl ToolBody, k: &mut Tspline) -> bool {
+/// An Opening's rows: Degree, Smoothness, Spans and Join, and once the rim is picked, how to mark
+/// it; true when Enter was pressed in a field.
+fn opening_rows(app: &SolveApp, host: &mut impl ToolBody, k: &mut Tspline, rim_picked: bool) -> bool {
     let doc = &app.session.doc;
     let eval = |text: &str| doc.eval(text.trim(), ValueKind::Unitless).ok();
     let names: Vec<&str> = DEGREES.iter().map(|(_, id)| app.tr_by_id(id)).collect();
@@ -193,8 +205,11 @@ fn opening_rows(app: &SolveApp, host: &mut impl ToolBody, k: &mut Tspline) -> bo
         crate::tool_form::Control::Count { label: tr!(app, "ui.tspline.fill_spans"), value: &mut k.fill_spans, range: FILL_SPANS, evaluate: &eval },
     )]);
     enter |= host.show([Field::toggle("tspline_fill_join", tr!(app, "ui.tspline.fill_join"), &mut k.join)]);
-    // By message id, which the kit shows in the user's language (and the scenarios name).
-    host.show([Field::toggle("tspline_fill_marking", "ui.tspline.mark_corners", &mut k.marking).with_help(tr!(app, "ui.tspline.mark_corners_tip"))]);
+    // The rim's markers are on the canvas: the panel says what they do.
+    if rim_picked {
+        let hint = tr!(app, "ui.tspline.rim_marks_hint").to_string();
+        host.show([Field::hint("tspline_fill_marks", &hint)]);
+    }
     enter
 }
 
@@ -338,19 +353,10 @@ pub fn commands(app: &SolveApp, k: &Tspline, inputs: &[SelInput]) -> Result<Vec<
     Ok(vec![("surface.tspline".into(), params)])
 }
 
-/// Whether two marks are one place: within a hair, as a click on a marker gives the reply's point.
+/// Whether two marks are one place: within a hair, as a marker gives the mark's own point.
 fn same_place(a: cad_values::Vec3, b: cad_values::Vec3) -> bool {
     let d = a - b;
     d.x.abs().max(d.y.abs()).max(d.z.abs()) <= 1e-6 * (1.0 + a.x.abs().max(a.y.abs()).max(a.z.abs()))
-}
-
-/// What a click in an Opening finds: one of the form's own marks (by its place in the list), or a
-/// marker of the preview's layout (a corner's square, a split point's tick) at its point.
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Marker {
-    Mark(usize),
-    Corner(cad_values::Vec3),
-    Tick(cad_values::Vec3),
 }
 
 /// A point of the reply.
@@ -358,148 +364,227 @@ fn reply_point(v: &Value) -> Option<cad_values::Vec3> {
     Some(cad_values::Vec3::new(v.get(0)?.as_f64()?, v.get(1)?.as_f64()?, v.get(2)?.as_f64()?))
 }
 
-/// The marker of an Opening at screen point `p`: the form's own marks first, then the preview's
-/// layout's corners and split points.
-fn marker_at(app: &SolveApp, proj: &crate::viewport::Proj, d: &crate::dialogs::Dialog, p: egui::Pos2) -> Option<Marker> {
-    let Kind::Tspline(k) = &d.kind else { return None };
-    if k.start != OPENING {
-        return None;
-    }
-    let near = |c: cad_values::Vec3| proj.to_screen(c).filter(|s| s.is_finite()).is_some_and(|s| (s - p).length() <= LAYOUT_MARK + 3.0);
-    if let Some(i) = k.marks.iter().position(|(m, _)| near(*m)) {
-        return Some(Marker::Mark(i));
-    }
-    if !app.preview.active || app.preview.rolled_back {
-        return None;
-    }
-    let layout = app.preview.report.as_ref().and_then(|r| r.get("layout"))?;
-    let list = |key: &str| layout.get(key).and_then(Value::as_array).cloned().unwrap_or_default();
-    list("corners")
+/// The markers of an Opening or a Face on the canvas: the form's marks, and once a preview has
+/// built, its layout's corners and turns (step 3 design §9.2, from the reply the preview keeps,
+/// `crate::preview::PreviewState::report`).
+fn shown_markers(app: &SolveApp, proj: &crate::viewport::Proj, k: &Tspline) -> Vec<Marker> {
+    let layout = if app.preview.active && !app.preview.rolled_back { app.preview.report.as_ref().and_then(|r| r.get("layout")) } else { None };
+    let list = |key: &str| -> Vec<cad_values::Vec3> {
+        layout.and_then(|l| l.get(key)).and_then(Value::as_array).map(|a| a.iter().filter_map(reply_point).collect()).unwrap_or_default()
+    };
+    // The reply's own points: a degenerate corner is one of the corners, given again.
+    let touching: Vec<cad_values::Vec3> = layout
+        .and_then(|l| l.get("degenerate_corners"))
+        .and_then(Value::as_array)
+        .map(|a| a.iter().filter_map(|c| reply_point(c.get("at")?)).collect())
+        .unwrap_or_default();
+    let marks = if k.start == OPENING { k.marks.as_slice() } else { &[] };
+    tspline_rim::markers(proj, marks, &list("corners"), &touching, &list("split_points"))
+}
+
+/// The picked rim edges as the view draws them: each one's display polyline (world), what a
+/// marker drags along.
+fn rim_polylines(app: &SolveApp, d: &crate::dialogs::Dialog) -> Vec<Vec<cad_values::Vec3>> {
+    let st = crate::open_meshing::session_world(&app.session);
+    items(&d.inputs, 0)
         .iter()
-        .filter_map(reply_point)
-        .find(|c| near(*c))
-        .map(Marker::Corner)
-        .or_else(|| list("split_points").iter().filter_map(reply_point).find(|c| near(*c)).map(Marker::Tick))
+        .filter_map(|x| match x {
+            Sel::Edge { body, index, .. } => st.body(body)?.mesh().edges.get(*index).cloned(),
+            _ => None,
+        })
+        .collect()
 }
 
-/// The point on a picked rim edge at screen point `p` (the view's own pick there), while Mark
-/// Corners is on: where a click marks a corner.
-fn rim_point_at(app: &SolveApp, proj: &crate::viewport::Proj, d: &crate::dialogs::Dialog, p: egui::Pos2) -> Option<cad_values::Vec3> {
-    let Kind::Tspline(k) = &d.kind else { return None };
-    if k.start != OPENING || !k.marking {
-        return None;
-    }
-    let rim = items(&d.inputs, 0);
-    crate::viewport::pick(app, proj, p).iter().filter_map(crate::viewport::hit_sel).find_map(|x| match x {
-        Sel::Edge { body, index, point } if rim.iter().any(|r| matches!(r, Sel::Edge { body: b, index: i, .. } if *b == body && *i == index)) => {
-            Some(point)
-        }
+/// Whether `d` is an Opening whose rim takes marks now (not while OK computes).
+fn marking<'a>(app: &SolveApp, d: &'a crate::dialogs::Dialog) -> Option<&'a Tspline> {
+    match &d.kind {
+        Kind::Tspline(k) if k.start == OPENING && app.applying.is_none() => Some(k),
         _ => None,
-    })
-}
-
-/// Whether the pointer at `p` is on an Opening's layout marker: a click there marks the rim, so the
-/// view's own pick leaves it alone ([`crate::canvas::owns_pointer`]).
-pub(crate) fn owns_pointer(app: &SolveApp, proj: &crate::viewport::Proj, p: egui::Pos2) -> bool {
-    app.dialog.as_ref().is_some_and(|d| marker_at(app, proj, d, p).is_some() || rim_point_at(app, proj, d, p).is_some())
-}
-
-/// The side of a layout marker's square, and the half-length of a split point's tick, in points.
-const LAYOUT_MARK: f32 = 4.0;
-
-/// An Opening's layout on the canvas (step 3 design §9.2), from the preview's fill reply (the
-/// preview runs `surface.tspline.fill` off the window thread and keeps its reply,
-/// `crate::preview::PreviewState::report`): each corner of the rim a small square, a split point that
-/// lies on a rim vertex a tick, and a corner in the degenerate band (the fill only touches there)
-/// tinted, saying so when hovered. Split points inside an edge are not drawn: the reply does not
-/// place them. Nothing shows until a preview of the fill has built.
-pub(crate) fn overlay(app: &SolveApp, ui: &egui::Ui, painter: &egui::Painter, proj: &crate::viewport::Proj, d: &mut crate::dialogs::Dialog) {
-    // A click in an Opening marks the rim: on a mark it cycles it, corner to straight to none; on
-    // a corner's square it makes the corner straight; on a split point's tick it makes a corner
-    // there; with Mark Corners on, on a picked rim edge it marks a corner at the point clicked. The
-    // preview lays the rim out again with the marks.
-    let clicked = ui.input(|i| i.pointer.primary_clicked().then(|| i.pointer.interact_pos()).flatten());
-    let marker = clicked.and_then(|p| marker_at(app, proj, d, p));
-    let on_rim = clicked.filter(|_| marker.is_none()).and_then(|p| rim_point_at(app, proj, d, p));
-    if let Kind::Tspline(k) = &mut d.kind
-        && k.start == OPENING
-    {
-        match (marker, on_rim) {
-            (Some(Marker::Mark(i)), _) => match k.marks.get(i).map(|(_, corner)| *corner) {
-                Some(true) => {
-                    if let Some(m) = k.marks.get_mut(i) {
-                        m.1 = false;
-                    }
-                }
-                Some(false) => {
-                    k.marks.remove(i);
-                }
-                None => {}
-            },
-            (Some(Marker::Corner(at)), _) => k.marks.push((at, false)),
-            (Some(Marker::Tick(at)), _) => k.marks.push((at, true)),
-            (None, Some(at)) if !k.marks.iter().any(|(m, _)| same_place(*m, at)) => k.marks.push((at, true)),
-            _ => {}
-        }
     }
-    let Kind::Tspline(k) = &d.kind else { return };
-    if !(k.start == OPENING || k.start == FACE) || !app.preview.active || app.preview.rolled_back {
+}
+
+/// A click in the view while an Opening is open, before the view picks with it: on a rim marker it
+/// is the marker's (a turn the layout chose becomes a mark; a mark drags, and its right-click has
+/// the menu), and a plain click on a rim edge already picked marks the rim at the point clicked
+/// (`hit`, the view's own edge pick under the pointer, at its point there). Any other click picks
+/// as always: an edge not yet picked is picked, and the selection's add or toggle keys (Ctrl or
+/// Shift) on a picked edge unpick it. Whether the click was taken.
+pub(crate) fn click(app: &mut SolveApp, proj: &crate::viewport::Proj, p: egui::Pos2, hit: Option<&crate::viewport::Hit>, add: bool) -> bool {
+    let Some(d) = app.dialog.as_ref() else { return false };
+    let Some(k) = marking(app, d) else { return false };
+    let markers = shown_markers(app, proj, k);
+    if let Some(n) = tspline_rim::under(proj, &markers, p) {
+        // A turn the layout chose is pinned as a mark there; a mark or a rim corner keeps the
+        // click (it drags, and right-clicks for its menu).
+        if let Some(m) = markers.get(n).copied().filter(|m| m.origin == Origin::Turn) {
+            set_mark(app, m, "corner");
+        }
+        return true;
+    }
+    if add {
+        return false;
+    }
+    let Some(crate::viewport::Hit::Edge { body, index, point, .. }) = hit else { return false };
+    let rim = items(&d.inputs, 0);
+    if !rim.iter().any(|r| matches!(r, Sel::Edge { body: b, index: i, .. } if b == body && i == index)) {
+        return false;
+    }
+    let at = *point;
+    let taken = tspline_rim::taken(proj, &k.marks, None, at);
+    if taken {
+        let words = tr!(app, "ui.tspline.rim_mark_taken").to_string();
+        app.set_status(words, true);
+        return true;
+    }
+    if let Some(Kind::Tspline(k)) = app.dialog.as_mut().map(|d| &mut d.kind) {
+        k.dropped = Some(k.marks.clone());
+        k.marks.push((at, true));
+    }
+    true
+}
+
+/// Whether the pointer at `p` is on an Opening's rim marker, or one is being dragged: the marker
+/// takes it before the view's navigation ([`crate::canvas::owns_pointer`]).
+pub(crate) fn owns_pointer(app: &SolveApp, proj: &crate::viewport::Proj, p: egui::Pos2) -> bool {
+    let Some(d) = app.dialog.as_ref() else { return false };
+    let Some(k) = marking(app, d) else { return false };
+    k.drag.is_some() || tspline_rim::under(proj, &shown_markers(app, proj, k), p).is_some()
+}
+
+/// A right-click on an Opening's rim marker: its menu (Corner, Straight, Remove). False elsewhere.
+pub(crate) fn open_menu(app: &mut SolveApp, at: egui::Pos2) -> bool {
+    let Some(Kind::Tspline(k)) = app.dialog.as_mut().map(|d| &mut d.kind) else { return false };
+    if k.start != OPENING {
+        return false;
+    }
+    let Some(m) = k.hover else { return false };
+    k.menu = Some(m);
+    crate::context_menu::open_for(app, at, crate::context_menu::Target::TsplineRimMark);
+    true
+}
+
+/// The marker menu's row for an Opening: `corner` or `straight` makes the place a mark of that
+/// kind (a layout's turn or corner becomes one), `none` takes the mark away. The preview lays the
+/// rim out again; where it is refused, the marks go back ([`settle`]).
+pub(crate) fn set_mark(app: &mut SolveApp, m: Marker, word: &str) {
+    let Some(Kind::Tspline(k)) = app.dialog.as_mut().map(|d| &mut d.kind) else { return };
+    let before = k.marks.clone();
+    let there = k.marks.iter().position(|(at, _)| same_place(*at, m.at));
+    match (there, word) {
+        (Some(i), "none") => {
+            k.marks.remove(i);
+        }
+        (Some(i), word) => {
+            if let Some(mark) = k.marks.get_mut(i) {
+                mark.1 = word == "corner";
+            }
+        }
+        // A rim corner is a corner already: only Straight marks it.
+        (None, "straight") => k.marks.push((m.at, false)),
+        (None, "corner") if m.origin == Origin::Turn => k.marks.push((m.at, true)),
+        _ => {}
+    }
+    if k.marks != before {
+        k.dropped = Some(before);
+    }
+    k.menu = None;
+}
+
+/// The preview's answer to the marks' last change, once it has one: where the fill is refused
+/// with them, they go back as they were and the reason shows on the status line, as a refused
+/// command's does. Another change since, or no preview, forgets it.
+fn settle(app: &mut SolveApp, k: &mut Tspline, enabled: bool) {
+    let Some(before) = k.dropped.as_ref() else { return };
+    if !enabled {
+        k.dropped = None;
         return;
     }
-    let Some(layout) = app.preview.report.as_ref().and_then(|r| r.get("layout")) else { return };
-    let t = solidcraft_theme::Tokens::get();
-    let point =
-        |v: &Value| -> Option<cad_values::Vec3> { Some(cad_values::Vec3::new(v.get(0)?.as_f64()?, v.get(1)?.as_f64()?, v.get(2)?.as_f64()?)) };
-    let screen = |p: cad_values::Vec3| proj.to_screen(p).filter(|s| s.is_finite());
-    let list = |key: &str| layout.get(key).and_then(Value::as_array).cloned().unwrap_or_default();
-    // The reply's own points: a degenerate corner is one of the corners, given again.
-    let touching: Vec<cad_values::Vec3> = list("degenerate_corners").iter().filter_map(|c| point(c.get("at")?)).collect();
-    let pointer = ui.input(|i| i.pointer.hover_pos());
-    let mut tip = false;
-    for (n, c) in list("corners").iter().filter_map(point).enumerate() {
-        let Some(at) = screen(c) else { continue };
-        let tinted = touching.contains(&c);
-        let r = LAYOUT_MARK;
-        let square = vec![at + egui::vec2(-r, -r), at + egui::vec2(r, -r), at + egui::vec2(r, r), at + egui::vec2(-r, r)];
-        let fill = if tinted { t.warning } else { t.surface_accent };
-        painter.add(egui::Shape::convex_polygon(square, fill, egui::Stroke::new(1.0, t.viewport_top)));
-        crate::scenario::publish_handle(&format!("tspline_fill:corner:{n}"), at);
-        if tinted && pointer.is_some_and(|p| (p - at).length() <= r + 3.0) {
-            tip = true;
+    let Some(answer) = app.preview.answer() else { return };
+    let why = answer.err().map(str::to_string);
+    let before = before.clone();
+    k.dropped = None;
+    if let Some(why) = why {
+        k.marks = before;
+        let words = tr!(app, "ui.tspline.rim_mark_refused", reason = &why).to_string();
+        app.set_status(words, true);
+    }
+}
+
+/// An Opening's rim markers on the canvas, over the rim (and a Face's layout markers): the form's
+/// marks filled, the layout's corners and turns hollow (a corner where the fill only touches in the
+/// warning colour). A mark or a turn drags along the picked rim edges and becomes a mark where it
+/// is let go; a hovered marker says what it does. Nothing of the layout shows until a preview of
+/// the fill has built.
+pub(crate) fn overlay(app: &mut SolveApp, ui: &egui::Ui, painter: &egui::Painter, proj: &crate::viewport::Proj, d: &mut crate::dialogs::Dialog) {
+    let enabled = d.preview_enabled;
+    if let Kind::Tspline(k) = &mut d.kind {
+        settle(app, k, enabled);
+    }
+    let Kind::Tspline(k) = &d.kind else { return };
+    if !(k.start == OPENING || k.start == FACE) {
+        return;
+    }
+    let markers = shown_markers(app, proj, k);
+    let Some(k) = marking(app, d) else {
+        // A Face's layout, or OK computing: shown, not handled.
+        tspline_rim::draw(painter, proj, &markers, None, None, "tspline_fill:");
+        if let Kind::Tspline(k) = &mut d.kind {
+            k.hover = None;
+            k.drag = None;
         }
-    }
-    for (n, c) in list("split_points").iter().filter_map(point).enumerate() {
-        let Some(at) = screen(c) else { continue };
-        let r = LAYOUT_MARK;
-        painter.line_segment([at + egui::vec2(-r, r), at + egui::vec2(r, -r)], egui::Stroke::new(2.0, t.surface_accent));
-        crate::scenario::publish_handle(&format!("tspline_fill:split:{n}"), at);
-    }
-    // The form's own marks: a corner filled, a straight one hollow, drawn over the layout's markers
-    // (they show before the preview has laid the rim out with them).
-    for (n, (m, corner)) in k.marks.iter().enumerate() {
-        let Some(at) = screen(*m) else { continue };
-        let stroke = egui::Stroke::new(1.5, t.sel_vertex);
-        if *corner {
-            painter.circle(at, LAYOUT_MARK, t.sel_vertex, egui::Stroke::new(1.0, t.viewport_top));
-        } else {
-            painter.circle_stroke(at, LAYOUT_MARK, stroke);
+        return;
+    };
+    let rim = rim_polylines(app, d);
+    let (pointer, press) = ui.input(|i| (i.pointer.hover_pos(), i.pointer.primary_down().then(|| i.pointer.press_origin()).flatten()));
+    let hovered = if k.drag.is_none() { press.or(pointer).and_then(|p| tspline_rim::under(proj, &markers, p)) } else { None };
+    let id = egui::Id::unique("sc_tspline_fill_rim_drag");
+    let (drag, moved, escaped) = tspline_rim::drag(ui, proj, id, &markers, &rim, k.drag, hovered);
+    // Where a plain click would mark the rim: the rim point under the pointer, off the markers.
+    let ghost = match (drag, hovered, pointer) {
+        (None, None, Some(p)) if !ui.input(|i| i.pointer.any_down()) => {
+            tspline_rim::nearest_on_rim(proj, &rim, p).filter(|(_, off)| *off <= tspline_rim::RIM_REACH).map(|(at, _)| at)
         }
-        crate::scenario::publish_handle(&format!("tspline_fill:mark:{n}"), at);
+        _ => None,
+    };
+    if let Some(at) = ghost {
+        tspline_rim::draw_ghost(painter, proj, at);
     }
-    // A marker says it marks the rim; a corner where the fill only touches says that too.
-    let on_marker = k.start == OPENING && pointer.is_some_and(|p| marker_at(app, proj, d, p).is_some());
-    if (tip || on_marker) && !ui.input(|i| i.pointer.any_down()) {
-        let id = egui::Id::unique("tspline_fill_touch_tip");
-        let shown = egui::Tooltip::always_open(ui.ctx().clone(), painter.layer_id(), id, egui::PopupAnchor::Pointer);
-        let touch = tr!(app, "ui.tspline.fill_touch_corner").to_string();
-        let mark = tr!(app, "ui.tspline.mark_tip").to_string();
-        let words = match (tip, on_marker) {
-            (true, true) => format!("{touch}\n{mark}"),
-            (true, false) => touch,
-            _ => mark,
+    tspline_rim::draw(painter, proj, &markers, hovered, drag.as_ref(), "tspline_fill:");
+    if let Some(m) = hovered.and_then(|n| markers.get(n)).filter(|_| drag.is_none() && !ui.input(|i| i.pointer.any_down())) {
+        let words = tspline_rim::tip_words(app, *m);
+        tspline_rim::show_tip(ui, painter, egui::Id::unique("tspline_fill_marker_tip"), "tspline_fill:touch_tip", words);
+    }
+    // A drop on another mark is refused here, and the marker snaps back.
+    let refused = moved.is_some_and(|g| {
+        let besides = match g.from.origin {
+            Origin::Mark { .. } => Some(g.from.at),
+            _ => None,
         };
-        if let Some(shown) = crate::ui_kit::Container::show_tooltip(id, shown, |ui| ui.label(words)) {
-            crate::scenario::publish_rect("tspline_fill:touch_tip", shown.response.rect);
+        tspline_rim::taken(proj, &k.marks, besides, g.to)
+    });
+    if escaped {
+        app.esc_handled = true;
+    }
+    if refused {
+        let words = tr!(app, "ui.tspline.rim_mark_taken").to_string();
+        app.set_status(words, true);
+    }
+    let hover = hovered.and_then(|n| markers.get(n).copied());
+    let Kind::Tspline(k) = &mut d.kind else { return };
+    k.drag = drag;
+    k.hover = hover;
+    let Some(g) = moved.filter(|_| !refused) else { return };
+    let before = k.marks.clone();
+    match g.from.origin {
+        Origin::Mark { .. } => {
+            if let Some(mark) = k.marks.iter_mut().find(|(at, _)| same_place(*at, g.from.at)) {
+                mark.0 = g.to;
+            }
         }
+        // A layout's turn let go elsewhere: a mark there.
+        _ => k.marks.push((g.to, true)),
+    }
+    if k.marks != before {
+        k.dropped = Some(before);
     }
 }

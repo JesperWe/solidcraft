@@ -49,6 +49,11 @@
 //! rings or the point itself picked, the menu offers Split Round Star Point and Merge Round Star
 //! Point: the split or merge of one square of its rings, which the command takes as the rings
 //! round the star point (step 2 design §6.1, §8.3).
+//!
+//! A fill's rim has its markers (`tspline_rim`), as in the Opening tool: a plain click on the rim
+//! marks it there, a mark or a turn of the grid drags along the rim, and a marker's right-click
+//! makes it a corner, straight, or takes it away (`surface.tspline.mark`, which lays the fill out
+//! again: shaping is lost).
 
 use std::collections::{BTreeSet, HashMap};
 
@@ -68,6 +73,7 @@ use crate::{
     SolveApp,
     dialogs::{Dialog, Kind},
     selection::{SelInput, SelectionExt as _},
+    tspline_rim::{self, Marker, RimDrag},
     viewport::{Hit, Proj},
 };
 
@@ -276,6 +282,8 @@ pub struct Net {
     fill_ticks: Vec<Vec3>,
     /// A fill's marks on its rim, each a point and whether it makes a corner (else straight).
     fill_marks: Vec<(Vec3, bool)>,
+    /// A fill's rim edges as display polylines: what its markers drag along and a click marks.
+    fill_rim: Vec<Vec<Vec3>>,
 }
 
 /// An attached side's continuity band as the net lists it (the thin band design).
@@ -348,6 +356,12 @@ pub struct Edit {
     pub weighting: Option<WeightDrag>,
     /// Where a press on a locked point was, while its tip shows (the pointer still there).
     pub locked_tip: Option<Pos2>,
+    /// A fill's rim marker drag in progress, drawn where it is until it is let go.
+    pub(crate) rim_drag: Option<RimDrag>,
+    /// The fill's rim marker under the pointer: what a right-click opens the menu of.
+    pub(crate) mark_hover: Option<Marker>,
+    /// The fill's rim marker the open menu is for.
+    pub(crate) menu_mark: Option<Marker>,
     /// Which opening of the editor this is: the triad's id carries it, so a gesture a closed
     /// editor left behind never resumes in a later one.
     pub opening: u64,
@@ -407,6 +421,9 @@ pub fn open(app: &mut SolveApp, feature: u64) {
         dragging: None,
         weighting: None,
         locked_tip: None,
+        rim_drag: None,
+        mark_hover: None,
+        menu_mark: None,
         opening,
         net: Net::default(),
     };
@@ -525,6 +542,7 @@ fn refresh(app: &SolveApp, e: &mut Edit) {
         fill_corners: n.fill_layout.as_ref().map(|l| l.corners.iter().map(|p| v(*p)).collect()).unwrap_or_default(),
         fill_ticks: n.fill_layout.as_ref().map(|l| l.split_points.iter().map(|p| v(*p)).collect()).unwrap_or_default(),
         fill_marks: n.fill_marks.iter().map(|m| (v(m.at), m.class == "corner")).collect(),
+        fill_rim: n.fill_rim.iter().map(|line| line.iter().map(|p| v(*p)).collect()).collect(),
     };
     if net.points.len() != e.net.points.len() || net.lines.len() != e.net.lines.len() || net.squares.len() != e.net.squares.len() {
         e.points.clear();
@@ -905,6 +923,7 @@ fn hovered(app: &SolveApp) -> Option<Pick> {
 /// Draw the cage and the triad, and move the points when a drag ends.
 pub(crate) fn canvas(app: &mut SolveApp, ui: &mut egui::Ui, painter: &egui::Painter, proj: &Proj, d: &mut Dialog) {
     let hover = hovered(app);
+    let shown_triad = triad(app, d);
     let Kind::TsplineEdit(e) = &mut d.kind else { return };
     refresh(app, e);
     let t = Tokens::get();
@@ -993,7 +1012,10 @@ pub(crate) fn canvas(app: &mut SolveApp, ui: &mut egui::Ui, painter: &egui::Pain
     }
     chain_edge_marks(app, ui, painter, proj, e, hover);
     band_strips(app, ui, painter, proj, e);
-    let marked = fill_markers(app, ui, painter, proj, e);
+    let (marked, escaped) = rim_marks(app, ui, painter, proj, e, shown_triad.as_ref());
+    if escaped {
+        app.esc_handled = true;
+    }
     later_tip(app, ui, painter, e);
     let feature = e.feature;
     weight_rings(app, ui, painter, proj, d);
@@ -1025,57 +1047,116 @@ pub(crate) fn canvas(app: &mut SolveApp, ui: &mut egui::Ui, painter: &egui::Pain
     }
 }
 
-/// A fill's marker under screen point `p`: a mark (its point and whether it makes a corner), else
-/// a layout corner's square, else a split point's tick, each with what a click asks
-/// `surface.tspline.mark` for there: a mark cycles corner → straight → none, a corner's square
-/// becomes straight, a tick becomes a corner.
-fn fill_marker_at(e: &Edit, proj: &Proj, p: Pos2) -> Option<(Vec3, &'static str)> {
-    let near = |c: Vec3| screen(proj, c).is_some_and(|s| (s - p).length() <= FILL_MARK + 3.0);
-    if let Some(&(at, corner)) = e.net.fill_marks.iter().find(|(m, _)| near(*m)) {
-        return Some((at, if corner { "straight" } else { "none" }));
-    }
-    if let Some(&at) = e.net.fill_corners.iter().find(|c| near(**c)) {
-        return Some((at, "straight"));
-    }
-    e.net.fill_ticks.iter().find(|c| near(**c)).map(|&at| (at, "corner"))
+/// A fill's rim markers (`tspline_rim`): its marks, and its layout's corners and turns as built.
+fn fill_markers(proj: &Proj, e: &Edit) -> Vec<Marker> {
+    tspline_rim::markers(proj, &e.net.fill_marks, &e.net.fill_corners, &[], &e.net.fill_ticks)
 }
 
-/// The half-size of a fill's layout markers in the cage editor (screen points).
-const FILL_MARK: f32 = 4.0;
+/// Whether screen point `p` is free of the triad and the weight rings, which come first.
+fn under_marks(e: &Edit, proj: &Proj, shown_triad: Option<&crate::gizmo::Triad>, p: Pos2) -> bool {
+    !shown_triad.is_some_and(|t| crate::gizmo::contains_pointer(proj, t, p)) && ring_under(e, proj, p).is_none()
+}
 
-/// A fill's layout markers in the cage editor: its corners as squares, its split points as ticks,
-/// its marks as dots (a corner filled, a straight one hollow); a click on one gives the mark
-/// command's parameters ([`fill_marker_at`]).
-fn fill_markers(app: &SolveApp, ui: &egui::Ui, painter: &egui::Painter, proj: &Proj, e: &Edit) -> Option<Value> {
-    let t = Tokens::get();
-    let r = FILL_MARK;
-    for (n, c) in e.net.fill_corners.iter().enumerate() {
-        let Some(at) = screen(proj, *c) else { continue };
-        let square = vec![at + egui::vec2(-r, -r), at + egui::vec2(r, -r), at + egui::vec2(r, r), at + egui::vec2(-r, r)];
-        painter.add(Shape::convex_polygon(square, t.surface_accent, Stroke::new(1.0, t.viewport_top)));
-        crate::scenario::publish_handle(&format!("tspline:fill_corner:{n}"), at);
+/// A fill's rim markers in the cage editor, over the rim: its marks filled, its layout's corners
+/// and turns hollow. A mark or a turn drags along the rim; let go, it is moved there (a turn
+/// becomes a mark) with `surface.tspline.mark`'s `to`, one Undo step, and a refusal leaves it where
+/// it was. A hovered marker says what it does; over the rim, a hollow marker shows where a click
+/// marks it ([`rim_click`]). Gives the mark command's parameters for a release, and whether
+/// Escape dropped a drag.
+fn rim_marks(
+    app: &SolveApp,
+    ui: &egui::Ui,
+    painter: &egui::Painter,
+    proj: &Proj,
+    e: &mut Edit,
+    shown_triad: Option<&crate::gizmo::Triad>,
+) -> (Option<Value>, bool) {
+    if app.applying.is_some() || e.stage.is_some() {
+        e.rim_drag = None;
+        e.mark_hover = None;
+        return (None, false);
     }
-    for (n, c) in e.net.fill_ticks.iter().enumerate() {
-        let Some(at) = screen(proj, *c) else { continue };
-        painter.line_segment([at + egui::vec2(-r, r), at + egui::vec2(r, -r)], Stroke::new(2.0, t.surface_accent));
-        crate::scenario::publish_handle(&format!("tspline:fill_tick:{n}"), at);
+    let markers = fill_markers(proj, e);
+    let (pointer, press) = ui.input(|i| (i.pointer.hover_pos(), i.pointer.primary_down().then(|| i.pointer.press_origin()).flatten()));
+    let hovered = match e.rim_drag {
+        None => press.or(pointer).filter(|p| under_marks(e, proj, shown_triad, *p)).and_then(|p| tspline_rim::under(proj, &markers, p)),
+        Some(_) => None,
+    };
+    let id = egui::Id::unique("sc_tspline_rim_drag").with(e.opening);
+    let (drag, moved, escaped) = tspline_rim::drag(ui, proj, id, &markers, &e.net.fill_rim, e.rim_drag, hovered);
+    let idle = drag.is_none() && !ui.input(|i| i.pointer.any_down());
+    if let Some(p) = pointer.filter(|p| idle && hovered.is_none() && under_marks(e, proj, shown_triad, *p))
+        && let Some((at, _)) = tspline_rim::nearest_on_rim(proj, &e.net.fill_rim, p).filter(|(_, off)| *off <= tspline_rim::RIM_REACH)
+    {
+        tspline_rim::draw_ghost(painter, proj, at);
     }
-    for (n, (m, corner)) in e.net.fill_marks.iter().enumerate() {
-        let Some(at) = screen(proj, *m) else { continue };
-        if *corner {
-            painter.circle(at, r, t.sel_vertex, Stroke::new(1.0, t.viewport_top));
-        } else {
-            painter.circle_stroke(at, r, Stroke::new(1.5, t.sel_vertex));
+    tspline_rim::draw(painter, proj, &markers, hovered, drag.as_ref(), "tspline:fill_");
+    if let Some(m) = hovered.and_then(|n| markers.get(n)).filter(|_| idle && e.locked_tip.is_none()) {
+        tspline_rim::show_tip(ui, painter, egui::Id::unique("sc_tspline_fill_mark_tip"), "tspline:fill_mark_tip", tspline_rim::tip_words(app, *m));
+    }
+    e.rim_drag = drag;
+    e.mark_hover = hovered.and_then(|n| markers.get(n).copied());
+    let params = moved.map(|g| {
+        let to = [g.to.x, g.to.y, g.to.z];
+        match g.from.origin {
+            tspline_rim::Origin::Mark { corner } => {
+                let at = g.from.at;
+                json!({"feature": e.feature, "at": [at.x, at.y, at.z], "to": to, "as": if corner { "corner" } else { "straight" }})
+            }
+            // A turn the layout chose, let go elsewhere: a corner mark there.
+            _ => json!({"feature": e.feature, "at": to, "as": "corner"}),
         }
-        crate::scenario::publish_handle(&format!("tspline:fill_mark:{n}"), at);
+    });
+    (params, escaped)
+}
+
+/// A plain click in the view on a fill's rim in the cage editor, off its markers, the triad and
+/// the weight rings: a corner mark there (where the rim runs on smoothly, the grid turns there),
+/// with `surface.tspline.mark`; a click on a turn the layout chose pins it as a mark. A click on a
+/// mark or a rim corner is theirs (they drag, and right-click for their menu). Whether the click
+/// was taken; Ctrl or Shift+click picks the cage as always.
+pub(crate) fn rim_click(app: &mut SolveApp, proj: &Proj, p: Pos2, add: bool) -> bool {
+    let Some(d) = app.dialog.as_ref() else { return false };
+    let Some(e) = edit(d) else { return false };
+    if add || app.applying.is_some() || e.stage.is_some() || !under_marks(e, proj, triad(app, d).as_ref(), p) {
+        return false;
     }
-    let pointer = ui.input(|i| i.pointer.hover_pos());
-    if pointer.and_then(|p| fill_marker_at(e, proj, p)).is_some() && !ui.input(|i| i.pointer.any_down()) {
-        pointer_tip(ui, painter, egui::Id::unique("sc_tspline_fill_mark_tip"), "tspline:fill_mark_tip", tr!(app, "ui.tspline.mark_tip").to_string());
+    let markers = fill_markers(proj, e);
+    let at = match tspline_rim::under(proj, &markers, p).and_then(|n| markers.get(n)) {
+        Some(m) if m.origin == tspline_rim::Origin::Turn => m.at,
+        Some(_) => return true,
+        None => match tspline_rim::nearest_on_rim(proj, &e.net.fill_rim, p).filter(|(_, off)| *off <= tspline_rim::RIM_REACH) {
+            Some((at, _)) => at,
+            None => return false,
+        },
+    };
+    let params = json!({"feature": e.feature, "at": [at.x, at.y, at.z], "as": "corner"});
+    run(app, MARK, params);
+    true
+}
+
+/// A right-click on a fill's rim marker in the cage editor: the marker's menu (Corner, Straight,
+/// Remove). False elsewhere.
+fn open_mark_menu(app: &mut SolveApp, at: Pos2) -> bool {
+    let Some(e) = edit_mut(app) else { return false };
+    let Some(m) = e.mark_hover else { return false };
+    e.menu_mark = Some(m);
+    e.menu_flip = None;
+    e.menu_edge = None;
+    crate::context_menu::open_for(app, at, crate::context_menu::Target::TsplineRimMark);
+    true
+}
+
+/// The marker menu's row in the cage editor: `surface.tspline.mark` at the marker, `as` the row's
+/// word (a layout's turn or corner becomes a mark; a rim corner's Corner is what it is already).
+pub(crate) fn set_mark(app: &mut SolveApp, m: Marker, word: &str) {
+    let Some(e) = edit_mut(app) else { return };
+    e.menu_mark = None;
+    let feature = e.feature;
+    if word == "corner" && matches!(m.origin, tspline_rim::Origin::Corner { .. }) {
+        return;
     }
-    let clicked = ui.input(|i| i.pointer.primary_clicked().then(|| i.pointer.interact_pos()).flatten())?;
-    let (at, word) = fill_marker_at(e, proj, clicked)?;
-    Some(json!({"feature": e.feature, "at": [at.x, at.y, at.z], "as": word}))
+    run(app, MARK, json!({"feature": feature, "at": [m.at.x, m.at.y, m.at.z], "as": word}));
 }
 
 /// The attached chains' edge markers: a small diamond at each edge's middle, filled where the edge
@@ -1148,20 +1229,20 @@ fn ring_under(e: &Edit, proj: &Proj, pos: Pos2) -> Option<usize> {
     })
 }
 
-/// Whether a weight ring takes the pointer at `p` before the view's navigation and picking: while a
-/// ring is dragged, and over a ring's band where the triad has no handle (the triad's arrows keep
-/// the press where they cross a ring).
+/// Whether a weight ring or a fill's rim marker takes the pointer at `p` before the view's
+/// navigation and picking: while one is dragged, and over a ring's band or a marker where the triad
+/// has no handle (the triad's arrows keep the press where they cross a ring).
 pub(crate) fn owns_pointer(app: &SolveApp, proj: &Proj, p: Pos2) -> bool {
     let Some(d) = app.dialog.as_ref() else { return false };
     let Some(e) = edit(d) else { return false };
     if app.applying.is_some() || e.stage.is_some() {
         return false;
     }
-    if e.weighting.is_some() {
+    if e.weighting.is_some() || e.rim_drag.is_some() {
         return true;
     }
     let on_triad = triad(app, d).is_some_and(|t| crate::gizmo::contains_pointer(proj, &t, p));
-    !on_triad && (ring_under(e, proj, p).is_some() || fill_marker_at(e, proj, p).is_some())
+    !on_triad && (ring_under(e, proj, p).is_some() || tspline_rim::under(proj, &fill_markers(proj, e), p).is_some())
 }
 
 /// A hatched ring round `centre` of radius `r`: short slanted strokes across a band [`RING_BAND`]
@@ -1337,11 +1418,14 @@ fn weight_rings(app: &mut SolveApp, ui: &mut egui::Ui, painter: &egui::Painter, 
 }
 
 /// A right-click over the cage: the hovered point, line or square is picked, unless it already is,
-/// and the cage's menu opens; on a flip widget, the widget's menu. False when the editor is not
-/// open on its cage.
+/// and the cage's menu opens; on a flip widget, the widget's menu; on a fill's rim marker, the
+/// marker's. False when the editor is not open on its cage.
 pub(crate) fn open_menu(app: &mut SolveApp, at: Pos2) -> bool {
     if !active(app) {
         return false;
+    }
+    if open_mark_menu(app, at) {
+        return true;
     }
     let hover = hovered(app);
     if let Some(e) = edit_mut(app) {
@@ -1940,5 +2024,76 @@ mod tests {
             assert_eq!(Side::parse(&side.word().to_uppercase()), Some(side));
         }
         assert_eq!(Side::parse("u0"), None);
+    }
+
+    /// A fill's rim markers, as a person uses them (the owner's report: marks went only to a few
+    /// fixed points, and could not be moved). In the Opening tool, a round tube's top rim is picked
+    /// with one click; a plain click on it again marks the rim where clicked, the edge staying
+    /// picked; the mark dragged along the rim moves there. Applied, the fill's cage editor marks
+    /// the rim where clicked too, and a mark dragged moves it, one Undo step each.
+    #[test]
+    fn fill_rim_marks_go_where_clicked_and_drag_along_the_rim() {
+        let mut h = crate::scenario::Harness::new();
+        for (id, p) in [
+            ("sketch.create", json!({"plane": "XY", "name": "Round"})),
+            ("sketch.circle.center", json!({"center": [0, 0], "radius": 10})),
+            ("sketch.finish", json!({})),
+            ("surface.extrude", json!({"sketch": "Round", "distance": "10 mm", "name": "Pipe", "body_name": "Pipe"})),
+        ] {
+            h.app.run(id, p).unwrap();
+        }
+        // The iso view fitted to the tube.
+        h.call("ui.view", json!({"view": "home"}));
+        h.settle();
+        h.app.start("surface.tspline");
+        h.settle();
+        h.step(&json!({"click": {"handle": "dialog:ui.tspline.start"}})).unwrap();
+        h.step(&json!({"click": {"handle": "dialog:ui.tspline.start:ui.tspline.start_opening"}})).unwrap();
+        h.settle();
+        let near = |p: Vec3, x: f64, y: f64| (p.x - x).abs() < 0.5 && (p.y - y).abs() < 0.5 && (p.z - 10.0).abs() < 0.5;
+        let marks = |h: &crate::scenario::Harness| match h.app.dialog.as_ref().map(|d| &d.kind) {
+            Some(Kind::Tspline(k)) => k.marks.clone(),
+            _ => Vec::new(),
+        };
+        let picked = |h: &crate::scenario::Harness| h.app.dialog.as_ref().and_then(|d| d.inputs.first()).map_or(0, |i| i.items.len());
+        h.step(&json!({"click": {"world": [10, 0, 10]}})).unwrap();
+        h.settle();
+        assert_eq!(picked(&h), 1, "one click picks the rim");
+        let r = 10.0 * std::f64::consts::FRAC_1_SQRT_2;
+        h.step(&json!({"click": {"world": [r, r, 10]}})).unwrap();
+        h.settle();
+        let m = marks(&h);
+        assert_eq!(picked(&h), 1, "a plain click on the picked rim keeps it picked");
+        assert!(m.len() == 1 && m[0].1 && near(m[0].0, r, r), "a corner mark where clicked: {m:?}");
+        h.step(&json!({"drag": [{"handle": "tspline_fill:mark:0"}, {"world": [-r, r, 10]}], "steps": 8})).unwrap();
+        h.settle();
+        let m = marks(&h);
+        assert!(m.len() == 1 && near(m[0].0, -r, r), "the mark dragged along the rim: {m:?}, {:?}", h.app.status);
+        assert_eq!(picked(&h), 1, "a drag picks nothing");
+        h.step(&json!({"key": "Enter"})).unwrap();
+        h.settle();
+        assert!(h.app.dialog.is_none(), "the fill is made: {:?}", h.app.status);
+        let id = h.app.session.doc.features.last().map(|f| f.id).unwrap();
+        let saved = |h: &crate::scenario::Harness| solidcraft_engine::cmd::tspline_net(&h.app.session, id).unwrap().fill_marks;
+        assert!(saved(&h).len() == 1, "the mark saved: {:?}", saved(&h));
+
+        // The cage editor: a click on the rim marks it there, one Undo step.
+        open(&mut h.app, id);
+        h.settle();
+        let steps = h.app.session.undo.len();
+        h.step(&json!({"click": {"world": [r, -r, 10]}})).unwrap();
+        h.settle();
+        let m = saved(&h);
+        assert_eq!(h.app.session.undo.len(), steps + 1, "one Undo step: {:?}", h.app.status);
+        assert!(m.len() == 2 && m.iter().any(|q| near(Vec3::new(q.at[0], q.at[1], q.at[2]), r, -r)), "a mark where clicked: {m:?}");
+        // The first mark dragged along the rim: moved, one Undo step.
+        let first = m.iter().position(|q| near(Vec3::new(q.at[0], q.at[1], q.at[2]), -r, r)).unwrap();
+        h.step(&json!({"drag": [{"handle": format!("tspline:fill_mark:{first}")}, {"world": [-r, -r, 10]}], "steps": 8})).unwrap();
+        h.settle();
+        let m = saved(&h);
+        assert_eq!(h.app.session.undo.len(), steps + 2, "one Undo step: {:?}", h.app.status);
+        let at = |q: &solidcraft_engine::schema::surface_tspline::TsplineFillMark| Vec3::new(q.at[0], q.at[1], q.at[2]);
+        assert!(m.len() == 2 && m.iter().any(|q| near(at(q), -r, -r)) && !m.iter().any(|q| near(at(q), -r, r)), "moved: {m:?}");
+        assert!(h.app.dialog.as_ref().is_some_and(|d| matches!(d.kind, Kind::TsplineEdit(_))), "the editor stays open");
     }
 }

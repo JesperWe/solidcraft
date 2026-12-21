@@ -1210,6 +1210,24 @@ fn a_fill_lids_a_pocket_keeps_its_offsets_through_a_split_and_refuses_two_openin
     }
     assert_eq!(corners(&s).len(), 2, "two marks left");
     assert!((f(&marked(&mut s)["volume_mm3"]) - 32000.0).abs() < 32e-3, "laid out again, the pocket still filled");
+    // The net gives the rim's four edges for the editor's markers, and its two marks.
+    let net = run(&mut s, "surface.tspline.net", json!({"feature": "Marked lid"}));
+    assert_eq!(net["fill_rim"].as_array().map(Vec::len), Some(4), "{}", net["fill_rim"]);
+    // A drag of a marker (`to`): the straight mark at (430, 10) moves to the corner at (410, 10),
+    // one Undo step; the corner it left is a corner again, and the pocket is still filled.
+    let steps = s.undo.len();
+    run(&mut s, "surface.tspline.mark", json!({"feature": "Marked lid", "at": [430, 10, 20], "to": [410, 10, 20], "as": "straight"}));
+    assert_eq!(s.undo.len(), steps + 1, "one Undo step");
+    let marks = run(&mut s, "surface.tspline.net", json!({"feature": "Marked lid"}))["fill_marks"].clone();
+    let near =
+        |x: f64, y: f64| marks.as_array().into_iter().flatten().any(|m| (f(&m["at"][0]) - x).abs() < 1e-6 && (f(&m["at"][1]) - y).abs() < 1e-6);
+    assert!(near(410.0, 10.0) && !near(430.0, 10.0) && near(410.0, 30.0), "moved: {marks}");
+    assert!((f(&marked(&mut s)["volume_mm3"]) - 32000.0).abs() < 32e-3, "laid out again after the move, the pocket still filled");
+    // Moved onto the other mark: refused, nothing changed.
+    let design = s.doc.clone();
+    let e = s.execute("surface.tspline.mark", &json!({"feature": "Marked lid", "at": [410, 10, 20], "to": [410, 30, 20], "as": "straight"}));
+    assert!(e.is_err(), "two marks on one point: {e:?}");
+    assert_eq!(s.doc, design, "a refused move changes nothing");
     let design = s.doc.clone();
     let e = s.execute("surface.tspline.mark", &json!({"feature": "Marked lid", "at": [420, 20, 20], "as": "none"}));
     assert!(e.is_err(), "no mark there: {e:?}");

@@ -87,6 +87,7 @@ pub(crate) fn run(app: &mut SolveApp, item: &Item, p: &Value, _bodies: &[String]
         }
         "ui.tsplineAutomatic" => crate::tspline_edit::automatic(app),
         "ui.tsplineEdgeG0" | "ui.tsplineEdgeG1" | "ui.tsplineEdgeG2" => crate::tspline_edit::set_edge_order(app, p),
+        "ui.tsplineRimCorner" | "ui.tsplineRimStraight" | "ui.tsplineRimRemove" => crate::tspline_rim::menu_act(app, item.id.as_str()),
         "ui.togglePlacementDiameter" => {
             if !crate::dim_view::toggle_radial_placement(app)
                 && let Some(t) = app.tool.as_mut()

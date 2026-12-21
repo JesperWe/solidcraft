@@ -432,6 +432,12 @@ pub struct TsplineNet {
     /// A fill's marks on its rim, as saved: what `surface.tspline.mark` changes. Empty for a sheet
     /// that is not a fill.
     pub fill_marks: Vec<TsplineFillMark>,
+    /// A fill's rim edges in the model before it, each as points on its exact curve from its start
+    /// to its end in world coordinates (mm), close enough that the chords between them stay within
+    /// 0.01 mm of the edge: where the editor puts and drags marks (`surface.tspline.mark` places
+    /// each on its exact edge). Empty for a sheet that is not a fill; an edge no longer found is
+    /// left out.
+    pub fill_rim: Vec<Vec<[f64; 3]>>,
 }
 
 /// A mark on a fill's rim, as the net lists it.
@@ -808,4 +814,9 @@ pub struct MarkParams {
     #[serde(rename = "as")]
     #[schemars(schema_with = "mark_or_none_schema")]
     pub class: String,
+    /// A world point on a rim edge (mm) to move the mark at `at` to, as one edit: `as` is what it
+    /// makes of its new place. Where `at` has no mark (a turn or corner the layout chose), a new
+    /// mark goes at `to`. Left out, the mark stays at `at`.
+    #[serde(default)]
+    pub to: Option<Point3>,
 }
