@@ -121,8 +121,9 @@
 //! 360°), an arc length not finite and positive, a largest fan outside 5 to 16 (a cut piece has
 //! at least `⌊9/2⌋ + 2 = 6` corners, and a fan of 4 would not end the cuts), seams that are not
 //! the ring's start pair or a chain O–H₁–…–`H_h`–O through every hole once, a seam end off its loop
-//! or two at one vertex, and a seam end left to the layout on a loop with corners. One case the
-//! caller's tolerance makes: a split point a cut would put on its side's own end corner, or on
+//! or two at one vertex. A seam end left to the layout on a loop with a corner of its own (a hole
+//! of one edge whose one vertex is a corner the seams do not take) is refused naming it, with a
+//! tip (`Unsupported`). One case the caller's tolerance makes: a split point a cut would put on its side's own end corner, or on
 //! another split point's vertex, which only an edge shorter than its tolerance gives: refused
 //! naming the side (`Unsupported`, with a tip). A ring of more regions than an atlas takes
 //! (`tspline::MAX_CHARTS`) is `TooLarge`, naming the count.
@@ -1071,7 +1072,9 @@ fn pieces(
             continue;
         }
         if pair.iter().any(|p| !on_vertex.contains_key(p)) {
-            return invalid("a seam end left to the layout on a loop with corners");
+            return Err(SplineError::Unsupported(
+                "a hole of one edge with a corner of its own cannot take two seams there: split the hole's edge in two, or make its corner straight".into(),
+            ));
         }
         // runs between consecutive corners, each holding the seam ends inside it
         let mut ring_points = Vec::new();
@@ -1749,3 +1752,6 @@ fn certify(l: &Layout) -> SplineResult<()> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests;

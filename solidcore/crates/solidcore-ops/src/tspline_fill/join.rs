@@ -70,9 +70,10 @@ use super::{
 use crate::body::{finish_proved, Body, Expect};
 use crate::error::status;
 use crate::history::{self, Change, FaceHistory, FaceOrigin, History, Made};
+use crate::order::Order;
 use crate::session::{read_body, run_taking};
 use crate::stitch::stitch;
-use crate::trim::{split_edges, CutAt, CutMade, EdgeCut};
+use crate::trim::{remove_faces, split_edges, CutAt, CutMade, EdgeCut};
 use crate::tspline_attach::edge_curve;
 use crate::tspline_attach::{OnEdge, SheetFace};
 use crate::tspline_sheet::sheet_record;
@@ -299,7 +300,7 @@ pub fn rim_loops(record: &Brep, edges: &[usize]) -> Result<RimLoops> {
         .iter()
         .map(|l| l.iter().map(|(c, a)| (c, *a)).collect())
         .collect();
-    let nesting = loop_nesting(&pairs).map_err(status)?;
+    let nesting = loop_nesting(&pairs, crate::cancel::current().as_ref()).map_err(status)?;
     let at = |l: usize| {
         loops
             .get(l)
@@ -534,22 +535,39 @@ fn rim_cuts(faces: &[SheetFace], on_edges: &[OnEdge]) -> Result<Vec<EdgeCut>> {
     Ok(cuts)
 }
 
+/// The target as the sheet is sewn to it (module notes, step 1): split at the fill's breaks (and,
+/// for Replace, without its face), with its history over the target.
+pub(super) struct Prepared {
+    /// Its record.
+    pub(super) record: Brep,
+    /// Its history over the target's record.
+    pub(super) history: History,
+    /// Each rim edge the split cut (its target record index, ascending), with its pieces' indices
+    /// in `record`, in increasing parameter.
+    pub(super) pieces: Vec<(usize, Vec<usize>)>,
+}
+
 /// [`fill`] with Join on (module notes, steps 1–6).
 fn joined(rim: &FillRim<'_>, filled: Filled, sheet: &Brep, tolerance: f64) -> Result<FillBody> {
     let (target, order) = rim.body.to_record()?;
     let solid = read_body("tspline_fill", rim.body, |_, b| is_manifold_solid(b))?;
-    // 1. split the rim and the holes at the breaks of the sheet's sides along them
-    let mut rim_edges: Vec<usize> = Vec::new();
-    for &(e, _) in rim.chain.iter().chain(rim.holes.iter().flatten()) {
-        if !rim_edges.contains(&e) {
-            rim_edges.push(e);
-        }
-    }
+    let (prepared, _) = split_rim(rim, &filled, &target, &order)?;
+    sewn(rim, filled, sheet, tolerance, prepared, solid, false)
+}
+
+/// Step 1 (module notes): the rim and the holes split at the breaks of the sheet's sides along
+/// them; with the split body where a cut made a vertex.
+fn split_rim(
+    rim: &FillRim<'_>,
+    filled: &Filled,
+    target: &Brep,
+    order: &Order,
+) -> Result<(Prepared, Option<Body>)> {
     let cuts = rim_cuts(&filled.sheet.faces, &filled.sheet.on_edges)?;
     let split = if cuts.is_empty() {
         None
     } else {
-        let made = split_edges(rim.body, &order, &cuts)?;
+        let made = split_edges(rim.body, order, &cuts)?;
         if made.cuts.contains(&CutMade::Missed) {
             return Err(Error::Internal(
                 "tspline_fill: a break of the fill's side lies off the rim edge the attachment put it on".into(),
@@ -561,16 +579,140 @@ fn joined(rim: &FillRim<'_>, filled: Filled, sheet: &Brep, tolerance: f64) -> Re
         Some(s) => (s.pieces, s.split),
         None => (Vec::new(), None),
     };
-    let (srec, by_split) = if let Some((body, h)) = split {
-        (body.to_record()?.0, h)
+    let (record, history, body) = if let Some((body, h)) = split {
+        (body.to_record()?.0, h, Some(body))
     } else {
-        let h = unchanged(&target);
-        (target.clone(), h)
+        (target.clone(), unchanged(target), None)
     };
-    if by_split.faces.len() != srec.faces.len() || by_split.edges.len() != srec.edges.len() {
+    if history.faces.len() != record.faces.len() || history.edges.len() != record.edges.len() {
         return Err(Error::Internal(
             "tspline_fill: the split's history does not number its result".into(),
         ));
+    }
+    let pieces = cut_pieces
+        .into_iter()
+        .map(|(e, list)| (e, list.iter().map(|p| p.edge).collect()))
+        .collect();
+    Ok((
+        Prepared {
+            record,
+            history,
+            pieces,
+        },
+        body,
+    ))
+}
+
+/// Replace's result (design §7.1 item 5, §6): the target split at the sheet's breaks as Fill's
+/// Join splits it, its face `face` (a record index of the target) then removed
+/// (`trim::remove_faces`, under `history::recorded_into`: the kept faces and edges each from
+/// itself, the face gone), the two histories composed, and the sheet sewn in as Fill's Join sews
+/// it. Where the target was a manifold solid the result must close: refused otherwise, naming it.
+pub(super) fn sewn_replaced(
+    rim: &FillRim<'_>,
+    filled: Filled,
+    face: usize,
+    tolerance: f64,
+) -> Result<FillBody> {
+    let sheet = sheet_record(&filled.sheet.faces, tolerance)?;
+    let (target, order) = rim.body.to_record()?;
+    let solid = read_body("tspline_replace", rim.body, |_, b| is_manifold_solid(b))?;
+    let (split, split_body) = split_rim(rim, &filled, &target, &order)?;
+    cancelled()?;
+    let base = split_body.as_ref().unwrap_or(rim.body);
+    let (_, base_order) = base.to_record()?;
+    let in_split = split
+        .history
+        .faces
+        .iter()
+        .position(|h| h.origins.as_slice() == [FaceOrigin::Face(face)])
+        .ok_or_else(|| Error::Internal("tspline_replace: the split lost the face".into()))?;
+    let (opened, removal) = history::recorded_into(base, &base_order, Made::Plain, || {
+        remove_faces(base, &base_order, &[in_split])
+    })?;
+    let (record, _) = opened.to_record()?;
+    if removal.faces.len() != record.faces.len() || removal.edges.len() != record.edges.len() {
+        return Err(Error::Internal(
+            "tspline_replace: the removal's history does not number its result".into(),
+        ));
+    }
+    // the removal's history composed with the split's: over the target
+    let mut faces = Vec::with_capacity(removal.faces.len());
+    for h in &removal.faces {
+        let mut origins: BTreeSet<FaceOrigin> = BTreeSet::new();
+        let mut change = h.change;
+        for o in &h.origins {
+            let FaceOrigin::Face(i) = *o else {
+                return Err(Error::Internal(
+                    "tspline_replace: a removal that made a face".into(),
+                ));
+            };
+            let before = split.history.faces.get(i).ok_or_else(|| {
+                Error::Internal("tspline_replace: a face the split did not make".into())
+            })?;
+            origins.extend(before.origins.iter().copied());
+            if h.change == Change::Kept {
+                change = before.change;
+            }
+        }
+        faces.push(FaceHistory {
+            change,
+            origins: origins.into_iter().collect(),
+        });
+    }
+    let mut edges = Vec::with_capacity(removal.edges.len());
+    let mut opened_of: BTreeMap<usize, usize> = BTreeMap::new();
+    for (j, from) in removal.edges.iter().enumerate() {
+        let mut origins: BTreeSet<usize> = BTreeSet::new();
+        for &i in from {
+            opened_of.insert(i, j);
+            if let Some(o) = split.history.edges.get(i) {
+                origins.extend(o.iter().copied());
+            }
+        }
+        edges.push(origins.into_iter().collect());
+    }
+    let pieces = split
+        .pieces
+        .iter()
+        .map(|(e, list)| {
+            list.iter()
+                .map(|j| opened_of.get(j).copied())
+                .collect::<Option<Vec<usize>>>()
+                .map(|l| (*e, l))
+        })
+        .collect::<Option<Vec<_>>>()
+        .ok_or_else(|| Error::Internal("tspline_replace: a rim piece left with the face".into()))?;
+    let prepared = Prepared {
+        record,
+        history: History { faces, edges },
+        pieces,
+    };
+    sewn(rim, filled, &sheet, tolerance, prepared, solid, solid)
+}
+
+/// Steps 2–6 (module notes) on the prepared target: the sheet sewn to it, the glue checked both
+/// ways, the history composed, the result finished (a solid where `solid` or the sewing closed
+/// one). Where `must_close` the sewing must close a solid: refused otherwise.
+fn sewn(
+    rim: &FillRim<'_>,
+    filled: Filled,
+    sheet: &Brep,
+    tolerance: f64,
+    prepared: Prepared,
+    solid: bool,
+    must_close: bool,
+) -> Result<FillBody> {
+    let Prepared {
+        record: srec,
+        history: by_split,
+        pieces: cut_pieces,
+    } = prepared;
+    let mut rim_edges: Vec<usize> = Vec::new();
+    for &(e, _) in rim.chain.iter().chain(rim.holes.iter().flatten()) {
+        if !rim_edges.contains(&e) {
+            rim_edges.push(e);
+        }
     }
     cancelled()?;
     // 2. side by side, 3. sewn with its history
@@ -700,12 +842,17 @@ fn joined(rim: &FillRim<'_>, filled: Filled, sheet: &Brep, tolerance: f64) -> Re
     for (e, list) in cut_pieces {
         let made = list
             .iter()
-            .map(|p| result_of.get(&p.edge).copied())
+            .map(|p| result_of.get(p).copied())
             .collect::<Option<Vec<usize>>>()
             .ok_or_else(|| Error::Internal("tspline_fill: a rim piece left the result".into()))?;
         pieces.push((e, made));
     }
     // 6. the result contract
+    if must_close && !closed {
+        return Err(declined(
+            "the new surface could not be sewn back into the solid closed: the stitch left an edge of the face's loops open: try other spans or another smoothness on the face's edges, or keep the face".into(),
+        ));
+    }
     let expect = if solid || closed {
         Expect::SOLID
     } else {

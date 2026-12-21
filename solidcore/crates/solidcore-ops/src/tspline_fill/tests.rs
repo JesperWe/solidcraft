@@ -1125,6 +1125,10 @@ fn four_islands_in_a_round_pocket_fill_as_two_pieces() {
 ///   the tip to fill each on its own.
 /// - A tube's top and bottom rims (a square of 20, 10 apart): seen down the tube their outlines are
 ///   one square, so the nesting cannot place them: refused, naming a point of each, with the tip.
+/// - A square tube 40 × 40 (walls 5 thick, open along z) with a hole of radius 8 through its
+///   x = 40 wall and one of radius 4 through its x = 0 wall, about the same line, their outer rims
+///   picked together: seen along x the small rim lies inside the large one, but 40 deep against a
+///   rim 16 wide: not one shallow opening, refused with the tip to fill each on its own.
 /// - A saddle rim, the four lines from (10, −10, −10) by (10, 10, 10), (−10, 10, −10) and
 ///   (−10, −10, 10) (the straight edges of the saddle z = xy/10), and an octagonal hole of radius 3
 ///   about the axis at z = 0 walked the same way round: the saddle's vector area is (0, 0, 400), so
@@ -1180,6 +1184,45 @@ fn picked_loops_are_a_rim_with_holes_only_where_the_nesting_shows_it() {
                 && words.contains(", -10.0]")),
         "{refused:?}"
     );
+    // holes on opposite walls of a tube
+    let block = make_box([0.0; 3], [40.0, 40.0, 60.0]).unwrap();
+    let bore = make_box([5.0, 5.0, -1.0], [30.0, 30.0, 62.0]).unwrap();
+    let mut tube = boolean(block, bore, BooleanOp::Subtract).unwrap().unwrap();
+    for (x, r) in [(33.0, 8.0), (-1.0, 4.0)] {
+        let drill_profile: Vec<Profile> = [0.0, PI]
+            .map(|a| Profile::Arc {
+                center: [x, 20.0, 30.0],
+                axis: [1.0, 0.0, 0.0],
+                reference: [0.0, 1.0, 0.0],
+                radius: r,
+                start: a,
+                end: a + PI,
+            })
+            .to_vec();
+        let drill = extrude(
+            &drill_profile,
+            [1.0, 0.0, 0.0],
+            8.0,
+            0.0,
+            DraftCorner::Round,
+            true,
+        )
+        .unwrap();
+        tube = boolean(tube, drill, BooleanOp::Subtract).unwrap().unwrap();
+    }
+    let rec = tube.to_record().unwrap().0;
+    let rims = edges_where(&rec, |p| {
+        let off = ((p[1] - 20.0).powi(2) + (p[2] - 30.0).powi(2)).sqrt();
+        ((p[0] - 40.0).abs() < 1e-9 && (off - 8.0).abs() < 1e-9)
+            || (p[0].abs() < 1e-9 && (off - 4.0).abs() < 1e-9)
+    });
+    let refused = rim_loops(&rec, &rims).unwrap_err();
+    assert!(
+        matches!(&refused, Error::Declined { words, .. }
+            if words.contains("not one shallow opening")
+                && words.contains("fill each on its own")),
+        "{refused:?}"
+    );
     // a saddle rim with a hole
     let line = |a: [f64; 3], b: [f64; 3]| {
         NurbsCurve::new(
@@ -1215,7 +1258,7 @@ fn picked_loops_are_a_rim_with_holes_only_where_the_nesting_shows_it() {
         hole.iter().map(|c| (c, true)).collect(),
     ];
     assert_eq!(
-        loop_nesting(&loops).unwrap(),
+        loop_nesting(&loops, None).unwrap(),
         Nesting::Holes {
             outer: 0,
             reversed: vec![false, true]

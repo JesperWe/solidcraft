@@ -53,6 +53,7 @@ mod atlas;
 pub mod atlas_layout;
 pub mod attach;
 mod cage;
+pub mod correspondence;
 mod extract;
 mod mesh;
 mod refine;

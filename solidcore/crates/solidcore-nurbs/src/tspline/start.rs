@@ -124,6 +124,15 @@ pub struct KinkColumn {
     pub bisector: Vec3,
 }
 
+/// The unknowns of a solve ([`TSpline::unknowns`]): each point's place among the free points, and
+/// the free points in point order.
+pub(super) struct Unknowns {
+    /// Per point, its place among the free points.
+    pub(super) index: Vec<Option<usize>>,
+    /// The free points.
+    pub(super) free: Vec<usize>,
+}
+
 /// A column of a chart side: its value along the side and its points by depth.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Column {
@@ -385,11 +394,48 @@ impl TSpline {
     /// The module notes' refusals; `Invalid` naming a defect where the solve fails.
     pub fn start_solve(&self, roles: &[Role]) -> SplineResult<TSpline> {
         self.weights_one()?;
+        let unknowns = self.unknowns(roles)?;
+        let mut normal = Normal::blocks(self.owners(&unknowns.free)).map_err(defect)?;
+        let m = unknowns.free.len();
+        let mut rhs = [vec![0.0; m], vec![0.0; m], vec![0.0; m]];
+        for (a, c) in self.energy_rows(roles, &unknowns.index) {
+            for (&k, &ak) in &a {
+                for (&l, &al) in &a {
+                    normal.add(k, l, ak * al);
+                }
+                if let Some(x) = rhs[0].get_mut(k) {
+                    *x -= ak * c.x;
+                }
+                if let Some(x) = rhs[1].get_mut(k) {
+                    *x -= ak * c.y;
+                }
+                if let Some(x) = rhs[2].get_mut(k) {
+                    *x -= ak * c.z;
+                }
+            }
+        }
+        let solved = normal.solve_columns(&rhs).map_err(defect)?;
+        let (Some(xs), Some(ys), Some(zs)) = (solved.first(), solved.get(1), solved.get(2)) else {
+            return invalid("the start's solve gave no coordinates: a defect");
+        };
+        self.placed(
+            roles,
+            &unknowns.index,
+            [xs.as_slice(), ys.as_slice(), zs.as_slice()],
+        )
+    }
+
+    /// The unknowns of a solve under `roles` (module notes, The solve): the free points in point
+    /// order, and each point's place among them.
+    ///
+    /// # Errors
+    /// `Invalid` for roles of the wrong count or a point following one that is not free;
+    /// `TooLarge` for more free points than `MAX_COORDINATES`.
+    pub(super) fn unknowns(&self, roles: &[Role]) -> SplineResult<Unknowns> {
         let n = self.ctrl.len();
         if roles.len() != n {
             return invalid(format!("{} roles for {} points", roles.len(), n));
         }
-        // the unknowns: the free points in point order
         let mut index: Vec<Option<usize>> = vec![None; n];
         let mut free = Vec::new();
         for (p, r) in roles.iter().enumerate() {
@@ -413,7 +459,13 @@ impl TSpline {
                 free.len()
             )));
         }
-        // each free point's chart, when one chart alone holds it
+        Ok(Unknowns { index, free })
+    }
+
+    /// Each free point's chart where one chart alone holds it, for `Normal::blocks` (module notes,
+    /// The solve).
+    pub(super) fn owners(&self, free: &[usize]) -> Vec<Option<usize>> {
+        let n = self.ctrl.len();
         let mut holders: Vec<(usize, usize)> = vec![(usize::MAX, 0); n];
         for chart in 0..self.chart_count() {
             let mut here: BTreeSet<usize> = BTreeSet::new();
@@ -427,18 +479,21 @@ impl TSpline {
                 }
             }
         }
-        let owner: Vec<Option<usize>> = free
-            .iter()
+        free.iter()
             .map(|&p| holders.get(p).and_then(|&(c, k)| (k == 1).then_some(c)))
-            .collect();
-        let mut normal = Normal::blocks(owner).map_err(defect)?;
-        let mut rhs = [
-            vec![0.0; free.len()],
-            vec![0.0; free.len()],
-            vec![0.0; free.len()],
-        ];
+            .collect()
+    }
+
+    /// The energy's rows under `roles` (module notes, The energy): each `L p` as its coefficients
+    /// on the unknowns (`index`, [`TSpline::unknowns`]) and its constant, in point order.
+    pub(super) fn energy_rows(
+        &self,
+        roles: &[Role],
+        index: &[Option<usize>],
+    ) -> Vec<(BTreeMap<usize, f64>, Vec3)> {
         let neighbours = self.cage_neighbours();
         let frame = self.frame_vertices();
+        let mut rows = Vec::new();
         for (p, around) in neighbours.iter().enumerate() {
             if frame.get(p).copied().unwrap_or(true) || around.is_empty() {
                 continue;
@@ -465,25 +520,23 @@ impl TSpline {
                 term(q, mean);
             }
             term(p, -1.0);
-            for (&k, &ak) in &a {
-                for (&l, &al) in &a {
-                    normal.add(k, l, ak * al);
-                }
-                if let Some(x) = rhs[0].get_mut(k) {
-                    *x -= ak * c.x;
-                }
-                if let Some(x) = rhs[1].get_mut(k) {
-                    *x -= ak * c.y;
-                }
-                if let Some(x) = rhs[2].get_mut(k) {
-                    *x -= ak * c.z;
-                }
-            }
+            rows.push((a, c));
         }
-        let solved = normal.solve_columns(&rhs).map_err(defect)?;
-        let (Some(xs), Some(ys), Some(zs)) = (solved.first(), solved.get(1), solved.get(2)) else {
-            return invalid("the start's solve gave no coordinates: a defect");
-        };
+        rows
+    }
+
+    /// The cage with its free points at `solved` (one column per coordinate, in the unknowns'
+    /// order), its fixed points held and its following points set from theirs, weights 1.
+    ///
+    /// # Errors
+    /// `Invalid` naming a point left without a finite place (a defect); the cage's own checks.
+    pub(super) fn placed(
+        &self,
+        roles: &[Role],
+        index: &[Option<usize>],
+        solved: [&[f64]; 3],
+    ) -> SplineResult<TSpline> {
+        let [xs, ys, zs] = solved;
         let value =
             |k: usize| -> Option<Vec3> { Some(Vec3::new(*xs.get(k)?, *ys.get(k)?, *zs.get(k)?)) };
         let mut ctrl = Vec::new();
@@ -531,7 +584,7 @@ impl TSpline {
     }
 
     /// Refused unless every weight is 1 (module notes, Refusals).
-    fn weights_one(&self) -> SplineResult<()> {
+    pub(super) fn weights_one(&self) -> SplineResult<()> {
         if self.ctrl.iter().any(|h| h.w != 1.0) {
             return Err(SplineError::Unsupported(
                 "a fill's start for a cage with weights other than 1".into(),

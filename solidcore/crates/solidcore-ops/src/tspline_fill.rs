@@ -80,6 +80,11 @@
 //! measures its offsets (absolute − start) on the cage as it now is. Either refuses a cage whose
 //! charts or sides are not the rim's layout's.
 //!
+//! **Replace** (design §7, milestone F3; the `replace` module, [`replace`]): a face's own loops laid
+//! out as a rim and its holes in a face mode of the steps above (turns and bisectors in the face's
+//! tangent plane, no nesting asked), the start fitted to the face through ψ, and the sheet sewn in
+//! where the face was (the `join` module's `sewn_replaced`).
+//!
 //! Every step polls the current cancel token ([`crate::cancel`]).
 //!
 //! Not upstream. Deviations: a fold is refused even with a class given (above). Loops the nesting
@@ -98,7 +103,8 @@ use solidcore::nurbs::crv_geom::ToleranceKind;
 use solidcore::nurbs::knots::Side as Span;
 use solidcore::nurbs::srf_attach::chain;
 use solidcore::nurbs::srf_attach::loops::kink_bisector;
-use solidcore::query::loop_nesting::{loop_nesting, opening_seams, Nesting};
+use solidcore::query::face_chart::natural_normal;
+use solidcore::query::loop_nesting::{loop_nesting, opening_seams, Nesting, SeamPick};
 use solidcore::query::rim_turn::{
     along_loop, hole_corner, loop_area, rim_turn, rim_turn_on_face, RimTurn, CORNER_BAND_DEG,
 };
@@ -113,7 +119,7 @@ use solidcore_nurbs::tspline::atlas_layout::{
 use solidcore_nurbs::tspline::attach::{RunFit, Side};
 use solidcore_nurbs::tspline::start::{KinkColumn, Role};
 use solidcore_nurbs::tspline::{SplineError, TSpline};
-use solidcore_record::brep::{Brep, Loop};
+use solidcore_record::brep::{Brep, Loop, Surface};
 use solidcore_record::Vec3 as PlainVec3;
 
 use crate::body::Body;
@@ -127,8 +133,10 @@ use crate::tspline_attach::{
 use crate::{Error, Result};
 
 mod join;
+mod replace;
 
 pub use join::{fill, fill_on, rim_loops, rim_on_one_body, FillBody, Glued, RimLoops};
+pub use replace::{replace, replace_on, replace_start_on, ReplaceBody, ReplaceFace, ReplaceFit};
 
 /// The kind Fill's refusals are declined with.
 const KIND: &str = "tspline_fill";
@@ -289,7 +297,12 @@ impl Link {
     /// spline's own ([`Link::param`]), or a converted conic's angle there, as the attachment maps
     /// it. A cut on the record edge goes here, so it falls where the cage's place is.
     fn record_param(&self, f: f64) -> Result<f64> {
-        let s = self.param(f, true);
+        self.record_at(self.param(f, true))
+    }
+
+    /// The record's parameter of the curve's point at its own parameter `s` (as
+    /// [`Link::record_param`]).
+    fn record_at(&self, s: f64) -> Result<f64> {
         if self.conic {
             let [t, _, _] = chain::conic_angle(&self.curve, s).map_err(status)?;
             Ok(t)
@@ -383,11 +396,17 @@ fn vertex_of_link(record: &Brep, e: usize, along: bool) -> [f64; 3] {
         .map_or([f64::NAN; 3], |v| v.point)
 }
 
-/// The face both rim edges `before` and `after` bound, where they bound one (the lowest such),
-/// with its partial derivatives at their shared vertex (`after`'s start along the loop), read on
-/// `after`'s pcurve there: what the vertex's turn is measured on (module notes, step 2; the
-/// kernel's `rim_turn_on_face`). `None` where the two bound no face together.
-fn on_face(record: &Brep, before: &Link, after: &Link) -> Result<Option<(Vec3, Vec3)>> {
+/// The face both rim edges `before` and `after` bound, where they bound one (the lowest such, or
+/// `prefer` where they both bound it: Replace's face), with its partial derivatives at their shared
+/// vertex (`after`'s start along the loop), read on `after`'s pcurve there: what the vertex's turn
+/// is measured on (module notes, step 2; the kernel's `rim_turn_on_face`). `None` where the two
+/// bound no face together (or not `prefer`, when given).
+fn on_face(
+    record: &Brep,
+    before: &Link,
+    after: &Link,
+    prefer: Option<u32>,
+) -> Result<Option<(Vec3, Vec3)>> {
     let faces_of = |e: usize| -> BTreeSet<u32> {
         record
             .edges
@@ -395,14 +414,44 @@ fn on_face(record: &Brep, before: &Link, after: &Link) -> Result<Option<(Vec3, V
             .map(|x| x.uses.iter().map(|u| u.face).collect())
             .unwrap_or_default()
     };
-    let Some(f) = faces_of(before.edge)
+    let common: BTreeSet<u32> = faces_of(before.edge)
         .intersection(&faces_of(after.edge))
-        .next()
         .copied()
-    else {
+        .collect();
+    let found = match prefer {
+        Some(p) => common.contains(&p).then_some(p),
+        None => common.first().copied(),
+    };
+    let Some(f) = found else {
         return Ok(None);
     };
-    let edge = record.edges.get(after.edge).ok_or(Error::Argument)?;
+    partials_on(record, f, after, start_param(after)).map(Some)
+}
+
+/// The record's parameter where link `l` starts along the loop: an end of its interval.
+fn start_param(l: &Link) -> f64 {
+    let [a, b] = l.range;
+    if l.along {
+        a
+    } else {
+        b
+    }
+}
+
+/// The record's parameter of the place `at` (a fraction along the loop) on link `l`: its start
+/// exactly at 0 ([`start_param`]), else [`Link::record_param`].
+fn place_param(l: &Link, at: f64) -> Result<f64> {
+    if at == 0.0 {
+        Ok(start_param(l))
+    } else {
+        l.record_param(at)
+    }
+}
+
+/// Face `f`'s parameters at link `l`'s record parameter `t`, read on the pcurve of `l`'s edge's
+/// use on `f` (Replace's face, whose loops' edges it uses once each).
+fn uv_on(record: &Brep, f: u32, l: &Link, t: f64) -> Result<[f64; 2]> {
+    let edge = record.edges.get(l.edge).ok_or(Error::Argument)?;
     let used = edge
         .uses
         .iter()
@@ -417,12 +466,34 @@ fn on_face(record: &Brep, before: &Link, after: &Link) -> Result<Option<(Vec3, V
             Loop::Vertex { .. } => None,
         })
         .ok_or(Error::Argument)?;
-    let [a, b] = edge.interval;
-    let [u, v] =
-        pcurve::eval(&oriented.pcurve, if after.along { a } else { b }).ok_or(Error::Degenerate)?;
+    pcurve::eval(&oriented.pcurve, t).ok_or(Error::Degenerate)
+}
+
+/// Face `f`'s partial derivatives at link `l`'s record parameter `t` ([`uv_on`]).
+fn partials_on(record: &Brep, f: u32, l: &Link, t: f64) -> Result<(Vec3, Vec3)> {
+    let [u, v] = uv_on(record, f, l, t)?;
+    let face = record.faces.get(f as usize).ok_or(Error::Argument)?;
     let surface = ExactSurface::new(face.parameters()).map_err(|e| Error::Record(e.to_string()))?;
     let (_, su, sv) = surface.derivs(u, v).ok_or(Error::Degenerate)?;
-    Ok(Some((su.into(), sv.into())))
+    Ok((su.into(), sv.into()))
+}
+
+/// Replace's refusal of a face whose parameters collapse at `at` (design §7.4, D8): a cone's tip,
+/// or a pole of its parameters.
+fn pole_at(record: &Brep, f: u32, at: [f64; 3]) -> Error {
+    let cone = record
+        .faces
+        .get(f as usize)
+        .is_some_and(|x| matches!(x.surface, Surface::Cone { .. }));
+    if cone {
+        declined(format!(
+            "the face holds the cone's tip at {at:?}: no smooth surface replaces it there: keep the tip, or replace a face of the cone that stays clear of it"
+        ))
+    } else {
+        declined(format!(
+            "the face's own parameters collapse at its pole at {at:?} (a sphere's or a dome's pole, or a side of its surface drawn to a point), where Replace cannot map the new surface onto it: replace a face that stays clear of the pole"
+        ))
+    }
 }
 
 /// The layout, atlas, start and ties of a rim (module notes, steps 1–6).
@@ -560,6 +631,9 @@ struct Laid {
     links: Vec<Link>,
     bounds: Vec<[usize; 2]>,
     kinks: Vec<KinkColumn>,
+    /// Each kink's bisector as the kernel gave it, in `kinks`' order (Replace maps it into its
+    /// face's parameters for ψ).
+    bisectors: Vec<Vec3>,
 }
 
 /// The `[first, end)` of the opening's links of the loop link `k` is on.
@@ -610,6 +684,16 @@ fn not_one_opening(nesting: &Nesting, at: &dyn Fn(usize) -> [f64; 3]) -> Option<
             at(inner),
             at(hole)
         ))),
+        Nesting::Deep { outer, apart } => Some(declined(format!(
+            "the loop through {:?} lies farther from the loop through {:?} along the opening's direction than that loop is wide, so they are not one shallow opening: fill each on its own",
+            at(apart),
+            at(outer)
+        ))),
+        Nesting::TooComplex { a, b } => Some(declined(format!(
+            "the loops through {:?} and {:?} have too many curve pieces to decide how they lie: fill each on its own, or pick simpler loops",
+            at(a),
+            at(b)
+        ))),
         Nesting::Undecided { a, b } => Some(declined(format!(
             "Fill cannot tell how the loops through {:?} and {:?} lie: seen square to the opening, their outlines meet, overlap or come within rounding of each other, so they are neither surely a rim and its hole nor surely separate openings: fill each loop on its own, or pick loops that lie clear of each other",
             at(a),
@@ -619,8 +703,18 @@ fn not_one_opening(nesting: &Nesting, at: &dyn Fn(usize) -> [f64; 3]) -> Option<
 }
 
 /// Steps 1–5 of [`fill_start`] (module notes).
-#[allow(clippy::too_many_lines)]
 fn laid_out(rim: &FillRim<'_>) -> Result<Laid> {
+    laid_out_on(rim, None)
+}
+
+/// [`laid_out`], or with `face` given, Replace's (design §2.2, §2.3): the loops are that face's
+/// own, as its record gives them (its outer loop the rim, its inner loops the holes), so the
+/// nesting is not asked; each vertex's turn is measured in the face's tangent plane about its
+/// natural normal (the kernel's `face_chart::natural_normal`, which the face's loops run round:
+/// the old face's own corner angle), and each kink's bisector lies in that plane about it. A place
+/// where the face's parameters do not chart its tangent plane (a pole) is refused, naming it.
+#[allow(clippy::too_many_lines)]
+fn laid_out_on(rim: &FillRim<'_>, face: Option<u32>) -> Result<Laid> {
     cancelled()?;
     let least_spans = if rim.degree == 1 { 1 } else { 2 };
     if !matches!(rim.degree, 1 | 3) || !(least_spans..=MAX_SPANS).contains(&rim.spans) {
@@ -688,14 +782,15 @@ fn laid_out(rim: &FillRim<'_>) -> Result<Laid> {
     let area =
         loop_area(per_loop.first().map(Vec::as_slice).unwrap_or_default()).map_err(status)?;
     // the holes lie in the rim, the rim first and each hole the other way round (design §2.1)
-    if !rim.holes.is_empty() {
-        let nesting = loop_nesting(&per_loop).map_err(status)?;
-        let at = |l: usize| {
-            bounds
-                .get(l)
-                .and_then(|&[a, _]| links.get(a))
-                .map_or([f64::NAN; 3], |x| vertex_point(&record, x))
-        };
+    // each loop's first vertex, which refusals name it by
+    let at = |l: usize| {
+        bounds
+            .get(l)
+            .and_then(|&[a, _]| links.get(a))
+            .map_or([f64::NAN; 3], |x| vertex_point(&record, x))
+    };
+    if !rim.holes.is_empty() && face.is_none() {
+        let nesting = loop_nesting(&per_loop, crate::cancel::current().as_ref()).map_err(status)?;
         if let Some(refused) = not_one_opening(&nesting, &at) {
             return Err(refused);
         }
@@ -716,13 +811,23 @@ fn laid_out(rim: &FillRim<'_>) -> Result<Laid> {
         let (t_in, t_out) = tangents(k).ok_or(Error::Argument)?;
         let before = links.get(back(&bounds, k)).ok_or(Error::Argument)?;
         let hole = k >= rim_links;
-        let turn = match on_face(&record, before, l)? {
-            Some((su, sv)) => rim_turn_on_face(t_in, t_out, su, sv, area, CORNER_BAND_DEG),
-            None => rim_turn(t_in, t_out, area, CORNER_BAND_DEG),
+        let at = vertex_point(&record, l);
+        let turn = match (face, on_face(&record, before, l, face)?) {
+            (Some(f), Some((su, sv))) => {
+                let n = natural_normal(su, sv).ok_or_else(|| pole_at(&record, f, at))?;
+                rim_turn_on_face(t_in, t_out, su, sv, n, CORNER_BAND_DEG)
+            }
+            (Some(_), None) => {
+                return Err(Error::Internal(
+                    "tspline_replace: two edges of the face's loop that do not both bound the face"
+                        .into(),
+                ))
+            }
+            (None, Some((su, sv))) => rim_turn_on_face(t_in, t_out, su, sv, area, CORNER_BAND_DEG),
+            (None, None) => rim_turn(t_in, t_out, area, CORNER_BAND_DEG),
         }
         .map_err(status)?;
         let given = rim.classes.iter().find(|c| c.0 == k).map(|c| c.1);
-        let at = vertex_point(&record, l);
         let (class, theta) = match (turn, given) {
             (RimTurn::Pinched { reflex, .. }, _) => {
                 return Err(declined(format!(
@@ -786,14 +891,33 @@ fn laid_out(rim: &FillRim<'_>) -> Result<Laid> {
                     .collect()
             })
             .collect();
-        opening_seams(&points)
+        match opening_seams(&points, &per_loop, crate::cancel::current().as_ref())
             .map_err(status)?
-            .into_iter()
-            .map(|s| Seam {
-                loops: s.loops,
-                ends: s.ends,
-            })
-            .collect()
+        {
+            SeamPick::Ends(e) => e
+                .into_iter()
+                .map(|s| Seam {
+                    loops: s.loops,
+                    ends: s.ends,
+                })
+                .collect(),
+            SeamPick::Crosses { seam, other } => {
+                return Err(declined(format!(
+                    "the seam Fill would lay between the loops through {:?} and {:?} would cross the loop through {:?}: fill the opening in parts, or pick the holes in another way",
+                    at(seam[0]),
+                    at(seam[1]),
+                    at(other)
+                )))
+            }
+            SeamPick::TooComplex { seam, other } => {
+                return Err(declined(format!(
+                    "too many curve pieces to decide whether the seam between the loops through {:?} and {:?} clears the loop through {:?}: fill the opening in parts",
+                    at(seam[0]),
+                    at(seam[1]),
+                    at(other)
+                )))
+            }
+        }
     };
     // 3. the layout, asking where a cut falls
     let body = rim.body;
@@ -842,25 +966,40 @@ fn laid_out(rim: &FillRim<'_>) -> Result<Laid> {
     cancelled()?;
     // 4. the atlas
     let plan = fill_plan(layout, rim.spans, rim.degree).map_err(|e| cage_err(&e))?;
-    let mut places: Vec<PlainVec3> = Vec::new();
-    for &pos in &plan.boundary_at {
-        let l = links.get(pos.edge).ok_or(Error::Argument)?;
-        places.push(l.point(l.param(pos.at, true))?.into());
-    }
-    let plan = plan.seated(&places).map_err(|e| cage_err(&e))?;
+    let mut place = |pos: LoopPos| -> std::result::Result<PlainVec3, SplineError> {
+        let l = links
+            .get(pos.edge)
+            .ok_or_else(|| SplineError::Invalid("a place on no edge of the loop".into()))?;
+        let p = l
+            .point(l.param(pos.at, true))
+            .map_err(|e| SplineError::Invalid(format!("a place on the rim: {e}")))?;
+        Ok(p.into())
+    };
+    let (plan, places) = plan.seated(&mut place).map_err(|e| cage_err(&e))?;
     let cage = plan.cage(&places).map_err(|e| cage_err(&e))?;
     // 5. the ties
     let bisector_at = |pos: LoopPos| -> Result<Vec3> {
+        let l = links.get(pos.edge).ok_or(Error::Argument)?;
         let (t_in, t_out) = if pos.at == 0.0 {
             tangents(pos.edge).ok_or(Error::Argument)?
         } else {
-            let t = links
-                .get(pos.edge)
-                .ok_or(Error::Argument)?
-                .tangent(pos.at)?;
+            let t = l.tangent(pos.at)?;
             (t, t)
         };
-        kink_bisector(t_in, t_out, area).map_err(status)
+        // Replace's: about the face's normal there, so the bisector lies in its tangent plane
+        let about = match face {
+            Some(f) => {
+                let (su, sv) = partials_on(&record, f, l, place_param(l, pos.at)?)?;
+                natural_normal(su, sv).ok_or_else(|| {
+                    let p = l
+                        .point(l.param(pos.at, true))
+                        .map_or([f64::NAN; 3], |p| [p.x, p.y, p.z]);
+                    pole_at(&record, f, p)
+                })?
+            }
+            None => area,
+        };
+        kink_bisector(t_in, t_out, about).map_err(status)
     };
     let mut sides = Vec::new();
     for (ri, run) in plan.runs.iter().enumerate() {
@@ -913,13 +1052,16 @@ fn laid_out(rim: &FillRim<'_>) -> Result<Laid> {
         });
     }
     let mut kinks = Vec::new();
+    let mut bisectors = Vec::new();
     for k in &plan.kinks {
+        let b = bisector_at(k.at)?;
+        bisectors.push(b);
         kinks.push(KinkColumn {
             chart: k.chart,
             side: k.side,
             along: k.along,
             lambda: k.lambda,
-            bisector: bisector_at(k.at)?.into(),
+            bisector: b.into(),
         });
     }
     Ok(Laid {
@@ -930,6 +1072,7 @@ fn laid_out(rim: &FillRim<'_>) -> Result<Laid> {
         links,
         bounds,
         kinks,
+        bisectors,
     })
 }
 
@@ -948,7 +1091,16 @@ fn pass_one(cage: &TSpline, laid: &Laid) -> Result<(TSpline, Vec<Role>)> {
     let mut jets_per_side = Vec::new();
     for s in sides {
         cancelled()?;
-        jets_per_side.push(rim_jets(cage, s, &laid.links, &laid.bounds)?);
+        jets_per_side.push(rim_jets(
+            cage,
+            s,
+            &laid.links,
+            &laid.bounds,
+            &|l: &Link, t: f64| -> Result<[f64; 3]> {
+                let p = l.point(t)?;
+                Ok([p.x, p.y, p.z])
+            },
+        )?);
     }
     let fits: Vec<RunFit<'_>> = sides
         .iter()
@@ -986,12 +1138,15 @@ fn pass_two(
 }
 
 /// The rim's points at a side's stations (module notes, step 6), as G0 jets: the chain's vertices
-/// placed on the run by arc length between its stops, each edge's map affine.
+/// placed on the run by arc length between its stops, each edge's map affine; each point
+/// `place(link, t)` at the link curve's parameter `t` (its point in space; for Replace's ψ, the
+/// face's parameters there).
 fn rim_jets(
     cage: &TSpline,
     side: &FillSide,
     links: &[Link],
     bounds: &[[usize; 2]],
+    place: &dyn Fn(&Link, f64) -> Result<[f64; 3]>,
 ) -> Result<Vec<[[f64; 3]; 3]>> {
     let run = cage
         .sheet_run(side.chart, side.side)
@@ -1048,8 +1203,7 @@ fn rim_jets(
         } else {
             0.0
         };
-        let p = l.point(l.param(f, with_loop))?;
-        jets.push([[p.x, p.y, p.z], [0.0; 3], [0.0; 3]]);
+        jets.push([place(l, l.param(f, with_loop))?, [0.0; 3], [0.0; 3]]);
     }
     Ok(jets)
 }

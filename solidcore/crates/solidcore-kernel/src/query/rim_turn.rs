@@ -18,7 +18,8 @@
 //! - `φ`, the angle between `−t_−` and `t_+` (the face check's own quantity), in `[0°, 180°]`;
 //! - **pinched**: `φ` below the check's [`ANG_TOL_DEG`]: a cusp (convex, a corner whose two
 //!   derivatives are parallel) or a slit (reflex): refused by the caller, naming the vertex (D2);
-//! - **smooth**: `φ` within [`ANG_TOL_DEG`] of 180°: a straight point, `θ = 180°` exactly. Its
+//! - **smooth**: `φ` within [`ANG_TOL_DEG`] of 180° (`srf_attach::loops::runs_on`, the one test a
+//!   kink's bisector uses too): a straight point, `θ = 180°` exactly. Its
 //!   convexity is not read (the corner plane there is rounding's). This does decide something:
 //!   such a vertex reads as exactly straight, so a reflex turn of up to 180° + [`ANG_TOL_DEG`]
 //!   (180.3° snaps to 180°) never draws a split point to itself as a reflex vertex would. Both its
@@ -57,6 +58,7 @@ use crate::geom::tol::ANG_TOL_DEG;
 use crate::math::Vec3;
 use crate::nurbs::crv_basic::Curve;
 use crate::nurbs::knots::Side;
+use crate::nurbs::srf_attach::loops::runs_on;
 use crate::query::edge_turn::angle_between_deg;
 
 const OP: &str = "query::rim_turn";
@@ -151,7 +153,7 @@ pub fn rim_turn(t_in: Vec3, t_out: Vec3, area: Vec3, corner_band: f64) -> Result
             reflex: !convex,
         });
     }
-    if phi > 180.0 - ANG_TOL_DEG {
+    if runs_on(a, b) {
         return Ok(RimTurn::Straight { theta: 180.0 });
     }
     let (Some(n_c), Some(n_a)) = (unit(cross), unit(area)) else {

@@ -75,7 +75,7 @@
 #![allow(clippy::neg_cmp_op_on_partial_ord)] // NaN-refusing tests
 
 use crate::error::{Result, SolidError};
-use crate::geom::tol::ANG_TOL_RAD;
+use crate::geom::tol::ANG_TOL_DEG;
 use crate::kernel::CancelToken;
 use crate::math::{det, Vec3};
 use crate::nurbs::math::CPoint;
@@ -258,12 +258,25 @@ pub fn meet_at_wrap(pieces: &mut [PieceTargets], k: f64) -> Result<()> {
     Ok(())
 }
 
+/// Whether a loop runs on at a vertex, `t_in` and `t_out` its incoming and outgoing tangents (any
+/// lengths): the angle `φ` between `−t_in` and `t_out` (the face check's own quantity, the
+/// arctangent of the cross product's length over the dot product, in degrees) is within the check's
+/// `ANG_TOL_DEG` of 180°. The one test of a straight point: `query::rim_turn` reads such a vertex
+/// as straight, `θ = 180°`, and [`kink_bisector`] takes its bisector from the loop's area, not
+/// from the corner plane, whose normal there is rounding's.
+#[must_use]
+pub fn runs_on(t_in: Vec3, t_out: Vec3) -> bool {
+    let back = -t_in;
+    let phi = det::atan2(back.cross(t_out).length(), back.dot(t_out)).to_degrees();
+    phi > 180.0 - ANG_TOL_DEG
+}
+
 /// The unit bisector of a loop's interior angle at a kink, in the plane of the two tangents
 /// (module notes, G0): `t_in` and `t_out` the incoming and outgoing edges' tangents at the vertex,
 /// running the loop's way, and `area` the loop's vector area (the opening on its left about it).
 ///
-/// Where the tangents run on within the face check's angle (`ANG_TOL_DEG`), a smooth point (as
-/// `query::rim_turn` reads it), the corner plane is not used: its normal there is rounding's.
+/// Where the tangents run on ([`runs_on`], as `query::rim_turn` reads a straight point), the corner
+/// plane is not used: its normal there is rounding's.
 ///
 /// Refused: a tangent or the area that is zero or not finite, tangents that turn straight back (a
 /// cusp or a slit, which the layout refuses first), and an area along a smooth point's tangent.
@@ -280,8 +293,7 @@ pub fn kink_bisector(t_in: Vec3, t_out: Vec3, area: Vec3) -> Result<Vec3> {
     let sum = a + b;
     let cross = a.cross(b);
     // a smooth point: the tangents within the check's angle of running on (module notes, G0)
-    let smooth = a.dot(b) > 0.0 && !(cross.length() >= det::sin(ANG_TOL_RAD));
-    let n_s = if smooth {
+    let n_s = if runs_on(a, b) {
         unit(
             n_area - a * n_area.dot(a),
             "a loop's vector area along its tangent at a smooth point",

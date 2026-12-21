@@ -342,6 +342,28 @@ impl Query {
         })
     }
 
+    /// The foot of `p` on face `f`'s parameter surface, sought from `near`: its parameters and
+    /// how far `p` lies from it. The surface's own projection (closed form on a plane or an
+    /// analytic surface; else Gauss–Newton from `near`, then from the surface's starts), taken
+    /// however far `p` lies. `None` where it does not settle. Whether the foot lies inside the
+    /// face is [`Query::face_holds_uv`]'s to say.
+    #[must_use]
+    pub fn face_foot(&self, f: usize, p: Vec3, near: [f64; 2]) -> Option<([f64; 2], f64)> {
+        let s = self.surfaces.get(f)?.as_ref()?;
+        let uv = s.project(p, Some(near), f64::INFINITY)?;
+        let q = s.point(uv)?;
+        let d = q.dist(p);
+        d.is_finite().then_some((uv, d))
+    }
+
+    /// Whether face `f` holds its parameters `uv`: inside its loops by the exact even–odd rule on
+    /// its pcurves' Bézier pieces (the private `inside`). `None` where that rule does not answer
+    /// (`uv` on a loop or within rounding of one) and where a pcurve can't be read so.
+    #[must_use]
+    pub fn face_holds_uv(&self, f: usize, uv: [f64; 2]) -> Option<bool> {
+        self.inside(f, uv)
+    }
+
     /// Whether `p` lies on face `f`: within `accept` mm of its surface, and inside its loops
     /// or within `accept` mm of one of them in space (a face holds its own edges).
     #[must_use]

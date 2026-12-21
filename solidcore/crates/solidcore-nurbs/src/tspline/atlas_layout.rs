@@ -63,8 +63,9 @@
 //! `λ_a + λ_b ≤ L (1 − 1/(c n))`. Then the column's control polygon runs one way along the chord
 //! (variation diminishing: so does its curve, with no cusp), with room for its free points. With
 //! `U = λ n` (a smooth end's taken at most `L / c`) this is `n ≥ (U_a + U_b + L/c) / L`, and the
-//! least such `n` is the plan's spans, made again by [`fill_plan`] at those spans (its loop points
-//! are placed by count, so they do not move). Two smooth ends always fit at `c n ≥ 3`
+//! least such `n` is the plan's spans, made again by [`fill_plan`] at those spans and its loop's
+//! points placed again (a split point between passed reflex vertices' stops can move, since their
+//! knots do not scale with `n`; the room is then taken again). Two smooth ends always fit at `c n ≥ 3`
 //! (`2 L/(c n) ≤ L (1 − 1/(c n))`): only corners raise `n`. Past [`MAX_SPANS`] the fill is
 //! refused naming the point and the way out. F4: a corner's `U` 20, the circle's 7.85, `L` 9.14
 //! give `n ≥ 4.05`, so 5. F22: the extra ends' `U` 4 (smooth, `L` 4) and the hexagon corner's 6
@@ -642,7 +643,10 @@ pub fn fill_plan(layout: Layout, spans: usize, degree: usize) -> SplineResult<Fi
                 .get(r)
                 .and_then(|q| q.get((e + 3) & 3))
                 .copied();
-            let across = first.and_then(|f| {
+            // only the holes' layouts' columns run to another loop (module notes): a cut of
+            // one loop keeps its kinks as they were
+            let holes = matches!(layout.family, Family::Ring | Family::Pieces(_));
+            let across = first.filter(|_| holes).and_then(|f| {
                 let (far, count) = straight_to_loop(&layout, *p, f)?;
                 let at_boundary = |x: Point| layout.boundary.iter().position(|&b| b == x);
                 Some((at_boundary(*p)?, at_boundary(far)?, count))
@@ -762,40 +766,37 @@ fn straight_to_loop(layout: &Layout, near: Point, first: Point) -> Option<(Point
 }
 
 impl FillPlan {
-    /// The plan with its kinks seated on the loop's points `at` ([`Layout::boundary`]'s order, as
-    /// [`FillPlan::cage`] takes them; module notes, λ across to another loop): its spans raised
-    /// until every column joining two kinks has room for their inner points, then each smooth
-    /// kink's `λ` taken down to its column's mean speed where above it.
+    /// The plan with its kinks seated on the loop's points (module notes, λ across to another
+    /// loop): `place` the loop's point at a place ([`FillPlan::boundary_at`]'s, as the caller
+    /// evaluates them for [`FillPlan::cage`]). Its spans are raised until every column joining two
+    /// kinks has room for their inner points, the loop's points placed again after each raise (a
+    /// split point between passed reflex vertices, whose stops sit on knots that do not scale with
+    /// `n`, moves), then each smooth kink's `λ` is taken down to its column's mean speed where above
+    /// it. The plan and its loop's points, in [`Layout::boundary`]'s order.
     ///
     /// # Errors
     /// `Unsupported` where the room needs more than [`MAX_SPANS`] spans, naming the point and the
-    /// way out; `Invalid` for a count of `at` other than the loop points', two loop points a column
-    /// joins that coincide, or a raised plan whose loop points move (defects); [`fill_plan`]'s.
-    pub fn seated(self, at: &[Vec3]) -> SplineResult<FillPlan> {
-        if at.len() != self.layout.boundary.len() {
-            return invalid(format!(
-                "{} places for a loop of {} points",
-                at.len(),
-                self.layout.boundary.len()
-            ));
-        }
+    /// way out; `Invalid` for a place that is not finite, or two loop points a column joins that
+    /// coincide (a defect); [`fill_plan`]'s; `place`'s.
+    pub fn seated(
+        self,
+        place: &mut dyn FnMut(LoopPos) -> SplineResult<Vec3>,
+    ) -> SplineResult<(FillPlan, Vec<Vec3>)> {
         let mut plan = self;
+        let mut at = plan.places(place)?;
         for _ in 0..=MAX_SPANS {
-            let need = plan.spans_for_room(at)?;
+            let need = plan.spans_for_room(&at)?;
             if need <= plan.spans {
                 break;
             }
             if need > MAX_SPANS {
-                let near = plan.tightest(at)?;
+                let near = plan.tightest(&at)?;
                 return Err(SplineError::Unsupported(format!(
                     "the opening's loops come too close at {near:?} for the corner there: its cells need {need} spans a side, the most is {MAX_SPANS}: move the hole away from the rim there, or make that corner straight"
                 )));
             }
-            let raised = fill_plan(plan.layout.clone(), need, plan.degree)?;
-            if raised.boundary_at != plan.boundary_at {
-                return invalid("a raised plan moved its loop points: a defect");
-            }
-            plan = raised;
+            plan = fill_plan(plan.layout.clone(), need, plan.degree)?;
+            at = plan.places(place)?;
         }
         let n = small(plan.spans);
         let caps: Vec<Option<f64>> = plan
@@ -822,7 +823,23 @@ impl FillPlan {
         {
             return invalid("a kink's cross speed is not positive: a defect of the plan");
         }
-        Ok(plan)
+        Ok((plan, at))
+    }
+
+    /// The loop's points at [`FillPlan::boundary_at`], by `place`.
+    fn places(
+        &self,
+        place: &mut dyn FnMut(LoopPos) -> SplineResult<Vec3>,
+    ) -> SplineResult<Vec<Vec3>> {
+        let mut at = Vec::new();
+        for &pos in &self.boundary_at {
+            let p = place(pos)?;
+            if !p.is_finite() {
+                return invalid("a loop point that is not finite");
+            }
+            at.push(p);
+        }
+        Ok(at)
     }
 
     /// Whether kink `k` is smooth (module notes): inside an edge, or on a vertex whose turn is
