@@ -59,15 +59,15 @@
 use serde_json::{Value, json};
 use solidcraft_doc::forms::Placement;
 use solidcraft_doc::tspline_surface::{
-    self as ts, AttachTo, AttachedCurve, Attachment, DEGREES, Definition, EdgeOrder, Edited, MAX_CHAIN_PICKS, MAX_POINTS, MAX_SIZE, MAX_SPANS, Rim,
-    SIDES, Sewn, Side, Start, StartKind, WeightChange,
+    self as ts, AttachTo, AttachedCurve, Attachment, DEGREES, Definition, EdgeOrder, Edited, MAX_CHAIN_PICKS, MAX_POINTS, MAX_SIZE, MAX_SPANS,
+    MarkClass, Rim, RimCorner, SIDES, Sewn, Side, Start, StartKind, WeightChange,
 };
 use solidcraft_doc::{BodyName, FeatureKind, PlaneRef, Position, SketchId};
 use solidcraft_geom::prelude::*;
 use solidcraft_kernel::Construction;
 use solidcraft_kernel::Continuity;
 use solidcraft_kernel::api::{Vec2, Vec3};
-use solidcraft_kernel::tspline::{FILL_SPANS, TAddedLine, TAttached, TDir, TFillFamily, TFilled, TFlip, TRowCut};
+use solidcraft_kernel::tspline::{BAND_LEAST, BAND_MOST, FILL_SPANS, TAddedLine, TAttached, TDir, TFillFamily, TFilled, TFlip, TRowCut, TSeam};
 
 use super::CommandSpec;
 use super::features::{add_feature, add_feature_local, plane_param};
@@ -79,6 +79,7 @@ use crate::schema::surface_tspline::{
     TsplineFillLayout, TsplineFillResult, TsplineFillSeam, TsplineFillStar, TsplineFlip, TsplineNet, TsplineParams, TsplineReplaceFit,
     TsplineReplaceResult, TsplineSheetSide, TsplineSide, TsplineSquare, TsplineStar, TsplineWeightRange, WeightParams, WeightRangeParams,
 };
+use crate::schema::surface_tspline::{BandParams, MarkParams, TsplineBand, TsplineFillMark};
 use crate::schema::types::Point3;
 use crate::schema::{TypedContract, output_schema_for};
 use crate::{Result, Session};
@@ -97,6 +98,8 @@ const WEIGHT_RANGE: TypedContract<WeightRangeParams> = TypedContract::new();
 const FILL: TypedContract<FillParams> = TypedContract::new();
 const JOIN: TypedContract<JoinParams> = TypedContract::new();
 const REPLACE: TypedContract<ReplaceParams> = TypedContract::new();
+const BAND: TypedContract<BandParams> = TypedContract::new();
+const MARK: TypedContract<MarkParams> = TypedContract::new();
 
 /// What a move of a locked point is told.
 const LOCKED: &str = "a locked point follows its attachment: detach the side to move it";
@@ -176,6 +179,13 @@ pub static COMMANDS: &[CommandSpec] = &[
         .params(
             "feature: id|name of a T-spline Surface; side: s0|s1|t0|t1, a side attached to a body's edges; chart?: its chart (default 0; any chart side of the side of the sheet, as for attach); edge: [x,y,z] world point on an edge of its chain (the net's chain_edges[].at); order: g0|g1|g2, how the side meets the faces beside that edge alone (the orders attach builds; g1 and g2 where the cage is cubic across the side). The side is eased from one edge's order to the next over about one cage square past the vertex between them, so it stays smooth there; every other edge keeps its order. The side's own order takes the edge's own order away. The edge is kept by its persistent name, as the chain's edges are, so it keeps its order through upstream changes that keep it, and an edge the chain no longer holds loses it. A side along sketch curves takes g0 only: a higher order is refused with the reason.",
         ),
+    CommandSpec::new("surface.tspline.band", "Set T-spline Continuity Band", crate::checked!("surface.tspline.band", band))
+        .icon("surface_tspline")
+        .contract(&BAND)
+        .output(output_schema_for::<TsplineEdited>)
+        .params(
+            "feature: id|name of a T-spline Surface; side: s0|s1|t0|t1, a side attached to a body's edges at g1 or g2; chart?: its chart (default 0; any chart side of the side of the sheet, as for attach); band: a fraction of the first cell from 0.1 to 0.5 (a thin band: the side's change of tangent, and curvature, stays within it, and outside it the sheet keeps the cage's shape), \"spread\" (the cage's own reach, about two cells at g1, three at g2), or null for the band the side's order takes (thin, half the first cell, at g1; spread at g2). At g2 a thin side's first inner row is free: its tangent handle. The band's lines are derived on every rebuild, never saved in the cage; the net lists each side's band (bands) with its width in mm, its tightest radius and its inner edge. Measured, never refused: a thin band can bend tightly.",
+        ),
     CommandSpec::new("surface.tspline.weight", "Weight T-spline Points", crate::checked!("surface.tspline.weight", weight))
         .icon("surface_tspline")
         .contract(&WEIGHT)
@@ -198,7 +208,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         .contract(&FILL)
         .output(output_schema_for::<TsplineFillResult>)
         .params(
-            "edges: [[x,y,z]] world points on the edges round one opening of one body, one or more per edge, in any order (open edges of a sheet, or a solid's edges round a pocket or a hole), each kept by its persistent name; the loops they make are the opening's rim and, inside it, its holes (an island in a pocket), told apart by how they nest; body?: the body whose edges they are (default: the body with an edge at the points), in the model before the feature; order?: g0|g1|g2 (default g1, tangent to the faces beside the rim; g0 for a linear cage); orders?: [{edge: [x,y,z], order}] rim edges with their own continuity, eased from one to the next over about one cage square; spans?: 2 to 16 cage squares along each side of a region (default 2; the layout may raise it, an O-grid or a lens to 3); degree?: 1|3 (default 3; 1: flat squares, g0 only); join?: bool (default true: the fill is sewn into the body, which keeps its name, and a lid on a solid's pocket fills the pocket; false: a sheet of its own). The kernel lays the cage out for the loop's corners (one region for four corners, a fan round a star point for more, an O-grid for none, a ring round one hole, pieces round more), starts it smooth inside and meets the rim exactly at each edge's order. Refused, in the kernel's words with a way out: edges that do not close loops, separate openings at once (fill each on its own), a hole touching the rim or loops whose outlines meet, a rim over several bodies, a cusp or slit, a rim with one corner, a corner the fill can't leave smoothly, a rim edge it can't be sewn along with join. Returns the feature, layout {family (o_grid, corner_ring, lens, fan, one_chart, cut, ring, pieces), charts, stars: [{at, valence}], corners, splits, split_vertices, passed_reflex, degenerate_corners: [{at, holds}]} and seams: [{chart, side, exact, gap, angle_deg}]. name?, body_name?",
+            "edges: [[x,y,z]] world points on the edges round one opening of one body, one or more per edge, in any order (open edges of a sheet, or a solid's edges round a pocket or a hole), each kept by its persistent name; the loops they make are the opening's rim and, inside it, its holes (an island in a pocket), told apart by how they nest; body?: the body whose edges they are (default: the body with an edge at the points), in the model before the feature; order?: g0|g1|g2 (default g1, tangent to the faces beside the rim; g0 for a linear cage); orders?: [{edge: [x,y,z], order}] rim edges with their own continuity, eased from one to the next over about one cage square; corners?: [{at: [x,y,z], as: corner|straight}] marks on rim edges, each made a vertex of the layout (corner: a corner there, or where the rim runs on smoothly a turn of the grid; straight: a corner made straight), kept by their edges' names (surface.tspline.mark changes them later); spans?: 2 to 16 cage squares along each side of a region (default 2; the layout may raise it, an O-grid or a lens to 3); degree?: 1|3 (default 3; 1: flat squares, g0 only); join?: bool (default true: the fill is sewn into the body, which keeps its name, and a lid on a solid's pocket fills the pocket; false: a sheet of its own). The kernel lays the cage out for the loop's corners (one region for four corners, a fan round a star point for more, an O-grid for none, a ring round one hole, pieces round more), starts it smooth inside and meets the rim exactly at each edge's order. Refused, in the kernel's words with a way out: edges that do not close loops, separate openings at once (fill each on its own), a hole touching the rim or loops whose outlines meet, a rim over several bodies, a cusp or slit, a rim with one corner, a corner the fill can't leave smoothly, a rim edge it can't be sewn along with join. Returns the feature, layout {family (o_grid, corner_ring, lens, fan, one_chart, cut, ring, pieces), charts, stars: [{at, valence}], corners, splits, split_vertices, passed_reflex, degenerate_corners: [{at, holds}]} and seams: [{chart, side, exact, gap, angle_deg}]. name?, body_name?",
         ),
     CommandSpec::new("surface.tspline.replace", "Replace Face with T-spline", crate::checked!("surface.tspline.replace", replace))
         .begins_edit()
@@ -207,6 +217,13 @@ pub static COMMANDS: &[CommandSpec] = &[
         .output(output_schema_for::<TsplineReplaceResult>)
         .params(
             "face: [x,y,z] a world point on the face to replace, kept by its persistent name; body?: the body whose face it is (default: the body with a face at the point), in the model before the feature; order?: g0|g1|g2, how the new surface meets the faces beside every edge (default: as the old face did, g1 where it met its neighbour smoothly, g0 elsewhere; g0 for a linear cage); orders?: [{edge: [x,y,z], order}] edges of the face with their own continuity; spans?: 2 to 16 cage squares along each side of a region (default 4: more follow the old face more closely); degree?: 1|3 (default 3). The kernel lays a cage out on the face's loops (its outer loop and its holes), starts it smooth, fits it to the face, meets the neighbours at each edge's order and sews it back in the face's place, so a solid stays closed; the old face is gone and the new surface is a T-spline whose cage can be shaped. Refused, in the kernel's words with a way out: a face that wraps round its surface's seam (a whole cylinder side: split it first), a pole or a cone's tip, an open edge (use surface.tspline.fill), loops that touch, a corner the surface can't leave smoothly. Returns the feature, layout and seams as surface.tspline.fill, and fit {worst, mean, stations, left_out, text}: the distance from the new surface to the old face, measured at stations, in mm, and the worst in the design's unit. name?, body_name?",
+        ),
+    CommandSpec::new("surface.tspline.mark", "Mark T-spline Fill Rim", crate::checked!("surface.tspline.mark", mark))
+        .icon("surface_tspline")
+        .contract(&MARK)
+        .output(output_schema_for::<TsplineEdited>)
+        .params(
+            "feature: id|name of a T-spline Surface made by surface.tspline.fill; at: [x,y,z] a world point on a rim edge, the mark there or where a new one goes (the edge's point nearest it); as: corner|straight|none. corner makes the place a corner of the layout, and where the rim runs on smoothly a turn of the grid (a split point there: four on a round hole give a symmetric O-grid with a star point per bend); straight makes a corner of the rim straight; none takes the mark at `at` away. A mark changes the layout, so the fill is laid out again from its rim: its cage is the new start, and shaping it had is lost. Refused, in the kernel's words: a mark off the rim, two marks on one point, a layout the marks make that the kernel does not take.",
         ),
     CommandSpec::new("surface.tspline.join", "Join T-spline Fill", crate::checked!("surface.tspline.join", join))
         .icon("surface_tspline")
@@ -441,13 +458,21 @@ fn per_edge(attached: &[Attachment]) -> bool {
     attached.iter().any(|a| !a.edge_orders.is_empty())
 }
 
+/// Whether a side of `attached` takes a thin band at Curvature: its first inner row is then free
+/// (the tangent handle), which the sides' rows (`Definition::locked`) would lock, so only a build
+/// says which points are locked.
+fn thin_at_g2(attached: &[Attachment]) -> bool {
+    attached.iter().any(|a| a.top_order() == Continuity::G2 && matches!(a.band, Some(ts::Band::Thin(_))))
+}
+
 /// [`current_cage`], with the points that build locks where an edge has its own order ([`per_edge`]);
 /// `None` otherwise, where `Definition::locked` says the same from the sides' rows.
 fn current_cage_locks(s: &mut Session, cmd: &str, f: &Found) -> Result<(Definition, Option<Vec<bool>>)> {
     if let Some(fill) = &f.fill {
         // A fill's cage as built, its rim rows fitted to the rim, with the points the rim locks.
-        let TFilled { cage, locked, .. } = build_fill(s, cmd, f, &f.definition, fill)?;
-        let cage = f.definition.fitted(cage).map_err(|e| bad(cmd, e.to_string()))?;
+        let made = build_fill(s, cmd, f, &f.definition, fill)?;
+        let locked = fill_held(&made);
+        let cage = f.definition.fitted(made.cage).map_err(|e| bad(cmd, e.to_string()))?;
         if locked.len() != cage.points.len() {
             return Err(bad(cmd, "the fill's locked points do not match its cage"));
         }
@@ -457,7 +482,9 @@ fn current_cage_locks(s: &mut Session, cmd: &str, f: &Found) -> Result<(Definiti
         return Ok((f.definition.clone(), None));
     }
     let made = build(s, cmd, f, &f.definition, &f.attached)?;
-    let locked = per_edge(&f.attached).then(|| made.locked.clone());
+    // The build's own locks: per piece of a chain where an edge has its own order, and a thin
+    // side's first inner row free at G2 (its tangent handle), which the sides' rows would lock.
+    let locked = Some(made.locked.clone());
     let cage = f.definition.fitted(made.cage).map_err(|e| bad(cmd, e.to_string()))?;
     // A mask of another length would leave every point free: refused, as `shown` refuses it.
     if locked.as_ref().is_some_and(|l| l.len() != cage.points.len()) {
@@ -480,7 +507,7 @@ pub fn net(s: &Session, id: u64) -> Result<TsplineNet> {
         [w.x, w.y, w.z]
     };
     let before = s.model.state_before(id);
-    let (definition, locked, flips) = shown(s, &f);
+    let (definition, locked, flips, seams, fill_layout) = shown(s, &f);
     let definition = &definition;
     // The lines, squares, frame points, star points and sides from one build of the cage.
     let net = definition.net().map_err(|e| bad(cmd, e.to_string()))?;
@@ -539,6 +566,43 @@ pub fn net(s: &Session, id: u64) -> Result<TsplineNet> {
         // The bodies and sketches the sheet is built among: a side attaches to these and no others.
         attachable: before.bodies.iter().filter(|b| !b.body.is_mesh()).map(|b| b.name.clone()).collect(),
         attachable_sketches: before.sketches.iter().map(|k| k.feature).collect(),
+        bands: f
+            .attached
+            .iter()
+            .filter(|a| a.top_order() > Continuity::G0)
+            .map(|a| {
+                // The band as built (the seam names its side by the run, as the attachment does).
+                let built = seams.iter().find(|m| m.chart == a.chart && Side::from_kernel(m.side) == a.side).and_then(|m| m.band.as_ref());
+                let band = a.band.unwrap_or_else(|| ts::Band::by_order(a.top_order()));
+                TsplineBand {
+                    chart: a.chart,
+                    side: a.side.as_str().into(),
+                    fraction: match band {
+                        ts::Band::Thin(f) => Some(f),
+                        ts::Band::Spread(_) => None,
+                    },
+                    own: a.band.is_some(),
+                    width_mm: built.map(|b| b.width),
+                    radius_mm: built.and_then(|b| b.radius),
+                    inner: built.map(|b| b.inner.iter().map(|p| world(*p)).collect()).unwrap_or_default(),
+                }
+            })
+            .collect(),
+        fill_layout,
+        fill_marks: f
+            .fill
+            .iter()
+            .filter_map(|x| x.start.rim.as_ref())
+            .flat_map(|rim| rim.corners.iter())
+            .map(|c| TsplineFillMark {
+                at: world(c.at.0),
+                class: match c.class {
+                    MarkClass::Corner => "corner",
+                    MarkClass::Straight => "straight",
+                }
+                .into(),
+            })
+            .collect(),
     })
 }
 
@@ -547,29 +611,30 @@ pub fn net(s: &Session, id: u64) -> Result<TsplineNet> {
 /// rebuild fits the locked rows, and the saved cage keeps only the last edit's fit, so a chain that
 /// moved since leaves it behind). A saved attachment the kernel refuses still gives the saved cage:
 /// no point locked, no widget.
-fn shown(s: &Session, f: &Found) -> (Definition, Vec<bool>, Vec<TFlip>) {
+fn shown(s: &Session, f: &Found) -> (Definition, Vec<bool>, Vec<TFlip>, Vec<TSeam>, Option<TsplineFillLayout>) {
     if let Some(fill) = &f.fill {
         // A fill as built, its rim rows fitted and locked (with Join off: the cage does not depend
         // on it, and the net is read on the window thread); it has no flip widgets.
         let before = s.model.state_before(f.id);
         let built = ts::build_fill(&s.doc, &before, f.component, &f.name, &f.definition, &fill.start, fill.query_sewn()).ok().and_then(|made| {
-            let TFilled { cage, locked, .. } = made;
-            let fitted = f.definition.fitted(cage).ok()?;
-            (locked.len() == fitted.points.len()).then_some((fitted, locked, Vec::new()))
+            let locked = fill_held(&made);
+            let layout = layout_reply(&made, &f.frame);
+            let fitted = f.definition.fitted(made.cage).ok()?;
+            (locked.len() == fitted.points.len()).then_some((fitted, locked, Vec::new(), Vec::new(), Some(layout)))
         });
-        return built.unwrap_or_else(|| (f.definition.clone(), vec![false; f.definition.points.len()], Vec::new()));
+        return built.unwrap_or_else(|| (f.definition.clone(), vec![false; f.definition.points.len()], Vec::new(), Vec::new(), None));
     }
     let built = if f.attached.is_empty() {
         None
     } else {
         let before = s.model.state_before(f.id);
         ts::build_attached(&s.doc, &before, f.component, &f.definition, &f.attached).ok().and_then(|made| {
-            let TAttached { cage, locked, flips, .. } = made;
+            let TAttached { cage, locked, flips, seams, .. } = made;
             let fitted = f.definition.fitted(cage).ok()?;
-            (locked.len() == fitted.points.len()).then_some((fitted, locked, flips))
+            (locked.len() == fitted.points.len()).then_some((fitted, locked, flips, seams, None))
         })
     };
-    built.unwrap_or_else(|| (f.definition.clone(), vec![false; f.definition.points.len()], Vec::new()))
+    built.unwrap_or_else(|| (f.definition.clone(), vec![false; f.definition.points.len()], Vec::new(), Vec::new(), None))
 }
 
 /// `surface.tspline.net`: the control net, as `net` gives it.
@@ -713,6 +778,15 @@ fn moves_of(q: &MovePointsParams, picked: &[usize], placed: &[Vec3], to_frame: &
     }
 }
 
+/// Whether each point of a fill's or replacement's cage as built (`made`) is held, not the user's
+/// to move: locked by the attachment to its edges, or not free in its start (a frame row that
+/// follows its edge row, a kink's inner point held on its bisector, a hidden frame point), so it
+/// has no offset to change. The one rule the net's `locked` (what the canvas draws held) and the
+/// move's refusal share, so a point drawn free always moves.
+fn fill_held(made: &TFilled<solidcraft_kernel::Body>) -> Vec<bool> {
+    (0..made.cage.points.len()).map(|k| made.locked.get(k).copied().unwrap_or(true) || !made.free.get(k).copied().unwrap_or(false)).collect()
+}
+
 /// `surface.tspline.move_points` on a fill (design §4.3): the picks take the cage as built, a point
 /// the rim locks is refused, and each moved free point's offset from the start changes by its
 /// move, saved with the cage. The rebuild then puts each free point at the start plus its offset.
@@ -721,7 +795,8 @@ fn move_fill_points(s: &mut Session, cmd: &str, f: &Found, fill: &Fill, q: &Move
     let current = f.definition.fitted(made.cage.clone()).map_err(|e| bad(cmd, e.to_string()))?;
     let placed = current.placed_points();
     let picked = picks(&current, &f.to_frame, &q.points, cmd)?;
-    if picked.iter().any(|&k| made.locked.get(k).copied().unwrap_or(true) || !made.free.get(k).copied().unwrap_or(false)) {
+    let held = fill_held(&made);
+    if picked.iter().any(|&k| held.get(k).copied().unwrap_or(true)) {
         return Err(bad(cmd, LOCKED_FILL));
     }
     let moves = moves_of(q, &picked, &placed, &f.to_frame, cmd)?;
@@ -791,7 +866,7 @@ fn range_of(
 ) -> Result<TsplineWeightRange> {
     let locked = match built_locks {
         Some(locked) => locked.to_vec(),
-        None if attached.is_empty() || per_edge(attached) => Vec::new(),
+        None if attached.is_empty() || per_edge(attached) || thin_at_g2(attached) => Vec::new(),
         None => definition.locked(attached).map_err(|e| bad(cmd, e.to_string()))?,
     };
     if picked.iter().any(|&k| locked.get(k).copied().unwrap_or(false)) {
@@ -920,7 +995,7 @@ fn attach(s: &mut Session, p: &Value) -> Result<Value> {
                 return Err(bad(cmd, ts::curves_touch_only(chart, side)));
             }
             let curves = curve_params(s, &f, picked, p, cmd)?;
-            Attachment { side, chart, to: AttachTo::Curves { curves }, order, pins: Vec::new(), edge_orders: Vec::new() }
+            Attachment { side, chart, to: AttachTo::Curves { curves }, order, pins: Vec::new(), edge_orders: Vec::new(), band: None }
         }
         (Some(picks), None, _) => {
             if picks.is_empty() || picks.len() > MAX_CHAIN_PICKS {
@@ -944,7 +1019,9 @@ fn attach(s: &mut Session, p: &Value) -> Result<Value> {
             let (pins, edge_orders) = saved.filter(|a| a.body() == Some(&body)).map(|a| (a.pins.clone(), a.edge_orders.clone())).unwrap_or_default();
             // The edges' names are read below, from the model the picks were made on.
             let to = AttachTo::Edges { body, edges: edges.into_iter().map(Position).collect(), edge_names: Vec::new() };
-            Attachment { side, chart, to, order, pins, edge_orders }
+            // The side keeps a band it was given.
+            let band = saved.and_then(|a| a.band);
+            Attachment { side, chart, to, order, pins, edge_orders, band }
         }
     };
     let mut attached: Vec<Attachment> = f.attached.iter().filter(|a| !(a.side == side && a.chart == chart)).cloned().collect();
@@ -1075,8 +1152,51 @@ pub fn feature_after(s: &Session, feature: u64, other: u64) -> Option<String> {
     s.doc.feature(other).map(|g| g.name.clone())
 }
 
+/// `surface.tspline.band`: give an attached side its own continuity band (a thin band's fraction of
+/// the first cell, or Spread), or with null take it away, so the side takes its order's own. The
+/// band's lines are derived on every rebuild, so the saved cage is fitted again and nothing else,
+/// but for the star points' rings a thin band's lines would cross, which the attach rule splits on
+/// the saved cage (`ts::bands`).
+fn band(s: &mut Session, p: &Value) -> Result<Value> {
+    let cmd = "surface.tspline.band";
+    let q: BandParams = serde_json::from_value(p.clone()).map_err(|e| bad(cmd, e.to_string()))?;
+    let f = tspline_feature(s, p, cmd)?;
+    not_for_fill(&f, cmd, FILL_SIDES)?;
+    let (chart, side) = chart_param(&f, q.chart, side_param(&q.side, cmd)?, cmd)?;
+    let wanted = match &q.band {
+        Value::Null => None,
+        Value::String(w) if w.trim().eq_ignore_ascii_case("spread") => Some(ts::Band::SPREAD),
+        Value::Number(n) => match n.as_f64().filter(|f| f.is_finite() && (BAND_LEAST..=BAND_MOST).contains(f)) {
+            Some(f) => Some(ts::Band::Thin(f)),
+            None => return Err(bad(cmd, format!("`band` is a fraction of the first cell from {BAND_LEAST} to {BAND_MOST}, \"spread\" or null"))),
+        },
+        _ => return Err(bad(cmd, format!("`band` is a fraction of the first cell from {BAND_LEAST} to {BAND_MOST}, \"spread\" or null"))),
+    };
+    let Some(a) = f.attached.iter().find(|a| a.side == side && a.chart == chart) else {
+        return Err(bad(cmd, format!("{} is not attached", ts::side_name(chart, side))));
+    };
+    if a.top_order() == Continuity::G0 {
+        return Err(bad(
+            cmd,
+            format!(
+                "{} meets its chain at Touch, which has no band: the band is how far a change of tangent reaches. Tip: attach it at Tangent or Curvature first.",
+                ts::side_name(chart, side)
+            ),
+        ));
+    }
+    if a.band == wanted {
+        return reply(cmd, &f, &f.definition, &Besides::default().on(chart, side));
+    }
+    let attached: Vec<Attachment> =
+        f.attached.iter().map(|x| if x.side == side && x.chart == chart { Attachment { band: wanted, ..x.clone() } } else { x.clone() }).collect();
+    let ruled = f.definition.attach_rule_closed(&attached).map_err(|e| bad(cmd, e.to_string()))?;
+    let besides = Besides::of(&[&ruled]).on(chart, side);
+    write_fitted(s, cmd, &f, ruled.definition, &attached, true, &besides)
+}
+
 /// `surface.tspline.detach`: untie an attached side. The cage keeps its points as the sheet shown
-/// fits them, to the chains as they are now.
+/// is built from them, fitted to the chains as they are now, a thin band's lines included (the thin
+/// band design, Q6: the shape is kept exactly).
 fn detach(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "surface.tspline.detach";
     let q: DetachParams = serde_json::from_value(p.clone()).map_err(|e| bad(cmd, e.to_string()))?;
@@ -1089,7 +1209,11 @@ fn detach(s: &mut Session, p: &Value) -> Result<Value> {
     // Fitted with every side still attached: the saved cage keeps only the last edit's fit, and a
     // chain may have moved since. A sheet that does not build keeps the saved cage, so a broken
     // attachment can still be detached.
-    let definition = current_cage(s, cmd, &f).unwrap_or_else(|_| f.definition.clone());
+    // The cage the sheet is built from, thin bands' lines included, so the shape is kept exactly
+    // (the thin band design, Q6).
+    let definition = build(s, cmd, &f, &f.definition, &f.attached)
+        .and_then(|made| f.definition.fitted(made.banded).map_err(|e| bad(cmd, e.to_string())))
+        .unwrap_or_else(|_| f.definition.clone());
     let attached: Vec<Attachment> = f.attached.iter().filter(|a| !(a.side == side && a.chart == chart)).cloned().collect();
     write_fitted(s, cmd, &f, definition, &attached, true, &Besides::default().on(chart, side))
 }
@@ -1227,8 +1351,13 @@ fn fill(s: &mut Session, p: &Value) -> Result<Value> {
         let g = crate::params::continuity(cmd, raw, "an edge's `order`", Construction::TsplineAttach)?;
         edge_orders.push(EdgeOrder { edge: Position(local(&own.edge)), edge_name: String::new(), order: g });
     }
-    if edges.iter().chain(edge_orders.iter().map(|e| &e.edge.0)).any(|e| !e.is_finite()) {
-        return Err(bad(cmd, "`edges` and `orders` must be finite points"));
+    let mut corners: Vec<RimCorner> = Vec::new();
+    for c in q.corners.iter().flatten() {
+        let class = mark_class(&c.class).ok_or_else(|| bad(cmd, "a mark's `as` must be corner or straight"))?;
+        corners.push(RimCorner { edge_name: String::new(), at: Position(local(&c.at)), class });
+    }
+    if edges.iter().chain(edge_orders.iter().map(|e| &e.edge.0)).chain(corners.iter().map(|c| &c.at.0)).any(|e| !e.is_finite()) {
+        return Err(bad(cmd, "`edges`, `orders` and `corners` must be finite points"));
     }
     if degree == 1 && edge_orders.iter().map(|e| e.order).fold(order, Continuity::max) > Continuity::G0 {
         return Err(bad(cmd, "A linear fill meets its rim at Touch (g0) only. Tip: use degree 3 for Tangent or Curvature."));
@@ -1242,8 +1371,14 @@ fn fill(s: &mut Session, p: &Value) -> Result<Value> {
         Some(b) => return Err(bad(cmd, format!("no body named `{b}` in the model"))),
         None => rim_body(&shown, &edges, cmd)?,
     };
-    let rim =
-        Rim { body: BodyName::from(body.clone()), edges: edges.into_iter().map(Position).collect(), edge_names: Vec::new(), order, edge_orders };
+    let rim = Rim {
+        body: BodyName::from(body.clone()),
+        edges: edges.into_iter().map(Position).collect(),
+        edge_names: Vec::new(),
+        order,
+        edge_orders,
+        corners,
+    };
     let (definition, start, made) = ts::fill_new(&s.doc, &st, s.active_component, &rim, spans, degree, join).map_err(|e| bad(cmd, e.to_string()))?;
     let sewn = join.then(|| Sewn { body: BodyName::from(body), face: None });
     let kind = FeatureKind::SurfaceTspline { definition: Box::new(definition), attached: Vec::new(), sewn, start: Some(start) };
@@ -1256,25 +1391,7 @@ fn fill(s: &mut Session, p: &Value) -> Result<Value> {
 /// A fill's or replacement's feature reply `v` (as `add_feature` gave it) with its layout and how
 /// each side meets its edges (`TsplineFillResult`), points placed in the world by `frame`.
 fn with_layout(v: &mut Value, made: &TFilled<solidcraft_kernel::Body>, frame: &solidcraft_doc::Mat, cmd: &str) -> Result<()> {
-    let world = |at: Vec3| -> [f64; 3] {
-        let w = solidcraft_doc::apply_point(frame, at);
-        [w.x, w.y, w.z]
-    };
-    let layout = TsplineFillLayout {
-        family: family_word(made.layout.family).into(),
-        charts: made.layout.charts,
-        stars: made.layout.stars.iter().map(|&(at, valence)| TsplineFillStar { at: world(at), valence }).collect(),
-        corners: made.layout.corners.iter().map(|&at| world(at)).collect(),
-        splits: made.layout.splits,
-        split_vertices: made.layout.split_vertices.iter().map(|&at| world(at)).collect(),
-        passed_reflex: made.layout.passed_reflex.iter().map(|&at| world(at)).collect(),
-        degenerate_corners: made
-            .layout
-            .degenerate_corners
-            .iter()
-            .map(|&(at, holds)| TsplineFillHold { at: world(at), holds: holds.as_str().into() })
-            .collect(),
-    };
+    let layout = layout_reply(made, frame);
     let seams = made
         .seams
         .iter()
@@ -1291,6 +1408,30 @@ fn with_layout(v: &mut Value, made: &TFilled<solidcraft_kernel::Body>, frame: &s
         o.insert("seams".into(), serde_json::to_value(seams).map_err(|e| bad(cmd, e.to_string()))?);
     }
     Ok(())
+}
+
+/// A fill's layout as a reply and the net give it, points placed in the world by `frame`.
+fn layout_reply(made: &TFilled<solidcraft_kernel::Body>, frame: &solidcraft_doc::Mat) -> TsplineFillLayout {
+    let world = |at: Vec3| -> [f64; 3] {
+        let w = solidcraft_doc::apply_point(frame, at);
+        [w.x, w.y, w.z]
+    };
+    TsplineFillLayout {
+        family: family_word(made.layout.family).into(),
+        charts: made.layout.charts,
+        stars: made.layout.stars.iter().map(|&(at, valence)| TsplineFillStar { at: world(at), valence }).collect(),
+        corners: made.layout.corners.iter().map(|&at| world(at)).collect(),
+        splits: made.layout.splits,
+        split_vertices: made.layout.split_vertices.iter().map(|&at| world(at)).collect(),
+        split_points: made.layout.split_points.iter().map(|&at| world(at)).collect(),
+        passed_reflex: made.layout.passed_reflex.iter().map(|&at| world(at)).collect(),
+        degenerate_corners: made
+            .layout
+            .degenerate_corners
+            .iter()
+            .map(|&(at, holds)| TsplineFillHold { at: world(at), holds: holds.as_str().into() })
+            .collect(),
+    }
 }
 
 /// The body with a face at `at` (in the active component's frame) as that component sees the
@@ -1370,6 +1511,63 @@ fn replace(s: &mut Session, p: &Value) -> Result<Value> {
         o.insert("fit".into(), serde_json::to_value(fit).map_err(|e| bad(cmd, e.to_string()))?);
     }
     Ok(v)
+}
+
+/// A rim mark's word: `corner` or `straight`.
+fn mark_class(word: &str) -> Option<MarkClass> {
+    match word.trim() {
+        "corner" => Some(MarkClass::Corner),
+        "straight" => Some(MarkClass::Straight),
+        _ => None,
+    }
+}
+
+/// `surface.tspline.mark`: add a mark on a fill's rim where there is none, change the one there, or
+/// take it away (`none`). A mark changes the layout, so the fill is laid out again from its rim, its
+/// cage the new start: shaping it had is lost (design D6), as filling the opening again loses it.
+fn mark(s: &mut Session, p: &Value) -> Result<Value> {
+    let cmd = "surface.tspline.mark";
+    let q: MarkParams = serde_json::from_value(p.clone()).map_err(|e| bad(cmd, e.to_string()))?;
+    let f = tspline_feature(s, p, cmd)?;
+    let Some(fill) = f.fill.clone().filter(|x| x.start.kind == StartKind::Fill) else {
+        return Err(bad(cmd, format!("{} is not a fill: only a fill's rim takes marks. Tip: make one with surface.tspline.fill.", f.name)));
+    };
+    let Some(rim) = fill.start.rim.clone() else { return Err(bad(cmd, format!("{}: the saved fill has no rim: it is malformed", f.name))) };
+    let class = match q.class.trim() {
+        "none" => None,
+        word => Some(mark_class(word).ok_or_else(|| bad(cmd, "`as` must be corner, straight or none"))?),
+    };
+    let at = solidcraft_doc::apply_point(&f.to_frame, q.at.0);
+    if !at.is_finite() {
+        return Err(bad(cmd, "`at` must be a finite point"));
+    }
+    // The mark there: within a hair of `at`, as a click on its marker gives it.
+    let reach = 1e-4 * (1.0 + at.len());
+    let mut corners = rim.corners.clone();
+    let there = corners.iter().position(|c| c.at.0.dist(at) <= reach);
+    match (there, class) {
+        (Some(k), None) => {
+            corners.remove(k);
+        }
+        (Some(k), Some(class)) => {
+            if let Some(c) = corners.get_mut(k) {
+                c.class = class;
+            }
+        }
+        (None, Some(class)) => corners.push(RimCorner { edge_name: String::new(), at: Position(at), class }),
+        (None, None) => {
+            return Err(bad(cmd, "There is no mark there to take away. Tip: give `at` as the mark's own point (the net's or the fill's layout)"));
+        }
+    }
+    if corners == rim.corners {
+        return reply(cmd, &f, &f.definition, &Besides::default());
+    }
+    s.flush_deferred_edits();
+    let st = s.model.state_before(f.id);
+    let rim = Rim { corners, ..rim };
+    let (definition, start, _) = ts::fill_new(&s.doc, &st, f.component, &rim, fill.start.spans, f.definition.degree[0], fill.sewn.is_some())
+        .map_err(|e| bad(cmd, e.to_string()))?;
+    write_fill(s, cmd, &f, &definition, &start, None, &Besides::default())
 }
 
 /// `surface.tspline.join`: sew a fill into the body of its rim, or keep it a sheet of its own

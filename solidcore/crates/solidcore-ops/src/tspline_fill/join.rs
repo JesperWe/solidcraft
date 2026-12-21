@@ -10,6 +10,10 @@
 //! every face and edge made by the fill. The target is not touched, nor split.
 //!
 //! **Join on** (design §6.2–§6.5):
+//! 0. **The marks.** Where marks cut the rim (the `marks` module), the fill was laid out on a cut
+//!    copy of the target, and the copy is what the steps below split and sew; its history is
+//!    composed under theirs (step 5), so the result's history and pieces are over the target. A
+//!    sheet's corner at a mark falls on the mark's vertex, so the split below adds no vertex there.
 //! 1. **Split.** The attachment says which tied edge (of the rim or of a hole) each face side
 //!    along them lies on (`AttachedSheet::on_edges`). Every break of such a side (its pieces' ends, each the corner of
 //!    its piece's curve) is a point cut on that edge, made by `trim::split_edges` in the order of
@@ -64,8 +68,8 @@ use solidcore_record::brep::part::Part;
 use solidcore_record::brep::{Brep, Loop, OrientedFace, Region, Shell, VERSION};
 
 use super::{
-    cancelled, declined, filled_sheet, filled_sheet_on, not_one_opening, vertex_of_link, FillRim,
-    Filled,
+    cancelled, declined, filled_sheet_on, marks, not_one_opening, sheet_of, vertex_of_link,
+    FillRim, Filled,
 };
 use crate::body::{finish_proved, Body, Expect};
 use crate::error::status;
@@ -98,8 +102,8 @@ pub struct FillBody {
     pub history: History,
     /// Whether the body is a closed solid.
     pub closed: bool,
-    /// Join on: each rim edge the split cut (its target record index, ascending), with its pieces'
-    /// result record edges in increasing parameter: the order the doc numbers `~k` by.
+    /// Join on: each rim edge the split or the marks cut (its target record index, ascending), with
+    /// its pieces' result record edges in increasing parameter: the order the doc numbers `~k` by.
     pub pieces: Vec<(usize, Vec<usize>)>,
     /// Join on: every glued rim piece, in loop order.
     pub glued: Vec<Glued>,
@@ -451,9 +455,11 @@ pub fn fill(rim: &FillRim<'_>, join: bool) -> Result<FillBody> {
 /// a side of the layout that is no side of the cage or runs through other parts).
 pub fn fill_on(rim: &FillRim<'_>, join: bool, cage: Option<&TSpline>) -> Result<FillBody> {
     let tolerance = rim.body.tolerance()?;
+    let marked = marks::marked(rim)?;
+    let cut = marked.rim(rim);
     let filled = match cage {
-        Some(cage) => filled_sheet_on(rim, cage)?,
-        None => filled_sheet(rim)?,
+        Some(cage) => filled_sheet_on(&cut, cage)?,
+        None => sheet_of(&cut)?,
     };
     cancelled()?;
     let sheet = sheet_record(&filled.sheet.faces, tolerance)?;
@@ -482,7 +488,7 @@ pub fn fill_on(rim: &FillRim<'_>, join: bool, cage: Option<&TSpline>) -> Result<
             glued: Vec::new(),
         });
     }
-    joined(rim, filled, &sheet, tolerance)
+    joined(rim, &marked, filled, &sheet, tolerance)
 }
 
 /// `body` finished under `expect` (the result contract), its proof kept.
@@ -547,18 +553,26 @@ pub(super) struct Prepared {
     pub(super) pieces: Vec<(usize, Vec<usize>)>,
 }
 
-/// [`fill`] with Join on (module notes, steps 1–6).
-fn joined(rim: &FillRim<'_>, filled: Filled, sheet: &Brep, tolerance: f64) -> Result<FillBody> {
-    let (target, order) = rim.body.to_record()?;
+/// [`fill`] with Join on (module notes, steps 0–6): `marked`, `rim`'s marks cut in.
+fn joined(
+    rim: &FillRim<'_>,
+    marked: &marks::Marked,
+    filled: Filled,
+    sheet: &Brep,
+    tolerance: f64,
+) -> Result<FillBody> {
+    let base = marked.body(rim);
+    let (target, order) = base.to_record()?;
     let solid = read_body("tspline_fill", rim.body, |_, b| is_manifold_solid(b))?;
-    let (prepared, _) = split_rim(rim, &filled, &target, &order)?;
+    let (prepared, _) = split_rim(base, &filled, &target, &order)?;
+    let prepared = marked.compose(prepared)?;
     sewn(rim, filled, sheet, tolerance, prepared, solid, false)
 }
 
-/// Step 1 (module notes): the rim and the holes split at the breaks of the sheet's sides along
-/// them; with the split body where a cut made a vertex.
+/// Step 1 (module notes): the rim and the holes of `body` (its record `target`) split at the
+/// breaks of the sheet's sides along them; with the split body where a cut made a vertex.
 fn split_rim(
-    rim: &FillRim<'_>,
+    body: &Body,
     filled: &Filled,
     target: &Brep,
     order: &Order,
@@ -567,7 +581,7 @@ fn split_rim(
     let split = if cuts.is_empty() {
         None
     } else {
-        let made = split_edges(rim.body, order, &cuts)?;
+        let made = split_edges(body, order, &cuts)?;
         if made.cuts.contains(&CutMade::Missed) {
             return Err(Error::Internal(
                 "tspline_fill: a break of the fill's side lies off the rim edge the attachment put it on".into(),
@@ -617,7 +631,7 @@ pub(super) fn sewn_replaced(
     let sheet = sheet_record(&filled.sheet.faces, tolerance)?;
     let (target, order) = rim.body.to_record()?;
     let solid = read_body("tspline_replace", rim.body, |_, b| is_manifold_solid(b))?;
-    let (split, split_body) = split_rim(rim, &filled, &target, &order)?;
+    let (split, split_body) = split_rim(rim.body, &filled, &target, &order)?;
     cancelled()?;
     let base = split_body.as_ref().unwrap_or(rim.body);
     let (_, base_order) = base.to_record()?;

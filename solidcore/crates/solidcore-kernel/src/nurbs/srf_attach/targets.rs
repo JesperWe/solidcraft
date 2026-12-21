@@ -144,6 +144,23 @@
 //! [`super::strip::exact_side`] multiplies the whole face by the curve's weight first (its
 //! module notes), so a rational joint (`μ'` jumps) leaves no crease of its own.
 //!
+//! **No lean at a smooth vertex.** The same holds where two pieces of the chain meet with one
+//! tangent direction (their curves' tangents within the kernel's angle floor, `ANG_TOL_RAD`, and
+//! no kink's bisector given): a line running on into an arc, a curve cut in two. The curve is G1
+//! there but its second derivative jumps (and the pieces' parameter speeds may), so with the lean
+//! kept `β E^h'` would make `T_1` change slope at the vertex by `β ΔE^h''`, and `β^2 E^h''` jump
+//! `T_2`: the strip's rows behind its own, a C2 cage, cannot follow that, and a thin band (the
+//! `strip` notes) bends to absorb it within its first span (the long stadium window, a line into
+//! an arc on a cylinder: a radius of 0.002 mm at Tangent, 0.8 mm without the lean). So such a
+//! vertex is solved as a joint: `β = γ = 0` with zero slopes, the free row's component along the
+//! curve dropped by projection (its part along `N_u` kept at its own length, so `α` is what it was
+//! with the lean: turning the whole free row across instead lengthened it by `1/cos` of the lean,
+//! about a fifth on the stadium's line-arc vertices at G2, and a fill's start solved from those
+//! rows bulged 2.7 mm), the direction leaving across both pieces as it is. Its value is still each
+//! piece's own, and a residual between the two pieces' fields (two faces with different tangent
+//! planes) is faded as at any vertex. The lean is a choice of parametrization (G1 holds either
+//! way); every side takes the same rule, so a thin band changes no target.
+//!
 //! **The bookkeeping knots.** Each derivative row `T_1`, `T_2` is formed piecewise, so it holds
 //! the stretches' cuts and the products' knots at full multiplicity where it may be smoother.
 //! Each is passed through [`without_smooth_joints`] with the rounding bound of its computation
@@ -167,6 +184,20 @@
 //! the order of its stretch's piece ([`super::corner`]). With every order the side's, every step is
 //! [`side_plan`]'s, call for call.
 //!
+//! **Faces of a thin band** (thin continuity band design, milestone B2: [`regrouped`]). A side
+//! with a thin band is planned on the saved cage's breaks, as without one: its fades take one
+//! saved cage span, its corners the saved cage's corner faces, so every target is the one the
+//! side would have without the band. The band's lines move only the corner faces' far ends, to
+//! the band's first span across. The targets are then regrouped onto the banded faces: cut where
+//! a band's corner face ends inside a stretch, and joined where a saved corner face's end is no
+//! face's end any more (both are breaks that are not vertices, so the rows are one curve across
+//! them, `C1` at least, and the cut changes no target). So a corner face of the band is exactly its
+//! own face, and the corner's fades and slopes keep the saved corner face's length, running on
+//! through the band's columns into the strip beside it: the change from the corner reaches no
+//! further than it does without the band, and is never squeezed into the band's first span (where
+//! a jump `d` over a sliver `h` would bend the rows by about `d / h²`, the near-miss above). The
+//! corner block's argument is unchanged: it reads the corner's mixed derivatives only.
+//!
 //! **Products.** `α N^h_u` and the like are [`CurveFunction::multiply_crv_4d`]; `α^2`, `αβ`,
 //! `β^2` [`CurveFunction::multiply_func`]; sums raise the terms to one degree and refine them to
 //! the union of their knots (Piegl and Tiller, *The NURBS Book*, §5.2-§5.5). Every step is
@@ -178,8 +209,9 @@
 #![allow(clippy::neg_cmp_op_on_partial_ord)] // NaN-refusing tests
 
 use crate::error::{Result, SolidError};
+use crate::geom::tol::ANG_TOL_RAD;
 use crate::kernel::CancelToken;
-use crate::math::Vec3;
+use crate::math::{det, Vec3};
 use crate::nurbs::crv_basic::Curve;
 use crate::nurbs::funcs_basic::CurveFunction;
 use crate::nurbs::geom::Interval;
@@ -612,12 +644,19 @@ pub(super) fn solve_vertex(
         ends[0].map(Frame::of).transpose()?,
         ends[1].map(Frame::of).transpose()?,
     ];
-    // each piece's own direction, into the cone of both where two meet
+    // a vertex the chain runs on through smoothly takes no lean, as a joint inside a curve
+    // (module notes, No lean at a smooth vertex)
+    let joint = cut;
+    let cut = cut || (vertex.bisect.is_none() && smooth(&frames));
+    // each piece's own direction, into the cone of both where two meet; at a smooth vertex the
+    // free row's part across, kept at its own length where it has one (`keep`)
     let mut dirs = [None, None];
-    for (d, f) in dirs.iter_mut().zip(&frames) {
+    let mut keep = [false, false];
+    for ((d, k), f) in dirs.iter_mut().zip(keep.iter_mut()).zip(&frames) {
         *d = f.as_ref().map(|f| {
             let own = f.own_direction(vertex.bisect.unwrap_or(vertex.d_free));
             if cut {
+                *k = !joint && f.split(own).0 != 0.0;
                 f.without_lean(own)
             } else {
                 own
@@ -633,13 +672,13 @@ pub(super) fn solve_vertex(
     }
     // the candidates `(w D, 0)`
     let mut own = [None, None];
-    for ((o, d), f) in own.iter_mut().zip(dirs).zip(&frames) {
+    for (((o, d), f), k) in own.iter_mut().zip(dirs).zip(&frames).zip(keep) {
         if let (Some(d), Some(f)) = (d, f) {
             let dl = d.length();
             if !(dl > 0.0 && dl.is_finite()) {
                 return Err(invalid("no direction leaves the edge at a vertex"));
             }
-            let d = d * (len / dl);
+            let d = if k { d } else { d * (len / dl) };
             *o = Some((d, dir4(d * f.w)));
         }
     }
@@ -722,6 +761,17 @@ pub(super) fn solve_vertex(
         });
     }
     Ok(out)
+}
+
+/// Whether two pieces meet at a vertex with one tangent direction: their curves' tangents there
+/// within the kernel's angle floor ([`ANG_TOL_RAD`]), the angle measured stably as
+/// `atan2(|a × b|, a · b)`. One piece (a side's end) is no such vertex.
+fn smooth(frames: &[Option<Frame>; 2]) -> bool {
+    let [Some(l), Some(r)] = frames else {
+        return false;
+    };
+    let angle = det::atan2(l.t.cross(r.t).length(), l.t.dot(r.t));
+    angle.is_finite() && angle <= ANG_TOL_RAD
 }
 
 /// The end values at a vertex whose two pieces may differ in order (T-spline Surface, step 3
@@ -1843,6 +1893,83 @@ pub fn meet_at_vertices(pieces: &mut [PieceTargets]) -> Result<()> {
         set_end(pieces.get_mut(k), false, m);
     }
     Ok(())
+}
+
+/// A side's targets regrouped onto the faces between `breaks` (module notes, Faces of a thin
+/// band): each face's targets the pieces' rows over its interval, a piece cut where a break falls
+/// inside it ([`Curve::extract_seg`], exact up to rounding), and pieces joined where a face spans
+/// two of them ([`join`], raised to one degree, with a knot of multiplicity the degree at the
+/// join, the shared column taken once). Where a break cuts a piece, the face after it starts on the
+/// face before's end column, so the two share it bit for bit. Breaks that are the pieces' own ends
+/// give the pieces back as they are.
+///
+/// Refused: breaks that are not increasing or do not span the pieces exactly, and a face over
+/// pieces of different orders or fields (a face never holds a chain vertex or an order change: the
+/// faces are cut there).
+pub fn regrouped(pieces: &[PieceTargets], breaks: &[f64]) -> Result<Vec<PieceTargets>> {
+    let (Some(first), Some(last)) = (pieces.first(), pieces.last()) else {
+        return Err(invalid("a side with no piece"));
+    };
+    if breaks.first() != Some(&first.range[0])
+        || breaks.last() != Some(&last.range[1])
+        || breaks.windows(2).any(|w| matches!(w, [a, b] if !(a < b)))
+    {
+        return Err(invalid("faces that do not span the side's pieces"));
+    }
+    let mut out: Vec<PieceTargets> = Vec::new();
+    for w in breaks.windows(2) {
+        let [a, b] = [w.first(), w.get(1)].map(|x| x.copied().unwrap_or(f64::NAN));
+        let here: Vec<&PieceTargets> = pieces
+            .iter()
+            .filter(|p| p.range[0] < b && p.range[1] > a)
+            .collect();
+        let Some(head) = here.first() else {
+            return Err(invalid("a face over no piece"));
+        };
+        if here
+            .iter()
+            .any(|p| p.rows.len() != head.rows.len() || p.kind != head.kind)
+        {
+            return Err(invalid("a face over pieces of different orders or fields"));
+        }
+        let mut rows = Vec::new();
+        for j in 0..head.rows.len() {
+            let mut parts = Vec::new();
+            for p in &here {
+                let row = p
+                    .rows
+                    .get(j)
+                    .ok_or_else(|| invalid("a piece without its rows"))?;
+                let (lo, hi) = (a.max(p.range[0]), b.min(p.range[1]));
+                parts.push(if [lo, hi] == p.range {
+                    row.clone()
+                } else {
+                    row.extract_seg(lo, hi)?
+                });
+            }
+            rows.push(if parts.len() == 1 {
+                parts.pop().ok_or_else(|| invalid("a face over no piece"))?
+            } else {
+                join(parts, false)?
+            });
+        }
+        // a break inside a piece: the face after it starts on the face before's end column
+        let cut = pieces.iter().any(|p| p.range[0] < a && a < p.range[1]);
+        if let (true, Some(before)) = (cut, out.last()) {
+            for (row, prev) in rows.iter_mut().zip(&before.rows) {
+                let end = prev.cpts().last().copied();
+                if let (Some(slot), Some(end)) = (row.cpts_mut().first_mut(), end) {
+                    *slot = end;
+                }
+            }
+        }
+        out.push(PieceTargets {
+            range: [a, b],
+            rows,
+            kind: head.kind,
+        });
+    }
+    Ok(out)
 }
 
 /// The first (`last` false) or last control point of a piece's `T_0` set to `m`.

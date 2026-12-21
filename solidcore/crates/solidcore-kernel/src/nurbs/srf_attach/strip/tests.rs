@@ -267,7 +267,11 @@ fn partials(s: &Surface, u: f64, v: f64, su: Side) -> Vec<Vec<Vec3>> {
 /// the residuals `r_k` of the lower face's jet extended to second order (checked at the ease's
 /// middle against the Bernstein form), C2 at the ease's end; and across the vertex's column the
 /// two faces meet C2 (every partial up to second order, so the normal and the curvature, the
-/// same both sides), the column one, bit for bit.
+/// same both sides), the column one, bit for bit. With a band (thin band design, B2: an adjacent
+/// side's thin band ends its corner face at `u = 1/4` on the higher face), the targets are
+/// regrouped onto the band's faces (`targets::regrouped`) and made exact with the same ease, ending
+/// on the saved cage's line at 1: the two faces are the higher face above, cut (every partial to
+/// second order at stations, to the bound above), and share their column at 1/4 bit for bit.
 #[test]
 fn an_order_change_eases_to_the_lower_jet_and_meets_it_c2() {
     let high = insert_knot(&bicubic(0.0, 2.0), 1.0, 1, Direction::U).unwrap();
@@ -317,7 +321,14 @@ fn an_order_change_eases_to_the_lower_jet_and_meets_it_c2() {
         scale: 1.0,
         ease_end: (0, 1.0),
     };
-    let out = exact_side_orders(&[high, low], &pieces, &[2, 0], &[drop], None).unwrap();
+    let out = exact_side_orders(
+        &[high.clone(), low.clone()],
+        &pieces,
+        &[2, 0],
+        &[drop],
+        None,
+    )
+    .unwrap();
     assert_eq!(out.halvings, 0);
     let (fh, fl) = (&out.faces[0], &out.faces[1]);
     assert_eq!((fh.q(), fl.q()), (5, 5), "one degree across, the highest");
@@ -385,6 +396,51 @@ fn an_order_change_eases_to_the_lower_jet_and_meets_it_c2() {
         assert_eq!(bits(x), bits(y), "row {i} of the shared column");
     }
     assert!(out.drop_mismatch < 1e-12, "{}", out.drop_mismatch);
+
+    // B2: a band's corner face on [0, 1/4] of the higher face
+    let cut = 0.25;
+    let patch = |a: f64, b: f64| {
+        crate::nurbs::srf_tool::p1::extract_patch(
+            &high,
+            crate::nurbs::geom::Rectangle::new(a, b, 0.0, 1.0),
+        )
+        .unwrap()
+    };
+    let banded =
+        crate::nurbs::srf_attach::targets::regrouped(&pieces, &[0.0, cut, 2.0, 3.0]).unwrap();
+    let drop = OrderDrop {
+        before: 1,
+        after: 2,
+        scale: 1.0,
+        ease_end: (1, 1.0),
+    };
+    let faces = [patch(0.0, cut), patch(cut, 2.0), low];
+    let band = exact_side_orders(&faces, &banded, &[2, 2, 0], &[drop], None).unwrap();
+    let [b0, b1, _] = &band.faces[..] else {
+        panic!("three faces")
+    };
+    for t in [0.0, 0.25, 0.5, 1.0] {
+        // inside the higher face, each station read from inside the face that holds it
+        for k in 1..16 {
+            let u = 2.0 * f64::from(k) / 16.0;
+            let (face, su) = if u < cut {
+                (b0, Side::Right)
+            } else {
+                (b1, Side::Left)
+            };
+            let (got, want) = (partials(face, u, t, su), partials(fh, u, t, su));
+            for i in 0..=2 {
+                for j in 0..=2 - i {
+                    let d = (got[i][j] - want[i][j]).length();
+                    assert!(d < 1e-9, "band: ∂u^{i} ∂v^{j} at ({u}, {t}): {d}");
+                }
+            }
+        }
+    }
+    for i in 0..=b0.m() {
+        let (x, y) = (b0.cpt(b0.n(), i).unwrap(), b1.cpt(0, i).unwrap());
+        assert_eq!(bits(x), bits(y), "band: row {i} of the column at {cut}");
+    }
 }
 
 /// Three order classes round a closed run (G1, G0, G2 faces on `[0, 1]`, `[1, 2]`, `[2, 3]`, the

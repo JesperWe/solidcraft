@@ -244,7 +244,12 @@ fn the_jet_across_a_high_side_turns_the_first_derivative() {
 
 /// A C1 chain of two cubic Béziers (a joint of multiplicity 3 at s = 1) on the plane z = 0, the
 /// free row leaning along it: at the joint, a stretch cut, `T_1` has no component along the
-/// curve (`β = 0`) and nothing is faded; at the free start the lean stays.
+/// curve (`β = 0`) and nothing is faded; at the free start the lean stays. Likewise at a smooth
+/// vertex of the chain (module notes, No lean at a smooth vertex): a line running on into a quarter
+/// circle, tangent there, its curvature jumping from 0 to 1. With the lean kept, `β E'` changed
+/// `T_1`'s slope there by `β ΔE''`, which a thin band bent to absorb (the long stadium window: a
+/// radius of 0.002 mm); now both pieces' `T_1` have no component along the curve at the vertex,
+/// nothing is faded, and the lean stays at the free ends.
 #[test]
 fn a_joint_inside_a_piece_has_no_lean() {
     let pts = [
@@ -289,6 +294,46 @@ fn a_joint_inside_a_piece_has_no_lean() {
         let c = cross(t, 0.5);
         assert!(c.dot(along).abs() <= 1e-12 * c.length(), "G{order}: {c:?}");
         let c0 = cross(t, 0.0);
+        assert!(
+            c0.x.abs() > 0.1 * c0.length(),
+            "G{order}: the lean at the start {c0:?}"
+        );
+    }
+
+    // a line along x into a quarter circle of radius 1 turning towards -y, tangent at the origin
+    let a = line(Vec3::new(-1.0, 0.0, 0.0), Vec3::ZERO);
+    let h = std::f64::consts::FRAC_1_SQRT_2;
+    let arc = Curve::new(
+        vec![
+            CPoint::new(0.0, 0.0, 0.0, 1.0),
+            CPoint::new(h, 0.0, 0.0, h),
+            CPoint::new(1.0, -1.0, 0.0, 1.0),
+        ],
+        2,
+        vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+    )
+    .unwrap();
+    let fa = plane(&a, Vec3::Z, Sense::Natural, 2).unwrap();
+    let fb = plane(&arc, Vec3::Z, Sense::Natural, 2).unwrap();
+    let pieces = [piece(&fa, [0.0, 1.0]), piece(&fb, [1.0, 2.0])];
+    let vertices = [vertex(lean), vertex(lean), vertex(lean)];
+    for order in [1, 2] {
+        let side = SideInput {
+            pieces: &pieces,
+            order,
+            vertices: &vertices,
+            corners: [false, false],
+        };
+        let made = side_targets(&side, None).unwrap();
+        assert!(!made.faded, "G{order}: one plane along a smooth chain");
+        for t in &made.pieces {
+            let c = cross(t, 1.0);
+            assert!(
+                c.x.abs() <= 1e-12 * c.length(),
+                "G{order} at the vertex: {c:?}"
+            );
+        }
+        let c0 = cross(&made.pieces[0], 0.0);
         assert!(
             c0.x.abs() > 0.1 * c0.length(),
             "G{order}: the lean at the start {c0:?}"

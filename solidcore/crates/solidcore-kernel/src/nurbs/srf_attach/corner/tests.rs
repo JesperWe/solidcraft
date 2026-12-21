@@ -13,7 +13,7 @@ use crate::math::Vec3;
 use crate::nurbs::math::CPoint;
 use crate::nurbs::srf_attach::field::{iso, plane, sample_sites, sampled, Sense, Station};
 use crate::nurbs::srf_attach::targets::{
-    euclidean_jet, side_plan, side_rows, Piece, SideInput, Vertex,
+    euclidean_jet, regrouped, side_plan, side_rows, Piece, SideInput, Vertex,
 };
 use crate::nurbs::srf_attach::CrossField;
 use crate::nurbs::srf_basic::{Direction, Surface};
@@ -67,7 +67,11 @@ fn cross_at_corner(plan: &SidePlan, end: &CornerEnd, at_end: bool) -> Vec3 {
 /// along y, each neighbour on the far side of its edge. Every corner of the sheet (the corner
 /// at either end of either side) and every order pair: the corner holds fully, and at G1 and
 /// up each side's cross derivative at the corner runs along the other side's edge, into the
-/// sheet.
+/// sheet. With thin bands on both sides (thin band design, B2) each side's corner face is the
+/// tenth of it at the corner, the band's: its targets, regrouped onto that face and the rest
+/// (`targets::regrouped`), are the side's own rows cut there, their jets at stations the same to
+/// 10⁻¹² (the cut's rounding at these sizes), their jet at the corner among them, and the two
+/// faces share their column at the cut, one point in every row.
 #[test]
 fn a_corner_of_one_plane_holds_at_every_corner_and_order() {
     for (a_end, b_end) in [(false, false), (true, false), (false, true), (true, true)] {
@@ -134,6 +138,38 @@ fn a_corner_of_one_plane_holds_at_every_corner_and_order() {
                     "{case}: {c:?}"
                 );
                 assert!(c.x * yb > 0.0, "{case}: {c:?}");
+            }
+            for (plan, end, at_end) in [(&pa, &ca, a_end), (&pb, &cb, b_end)] {
+                let corners = if at_end {
+                    [None, Some(end)]
+                } else {
+                    [Some(end), None]
+                };
+                let made = side_rows(plan, corners, None).unwrap();
+                let cut = if at_end { 0.9 } else { 0.1 };
+                let faces = regrouped(&made.pieces, &[0.0, cut, 1.0]).unwrap();
+                let ranges: Vec<[f64; 2]> = faces.iter().map(|f| f.range).collect();
+                assert_eq!(ranges, [[0.0, cut], [cut, 1.0]], "{case}");
+                for k in 0..=10 {
+                    let u = f64::from(k) / 10.0;
+                    let face = if u < cut { &faces[0] } else { &faces[1] };
+                    let want = euclidean_jet(&made.pieces[0].rows, u).unwrap();
+                    let got = euclidean_jet(&face.rows, u).unwrap();
+                    for (j, (w, g)) in want.iter().zip(&got).enumerate() {
+                        let off = (*w - *g).length();
+                        assert!(
+                            off <= 1e-12 * (1.0 + w.length()),
+                            "{case}: T_{j} at {u}: {off}"
+                        );
+                    }
+                }
+                for (l, r) in faces[0].rows.iter().zip(&faces[1].rows) {
+                    assert_eq!(
+                        l.cpts().last(),
+                        r.cpts().first(),
+                        "{case}: the cut's column"
+                    );
+                }
             }
         }
     }

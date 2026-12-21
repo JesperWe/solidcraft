@@ -85,8 +85,20 @@
 //! (θ > 180°) of largest θ inside the interval (the first along the run on a tie), else at the
 //! interval's arc-length middle. The lens's and the corner ring's split points go at thirds and
 //! sixths of their run, the ring's extra ends and a free seam end by count between the fixed points
-//! round them. The O-grid's first split point is the loop's vertex 0, the anchor of its closed run
-//! (design §5.1: a closed chain of several edges needs its anchor on a vertex).
+//! round them. The O-grid's first split point is the loop's first marked turn, else its vertex 0,
+//! the anchor of its closed run (design §5.1: a closed chain of several edges needs its anchor on
+//! a vertex).
+//!
+//! **Marked turns** ([`Class::Turn`]; Fill: a corner the user marks where the rim runs on smoothly
+//! or turns back, where a region corner would be flat or folded). A split point placed at the
+//! middle of its interval goes, before any reflex vertex, on the unused marked turn inside its
+//! interval nearest that middle by arc length (the first along the run on a tie); a ring takes
+//! marked turns as fixed ends, as it takes corners. So on a loop with no corner, the O-grid turns
+//! where the marks are: with four, its four split points are on them (from the first, the one
+//! nearest the loop's half, then one in each half), with fewer the rest at the middles of the
+//! stretches left. Every marked turn must hold a split point: one that none lands on (a fifth on
+//! a loop with no corner, a second between two corners, any on a lens's or a corner ring's sides,
+//! which place theirs by count) is refused naming its vertex, with a tip (`Unsupported`).
 //!
 //! **Positions are the attachment's.** A split point on a vertex is a stop of its run: the
 //! attachment pins it there (design §5.4). Every other split point lies where the attachment's
@@ -135,8 +147,8 @@
 //! list. No floating-point decision but the placing and the ring's slots: arc lengths are compared
 //! only to place split points and fixed ends, ties by run order.
 //!
-//! Not upstream. Deviations: the classes are `Corner` and `Straight` only (a forced class is the
-//! caller's: it is already in the class given); the (Z) room certificate checks that no star point
+//! Not upstream. Deviations: the classes are `Corner`, `Straight` and the caller's marked `Turn`
+//! (a forced class is the caller's: it is already in the class given); the (Z) room certificate checks that no star point
 //! is a loop point (the fan's centre is one region side from its side's split point, so "two region
 //! sides" would refuse the fan); the lens's and the corner ring's split points stay at thirds and
 //! sixths, a reflex vertex on them passed; the snap is asked at the layout's places, before
@@ -168,6 +180,9 @@ pub enum Class {
     Corner,
     /// A split point or passed (r = 2 or none).
     Straight,
+    /// A turn of the grid the caller marks (module notes, Marked turns): a split point goes on it
+    /// (r = 2), never a region corner; on a ring, a seam end.
+    Turn,
 }
 
 /// One vertex of a loop, with the loop from it to the next.
@@ -747,6 +762,27 @@ fn place_run(
             continue;
         };
         let (lo, hi) = (nominal(&fixed, l), nominal(&fixed, r));
+        // a marked turn first: the unused one nearest the interval's middle (module notes)
+        let middle = lo + (hi - lo) / 2.0;
+        let mut turn: Option<(usize, f64, f64)> = None;
+        for &(v, rv) in &span.inside {
+            if vertices.get(v).is_none_or(|x| x.class != Class::Turn)
+                || !(lo < rv && rv < hi)
+                || used(&fixed, v)
+            {
+                continue;
+            }
+            let off = (rv - middle).abs();
+            if turn.is_none_or(|(_, o, _)| off < o) {
+                turn = Some((v, off, rv));
+            }
+        }
+        if let Some((v, _, rv)) = turn {
+            if let Some(slot) = fixed.get_mut(i) {
+                *slot = Some((rv, Some(v)));
+            }
+            continue;
+        }
         let mut best: Option<(usize, f64, f64)> = None;
         for &(v, rv) in &span.inside {
             let Some(x) = vertices.get(v) else {
@@ -859,7 +895,7 @@ fn ring_fixed(loops: &Loops<'_>, l: usize, start: usize, along: bool) -> Vec<(f6
                 || loops
                     .vertices
                     .get(v)
-                    .is_some_and(|x| x.class == Class::Corner)
+                    .is_some_and(|x| matches!(x.class, Class::Corner | Class::Turn))
         })
         .map(|v| {
             let d = if along {
@@ -1422,8 +1458,16 @@ pub fn opening_layout(
     );
     boundary.sort_by(|x, y| x.0.cmp(&y.0).then(x.1.total_cmp(&y.1)));
     let boundary: Vec<Point> = boundary.into_iter().map(|(_, _, p)| p).collect();
-    // passed reflex vertices
+    // every marked turn holds a split point (module notes, Marked turns)
     let on_split: BTreeSet<usize> = splits.iter().filter_map(|s| s.vertex).collect();
+    if let Some(v) = (0..vertices.len()).find(|&v| {
+        vertices.get(v).is_some_and(|x| x.class == Class::Turn) && !on_split.contains(&v)
+    }) {
+        return Err(SplineError::Unsupported(format!(
+            "vertex {v} is marked as a turn of the grid, but the layout has no split point to put there: a rim with no corner turns at four places, a side between two corners at one, and a lens's or a single corner's sides where they fall by count: mark fewer places, or mark a corner where the rim turns"
+        )));
+    }
+    // passed reflex vertices
     let mut passed = Vec::new();
     for (ri, (&(from, to), ra)) in run_ends.iter().zip(&run_arcs).enumerate() {
         for (v, rv) in lp.span(from, to).inside {
@@ -1495,7 +1539,10 @@ fn single(
                 right: s0,
                 rule: Rule::Middle,
             });
-            b.anchors.insert(0, 0);
+            let anchor = (0..vertices.len())
+                .find(|&k| vertices.get(k).is_some_and(|v| v.class == Class::Turn))
+                .unwrap_or(0);
+            b.anchors.insert(0, anchor);
             b.runs.push(Run {
                 points: vec![s0, s0],
                 closed: true,

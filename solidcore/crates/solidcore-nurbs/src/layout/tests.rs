@@ -116,3 +116,44 @@ fn a_ring_whose_corners_come_too_close_is_refused_by_name() {
         "{refused:?}"
     );
 }
+
+/// Marked turns on a loop with no corner (module notes, Marked turns): twelve straight vertices of
+/// 180° round a loop of length 120 (each edge 10, vertex `k` at arc `10k`). Turns marked at
+/// vertices 1, 4, 7 and 10, a quarter of the loop apart, hold the O-grid's four split points, the
+/// first marked its anchor. With turns at 1 and 4 only: 1 is the anchor, 4 the only turn in the
+/// rest of the loop (the split point at its half), and the other two fall at the middles of the
+/// stretches left, by arc length: (10, 40) at 25 and (40, 130) at 85, off any vertex. With turns
+/// at 1, 3, 4, 7 and 10: from 1, the half goes to 7 (at the loop's half), the quarters to 4 and 10
+/// (each its stretch's middle), and 3 holds none: refused, naming it.
+#[test]
+fn marked_turns_hold_the_o_grids_split_points() {
+    let ring = |turns: &[usize]| -> Vec<LoopVertex> {
+        (0..12)
+            .map(|k| LoopVertex {
+                class: if turns.contains(&k) {
+                    Class::Turn
+                } else {
+                    Class::Straight
+                },
+                turn: 180.0,
+                length: 10.0,
+            })
+            .collect()
+    };
+    let four = quad_layout(&ring(&[1, 4, 7, 10]), 8, &mut inside()).unwrap();
+    assert_eq!(four.family, Family::OGrid);
+    let on: Vec<Option<usize>> = four.splits.iter().map(|s| s.vertex).collect();
+    assert_eq!(on, [Some(1), Some(4), Some(7), Some(10)]);
+    assert!(four.runs.iter().all(|r| r.closed));
+    let two = quad_layout(&ring(&[1, 4]), 8, &mut inside()).unwrap();
+    let on: Vec<(Option<usize>, f64)> = two.splits.iter().map(|s| (s.vertex, s.arc)).collect();
+    assert_eq!(
+        on,
+        [(Some(1), 10.0), (None, 25.0), (Some(4), 40.0), (None, 85.0)]
+    );
+    let five = quad_layout(&ring(&[1, 3, 4, 7, 10]), 8, &mut inside()).unwrap_err();
+    assert!(
+        matches!(&five, SplineError::Unsupported(m) if m.contains("vertex 3 is marked as a turn")),
+        "{five:?}"
+    );
+}

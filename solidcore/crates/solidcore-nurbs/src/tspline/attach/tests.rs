@@ -272,6 +272,87 @@ fn g1_and_g2_fits_meet_their_jets_at_the_stations() {
     }
 }
 
+/// Thin bands (the `attach` module notes, milestone B1): G1 and G2 on each side of a rational
+/// cage, the band at its least and at its default fraction `f` of the first cell (1 here). The
+/// band adds `k + 1` lines at `j f / (k + 1)` from the side and no other; adding them keeps the
+/// surface; the fit on the banded cage meets the jets at every station; and from `B = f` on the
+/// surface is the banded cage's before the fit, since every function of a row the fit sets ends
+/// at `B`. Asserted to 10⁻¹⁰ where the surface stays (knot insertion's rounding at these sizes, as
+/// [`the_rule_makes_the_side_one_tensor_and_keeps_the_surface`]) and 10⁻⁸ for the jets, as
+/// [`g1_and_g2_fits_meet_their_jets_at_the_stations`].
+#[test]
+fn a_thin_band_keeps_the_surface_and_its_fit_stays_inside_it() {
+    let flat = cage([4, 3]);
+    let target = bumpy(&flat, 21, false);
+    let start = bumpy(&flat, 22, true);
+    let [[s0, s1], [t0, t1]] = start.domain();
+    for side in Side::ALL {
+        let (at, inner) = match side {
+            Side::S0 => (s0, s0 + 1.0),
+            Side::S1 => (s1, s1 - 1.0),
+            Side::T0 => (t0, t0 + 1.0),
+            Side::T1 => (t1, t1 - 1.0),
+        };
+        let lines = |ts: &TSpline| -> Vec<f64> {
+            side.across()
+                .pick(ts.mesh().s_knots(), ts.mesh().t_knots())
+                .to_vec()
+        };
+        for order in [1, 2] {
+            for fraction in [BAND_LEAST, BAND_DEFAULT] {
+                let sides = [(0, side, order)];
+                let banded = start
+                    .banded_on(&sides, &[(0, side, order, fraction)])
+                    .unwrap();
+                let moved = max_deviation(&start, &banded);
+                assert!(
+                    moved < 1e-10,
+                    "{side:?} G{order}: the band moved the sheet by {moved}"
+                );
+                let mut want = lines(&start);
+                want.extend(
+                    (1..=order + 1)
+                        .map(|j| at + (inner - at) * (fraction * j as f64 / (order + 1) as f64)),
+                );
+                want.sort_by(f64::total_cmp);
+                assert_eq!(lines(&banded), want, "{side:?} G{order} {fraction}");
+
+                let stations = banded.side_stations(side).unwrap();
+                let jets: Vec<[[f64; 3]; 3]> = stations
+                    .iter()
+                    .map(|&x| jet(&target, side, x).map(Into::into))
+                    .collect();
+                let fit = banded.fit_side(side, order, &jets).unwrap();
+                for (&x, want) in stations.iter().zip(&jets) {
+                    let got = jet(&fit, side, x);
+                    for (j, (g, w)) in got.iter().zip(want).enumerate().take(order + 1) {
+                        let off = g.dist(Vec3::from(*w));
+                        assert!(
+                            off < 1e-8,
+                            "{side:?} G{order} at {x}: derivative {j} is {off} off"
+                        );
+                    }
+                }
+                let band = fraction * (inner - at).abs();
+                for i in 0..=40 {
+                    for j in 0..=40 {
+                        let s = s0 + (s1 - s0) * f64::from(i) / 40.0;
+                        let t = t0 + (t1 - t0) * f64::from(j) / 40.0;
+                        if (side.across().pick(s, t) - at).abs() < band {
+                            continue;
+                        }
+                        let off = fit.eval(s, t).unwrap().dist(banded.eval(s, t).unwrap());
+                        assert!(
+                            off < 1e-10,
+                            "{side:?} G{order} {fraction}: ({s}, {t}) beyond the band moved by {off}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// A sheet attached at G1 on its bottom and G2 on its left, with a split point at s = 2.5 on the
 /// bottom: a corner face [0, 1]², the bottom strip in two, [1, 2.5] and [2.5, 4] × [0, 1], the left
 /// strip [0, 1] × [1, 3] and the core [1, 4] × [1, 3]. They tile the domain, each is the sheet, and
@@ -828,6 +909,41 @@ fn a_g2_side_near_a_star_point_keeps_the_band_and_feeds_the_star_faces() {
                     "n {n}: the locked rows feed the star faces"
                 );
             }
+
+            // B1, a thin band of half the first cell: its lines lie 1½ to 2 squares from the
+            // star point at 2 squares (2½ to 3 at 3), inside its rings' reach of 3 squares, so the
+            // rule splits the rings on the saved cage (D8), reported; the lines then keep the
+            // surface, and the fit, whose rows lie in the band, more than one (halved) ring square
+            // from the star point, meets its jets and no longer feeds the star faces.
+            let bands = [(1, Side::T1, 2, BAND_DEFAULT)];
+            let (saved, report) = ts.attach_rule_banded(&sides, &bands).unwrap();
+            assert!(
+                !report.round_star.is_empty(),
+                "n {n}, {spans} spans: no ring split"
+            );
+            let banded = saved.banded_on(&sides, &bands).unwrap();
+            same_surface(&saved, &banded);
+            let run = banded.sheet_run(1, Side::T1).unwrap();
+            let stations = banded.side_stations_on(1, Side::T1).unwrap();
+            let jets: Vec<[[f64; 3]; 3]> = stations
+                .iter()
+                .map(|&u| run_jet(&target, &run, u).map(Into::into))
+                .collect();
+            let fit = banded.fit_sides_on(&[(1, Side::T1, 2, &jets)]).unwrap();
+            for (&u, want) in stations.iter().zip(&jets) {
+                for (j, (g, w)) in run_jet(&fit, &run, u).iter().zip(want).enumerate() {
+                    let off = g.dist(Vec3::from(*w));
+                    assert!(
+                        off < 1e-8,
+                        "n {n}, {spans} spans, at {u}: derivative {j} is {off} off"
+                    );
+                }
+            }
+            assert_eq!(
+                star_faces(&fit),
+                star_faces(&banded),
+                "n {n}, {spans} spans: the band's rows reach the star faces"
+            );
         }
     }
 }

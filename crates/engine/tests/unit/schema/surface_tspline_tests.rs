@@ -1,6 +1,6 @@
 use super::{
-    AttachParams, ContinueParams, DetachParams, EdgeOrderParams, FillParams, JoinParams, MovePointsParams, NetParams, ReplaceParams, SquaresParams,
-    TsplineEdited, TsplineParams, TsplineSheetSide,
+    AttachParams, BandParams, ContinueParams, DetachParams, EdgeOrderParams, FillParams, JoinParams, MarkParams, MovePointsParams, NetParams,
+    ReplaceParams, SquaresParams, TsplineEdited, TsplineParams, TsplineSheetSide,
 };
 use crate::schema::input_schema_for;
 use crate::schema::tests::assert_keys;
@@ -20,9 +20,11 @@ fn schemas_and_the_key_check_agree() {
     assert_keys(input_schema_for::<EdgeOrderParams>(), &["chart", "edge", "feature", "order", "side"]);
     assert_keys(
         input_schema_for::<FillParams>(),
-        &["body", "body_name", "body_names", "degree", "edges", "join", "name", "order", "orders", "participants", "spans"],
+        &["body", "body_name", "body_names", "corners", "degree", "edges", "join", "name", "order", "orders", "participants", "spans"],
     );
     assert_keys(input_schema_for::<JoinParams>(), &["feature", "join"]);
+    assert_keys(input_schema_for::<BandParams>(), &["band", "chart", "feature", "side"]);
+    assert_keys(input_schema_for::<MarkParams>(), &["as", "at", "feature"]);
     assert_keys(
         input_schema_for::<ReplaceParams>(),
         &["body", "body_name", "body_names", "degree", "face", "name", "order", "orders", "participants", "spans"],
@@ -116,4 +118,16 @@ fn an_edit_reply_names_its_side_of_the_sheet_only_when_it_has_one() {
     assert_eq!(named["side"], serde_json::json!({"chart": 1, "side": "t1"}), "{named}");
     let plain = reply(None);
     assert!(plain.get("side").is_none(), "{plain}");
+}
+
+/// A band is a fraction, `"spread"` or null, and must be given: what `surface.tspline.band` reads.
+#[test]
+fn a_band_is_a_fraction_spread_or_null() {
+    let read = |p: serde_json::Value| serde_json::from_value::<BandParams>(p).map(|q| q.band);
+    for band in [serde_json::json!(0.25), serde_json::json!("spread"), serde_json::Value::Null] {
+        assert_eq!(read(serde_json::json!({"feature": "S", "side": "t0", "band": band.clone()})).ok(), Some(band.clone()), "{band}");
+    }
+    assert!(read(serde_json::json!({"feature": "S", "side": "t0"})).is_err(), "a band must be given");
+    let schema = input_schema_for::<BandParams>();
+    assert!(schema.as_value()["properties"]["band"].get("anyOf").is_some(), "{}", schema.as_value());
 }

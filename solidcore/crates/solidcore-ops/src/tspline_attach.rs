@@ -160,6 +160,33 @@
 //! links share one order takes the paths above with one order, call for call, so its result is
 //! today's bit for bit.
 //!
+//! **Thin bands** ([`attached_sheet_banded`], [`Band`]; thin continuity band design, milestones
+//! B1 to B3). A Tangent or Curvature side may keep its change of tangent and curvature within a
+//! thin band, a fraction of the first cell from the side (`solidcore_nurbs::tspline::attach`, Thin
+//! bands). With none given, a side takes [`Band::by_order`]: at Tangent a thin band of half the
+//! first cell, at Curvature [`Band::Spread`], the cage's own reach (a thin band at Curvature bends
+//! tightly: beside a pipe's arc, to a 0.2 mm radius), decided for a side with an order per edge by
+//! its highest; a side at Touch has none. The band's lines are derived at each build and
+//! never saved. Steps 1 to 4 run on the saved cage as before (the rule made for the bands, so it
+//! splits any star point's rings their lines would cross, `attach_rule_banded`), so every target is
+//! the one the side has without the band: its free row (a thin side's first inner row at G1 and G2
+//! alike: at G2 it is the tangent's handle, not a locked row), its fades, its eases and its corner
+//! faces are the saved cage's. Step 5 fits the saved cage with each thin side at G0 (the sheet
+//! follows a moving edge), which is the cage [`AttachedSheet::cage`] gives back to be saved; then
+//! the band's lines are added (`banded_on`, the surface unchanged) and every side fitted at its
+//! orders on that cage ([`AttachedSheet::banded`]), each side's targets regrouped onto the banded
+//! cage's faces first (`targets::regrouped`): cut where a band's corner face ends, joined where the
+//! saved cage's corner face ended, so a corner face is exactly its face and the corner's fades and
+//! slopes keep the saved corner face's length, running through the band's columns (the kernel's
+//! `targets` notes, Faces of a thin band). Steps 6 and 7 run on the banded cage, an ease at an order
+//! change over the saved cage's lines. The saved cage locks a thin side's frame and edge rows only.
+//! Each thin side's seam reports its band ([`BandSeam`]): its fraction, its width from the side to
+//! its inner edge at the run's stations, that edge as a polyline to draw, and the least principal
+//! radius over the faces inside it from their exact derivatives at stations (the kernel's
+//! `strip::least_radius`). Nothing refuses a tight band (the owner's decision: no floor); the
+//! radius tells how far the sheet may be thickened there. A sheet whose sides are all Spread is
+//! built call for call as before. Fill and Replace keep Spread for now (milestone B5).
+//!
 //! Not upstream. Deviations: none (no upstream counterpart). A rational pcurve is not read as
 //! an iso line (its edge is then classified by its surface kind). A converted conic's spline
 //! parameter is its angle only at its knots, so a sampled field reads the pcurve at the angle
@@ -183,12 +210,12 @@ use solidcore::nurbs::srf_attach::loops::{
     closed_side_plan, closed_side_plan_orders, meet_at_wrap,
 };
 use solidcore::nurbs::srf_attach::strip::{
-    corner_block, exact_side, exact_side_orders, nurbs_from_surface, share_column,
+    corner_block, exact_side, exact_side_orders, least_radius, nurbs_from_surface, share_column,
     share_column_scaled, surface_from_tensor, version_scale, OrderDrop, WEIGHT_BOUND,
 };
 use solidcore::nurbs::srf_attach::targets::{
-    jet_across, meet_at_vertices, side_plan, side_plan_orders, side_rows, Piece as TargetPiece,
-    SideInput, SidePlan, SideTargets, Vertex, WRAP_END, WRAP_START,
+    jet_across, meet_at_vertices, regrouped, side_plan, side_plan_orders, side_rows,
+    Piece as TargetPiece, SideInput, SidePlan, SideTargets, Vertex, WRAP_END, WRAP_START,
 };
 use solidcore::nurbs::srf_attach::{CrossField, FieldKind, PieceTargets};
 use solidcore::nurbs::srf_basic::{Direction, Surface as Net};
@@ -199,9 +226,10 @@ use solidcore::query::edge_turn::{angle_between_deg, directions_aligned};
 use solidcore::SolidError;
 use solidcore::Vec3;
 use solidcore_nurbs::tspline::attach::{
-    ChartPieces, Piece as CagePiece, PieceOrder, RunFit, RunFitPieces, RunPart, RunPieces,
+    ChartPieces, Piece as CagePiece, PieceOrder, RunBand, RunFit, RunFitPieces, RunPart, RunPieces,
     SheetRun, Side, Stop,
 };
+pub use solidcore_nurbs::tspline::attach::{BAND_DEFAULT, BAND_LEAST, BAND_MOST};
 use solidcore_nurbs::tspline::sheet::{SideCut, Unkeyed};
 use solidcore_nurbs::tspline::{SplineError, TSpline};
 use solidcore_record::brep::{
@@ -312,6 +340,52 @@ pub struct TieLayout {
     pub bisect: Vec<(usize, [f64; 3])>,
 }
 
+/// How far an attached side's change of tangent and curvature reaches into the sheet (module
+/// notes, Thin bands): one per tie for [`attached_sheet_banded`]. A side at Touch (G0) has no band
+/// whichever is given.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Band {
+    /// The cage's own reach: about two cells in from the side at G1, three at G2.
+    Spread,
+    /// A thin band of this fraction of the first cell, from [`BAND_LEAST`] to [`BAND_MOST`]:
+    /// outside it the sheet is the saved cage's shape.
+    Thin(f64),
+}
+
+impl Band {
+    /// The band a side takes when none is given, by its order (the owner's decision, 2026-12-21,
+    /// after a thin band at Curvature beside a pipe's arc bent to a 0.2 mm radius): at Tangent
+    /// (G1) thin, half the first cell; at Curvature (G2) Spread, the cage's own reach (thin stays a
+    /// per-side choice); at Touch (G0) none applies. A side with an order per edge is decided by its
+    /// tie's order, the highest of its edges'.
+    #[must_use]
+    pub fn by_order(order: usize) -> Band {
+        if order == 1 {
+            Band::Thin(BAND_DEFAULT)
+        } else {
+            Band::Spread
+        }
+    }
+}
+
+/// A side's thin band as built ([`SideSeam::band`]; module notes, Thin bands): what the reply and
+/// the cage editor show of it. Measured, never judged: no floor refuses a tight band.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BandSeam {
+    /// The band's fraction of the first cell.
+    pub fraction: f64,
+    /// The least and the most width of the band, from the side to its inner edge, at the run's
+    /// stations (the cage's span lengths vary along the side).
+    pub width: [f64; 2],
+    /// The least principal radius over the band's faces, from their exact derivatives at stations
+    /// (the strip's and the part of the faces behind it inside the band); `None` where the band is
+    /// flat at every station.
+    pub radius: Option<f64>,
+    /// The band's inner edge on the sheet at the run's stations, in the run's order: the strip to
+    /// draw lies between it and the side.
+    pub inner: Vec<[f64; 3]>,
+}
+
 /// How one attached side meets its chain.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SideSeam {
@@ -348,6 +422,8 @@ pub struct SideSeam {
     pub ease_angle: f64,
     /// The largest normal-curvature jump measured inside the eases, as `ease_angle`.
     pub ease_curvature: f64,
+    /// The side's thin band as built; `None` for a Spread side and a side at G0.
+    pub band: Option<BandSeam>,
 }
 
 /// The neighbour face an attached edge with two faces continues, for the flip widget.
@@ -374,10 +450,16 @@ pub struct Flip {
 /// An attached sheet: its faces, its fitted cage, the locked points and what was measured.
 #[derive(Clone, Debug)]
 pub struct AttachedSheet {
-    /// The cage after the attachment rule and the fit of its locked rows.
+    /// The cage to save and edit: after the attachment rule and the fit of its locked rows, a side
+    /// with a thin band fitted at G0 only (module notes, Thin bands). With no thin band, the cage
+    /// the sheet is built from.
     pub cage: TSpline,
-    /// Whether each of `cage`'s points is locked.
+    /// Whether each of `cage`'s points is locked: the frame and edge rows of every attached side,
+    /// and the first inner row of a Spread side at G2 (that row is a thin side's tangent handle).
     pub locked: Vec<bool>,
+    /// The cage the sheet is built from: `cage` with the thin bands' lines and its locked rows
+    /// fitted at every order (what Detach keeps). `cage` itself where no side has a thin band.
+    pub banded: TSpline,
     /// The sheet's faces: core, strips (one per chain edge) and corners, rectangles of one domain.
     pub faces: Vec<SheetFace>,
     /// One per tie, in the ties' order.
@@ -420,6 +502,9 @@ const MEASURE_STATIONS: usize = 9;
 /// The stations a corner face's seam is measured at, its ends included: twelfths, so its thirds
 /// and its middle among them (M2 §5).
 const CORNER_STATIONS: usize = 13;
+/// The stations a thin band's least radius is measured at on each face inside it, along the side
+/// and across, their ends included (module notes, Thin bands).
+const BAND_STATIONS: [usize; 2] = [MEASURE_STATIONS, 5];
 
 /// `ts` with `ties`, each a side of chart 0: [`attached_sheet_on`] with every chart 0. Runs within
 /// the current cancel token ([`crate::cancel`]).
@@ -500,7 +585,8 @@ pub type EdgeOrders = Vec<(usize, usize)>;
 /// [`attached_sheet_tied`] with an order per edge (`orders` one [`EdgeOrders`] per tie, or none;
 /// module notes, Per-edge orders): a side may be tangent along some edges of its chain and only
 /// touching along others. A tie whose links all take one order (every tie, with no `orders`) is
-/// built exactly as [`attached_sheet_tied`] builds it.
+/// built exactly as [`attached_sheet_tied`] builds it. Each side takes [`Band::by_order`]: a thin
+/// band at Tangent, Spread at Curvature ([`attached_sheet_banded`] chooses per tie).
 ///
 /// # Errors
 /// As [`attached_sheet_tied`], and: [`Error::Argument`] for an order list count other than the
@@ -512,6 +598,24 @@ pub fn attached_sheet_ordered(
     layouts: &[TieLayout],
     orders: &[EdgeOrders],
 ) -> Result<AttachedSheet> {
+    attached_sheet_banded(ts, ties, layouts, orders, &[])
+}
+
+/// [`attached_sheet_ordered`] with each tie's [`Band`] (`bands` one per tie, or none: each tie
+/// then takes [`Band::by_order`] of its order, the highest of its edges'; module notes, Thin
+/// bands). A tie
+/// whose sides are all Spread (every tie at G0 among them) is built as before, call for call.
+///
+/// # Errors
+/// As [`attached_sheet_ordered`], and [`Error::Argument`] for a band count other than the ties' or
+/// none, and a thin band's fraction outside [`BAND_LEAST`] to [`BAND_MOST`].
+pub fn attached_sheet_banded(
+    ts: &TSpline,
+    ties: &[(usize, Tied<'_>)],
+    layouts: &[TieLayout],
+    orders: &[EdgeOrders],
+    bands: &[Band],
+) -> Result<AttachedSheet> {
     let token = crate::cancel::current();
     let cancel = token.as_ref();
     cancelled()?;
@@ -521,23 +625,45 @@ pub fn attached_sheet_ordered(
     if !orders.is_empty() && orders.len() != ties.len() {
         return Err(Error::Argument);
     }
+    if !bands.is_empty() && bands.len() != ties.len() {
+        return Err(Error::Argument);
+    }
     let sides = sides_of(ts, ties, orders)?;
+    // each side's thin band: a Thin side above G0
+    let mut thin: Vec<Option<f64>> = Vec::with_capacity(sides.len());
+    for (i, &(_, _, order)) in sides.iter().enumerate() {
+        let given = bands.get(i).copied();
+        thin.push(match given.unwrap_or_else(|| Band::by_order(order)) {
+            Band::Spread => None,
+            Band::Thin(f) if (BAND_LEAST..=BAND_MOST).contains(&f) => (order > 0).then_some(f),
+            Band::Thin(_) => return Err(Error::Argument),
+        });
+    }
+    let run_bands: Vec<RunBand> = sides
+        .iter()
+        .zip(&thin)
+        .filter_map(|(&(c, s, k), f)| f.map(|f| (c, s, k, f)))
+        .collect();
 
-    // 1. the cage
-    let (ruled, _) = ts.attach_rule_report(&sides).map_err(|e| cage(&e))?;
+    // 1. the cage (the saved one: a thin band's lines are added after its fit, step 5)
+    let (ruled, _) = ts
+        .attach_rule_banded(&sides, &run_bands)
+        .map_err(|e| cage(&e))?;
 
     // 2. the chains, the sides' orientation and split points, the corners
     let mut work = Vec::new();
     for (i, ((_, tie), &(chart, side, _))) in ties.iter().zip(&sides).enumerate() {
         cancelled()?;
         let run = ruled.sheet_run(chart, side).map_err(|e| cage(&e))?;
-        work.push(read_side(
+        let mut w = read_side(
             &ruled,
             tie,
             run,
             layouts.get(i),
             orders.get(i).map(Vec::as_slice),
-        )?);
+        )?;
+        w.band = thin.get(i).copied().flatten();
+        work.push(w);
     }
     check_corners(ties, &work)?;
     for i in 0..work.len() {
@@ -575,32 +701,26 @@ pub fn attached_sheet_ordered(
         targets.push(t);
     }
 
-    // 5. the cage fit
-    let mut jets = Vec::new();
-    for (w, t) in work.iter().zip(&targets) {
-        jets.push(jets_of(&ruled, w, &t.pieces).map_err(|e| explained_err(w, e))?);
-    }
-    // a side of one order is fitted as before; with an order per edge, each column to its depth
+    // 5. the cage fit: the saved cage's (a thin side at G0), then, with a thin band, its lines
+    // added and every order fitted inside it, each side's targets regrouped onto the banded faces
     let any_mixed = work.iter().any(mixed);
     let run_pieces: Vec<Vec<PieceOrder>> = targets
         .iter()
         .map(|t| t.pieces.iter().map(|p| (p.range, piece_order(p))).collect())
         .collect();
-    let fitted = if any_mixed {
-        let fits: Vec<RunFitPieces<'_>> = work
-            .iter()
-            .zip(&jets)
-            .zip(&run_pieces)
-            .map(|((w, j), p)| (w.run.chart, w.run.side, p.as_slice(), j.as_slice()))
-            .collect();
-        ruled.fit_sides_pieces_on(&fits).map_err(|e| cage(&e))?
+    let saved = fit_cage(&ruled, &work, &targets, true)?;
+    let (fitted, targets) = if run_bands.is_empty() {
+        (saved.clone(), targets)
     } else {
-        let fits: Vec<RunFit<'_>> = work
-            .iter()
-            .zip(&jets)
-            .map(|(w, j)| (w.run.chart, w.run.side, w.order, j.as_slice()))
-            .collect();
-        ruled.fit_sides_on(&fits).map_err(|e| cage(&e))?
+        let banded = saved.banded_on(&sides, &run_bands).map_err(|e| cage(&e))?;
+        let mut on_faces = Vec::with_capacity(targets.len());
+        for (i, t) in targets.into_iter().enumerate() {
+            let w = work.get(i).ok_or(Error::Argument)?;
+            let breaks = breakpoints(&banded, &work, i)?;
+            let pieces = regrouped(&t.pieces, &breaks).map_err(|e| failed(w, e))?;
+            on_faces.push(SideTargets { pieces, ..t });
+        }
+        (fit_cage(&banded, &work, &on_faces, false)?, on_faces)
     };
 
     // 6. the faces
@@ -608,12 +728,13 @@ pub fn attached_sheet_ordered(
     for (w, t) in work.iter().zip(&targets) {
         cancelled()?;
         made.push(
-            exact_faces(&fitted, &sides, w, &t.pieces, cancel).map_err(|e| explained_err(w, e))?,
+            exact_faces(&fitted, &ruled, &sides, w, &t.pieces, cancel)
+                .map_err(|e| explained_err(w, e))?,
         );
     }
-    let (faces, nets, along, in_corner) = assemble(&fitted, &sides, &work, &made)?;
+    let (faces, nets, along, in_corner, charts) = assemble(&fitted, &sides, &work, &made)?;
 
-    // 7. the seams and the flips
+    // 7. the seams, the bands and the flips
     let mut seams = Vec::new();
     let mut flips = Vec::new();
     for (((((_, tie), w), on), t), m) in ties.iter().zip(&work).zip(&along).zip(&targets).zip(&made)
@@ -622,28 +743,121 @@ pub fn attached_sheet_ordered(
         let (mut seam, mut f) = measure_side(tie, w, t, &faces, &nets, &in_corner, on, &m.eases)
             .map_err(|e| explained_err(w, e))?;
         seam.join_mismatch = m.join_mismatch;
+        seam.band = band_seam(&ruled, &fitted, w, &nets, &charts)?;
         seams.push(seam);
         flips.append(&mut f);
     }
+    // the saved cage's locks: a thin side's frame and edge rows (its first inner row is free)
+    let lock_order = |w: &SideWork, k: usize| if w.band.is_some() { k.min(1) } else { k };
     let locked = if any_mixed {
-        let runs: Vec<RunPieces<'_>> = work
+        let lock_pieces: Vec<Vec<PieceOrder>> = work
             .iter()
             .zip(&run_pieces)
+            .map(|(w, p)| p.iter().map(|&(r, k)| (r, lock_order(w, k))).collect())
+            .collect();
+        let runs: Vec<RunPieces<'_>> = work
+            .iter()
+            .zip(&lock_pieces)
             .map(|(w, p)| (w.run.chart, w.run.side, p.as_slice()))
             .collect();
-        fitted.locked_pieces_on(&runs)
+        saved.locked_pieces_on(&runs)
     } else {
-        fitted.try_locked_on(&sides)
+        let lock_sides: Vec<(usize, Side, usize)> = sides
+            .iter()
+            .zip(&work)
+            .map(|(&(c, s, k), w)| (c, s, lock_order(w, k)))
+            .collect();
+        saved.try_locked_on(&lock_sides)
     };
     let on_edges = on_edges_of(&work, &along)?;
     Ok(AttachedSheet {
         locked: locked.map_err(|e| cage(&e))?,
-        cage: fitted,
+        cage: saved,
+        banded: fitted,
         faces,
         seams,
         flips,
         on_edges,
     })
+}
+
+/// Step 5's fit (module notes, Thin bands): the targets' jets at `cage`'s stations, and its locked
+/// rows fitted to them, a side of one order as before and with an order per edge each column to
+/// its depth. For the saved cage (`saved`), a side with a thin band at G0 only.
+fn fit_cage(
+    cage_in: &TSpline,
+    work: &[SideWork],
+    targets: &[SideTargets],
+    saved: bool,
+) -> Result<TSpline> {
+    let mut jets = Vec::new();
+    for (w, t) in work.iter().zip(targets) {
+        jets.push(jets_of(cage_in, w, &t.pieces).map_err(|e| explained_err(w, e))?);
+    }
+    let g0 = |w: &SideWork| saved && w.band.is_some();
+    let fit_order = |w: &SideWork, k: usize| if g0(w) { 0 } else { k };
+    let any_mixed = work.iter().any(|w| mixed(w) && !g0(w));
+    if any_mixed {
+        let run_pieces: Vec<Vec<PieceOrder>> = work
+            .iter()
+            .zip(targets)
+            .map(|(w, t)| {
+                t.pieces
+                    .iter()
+                    .map(|p| (p.range, fit_order(w, piece_order(p))))
+                    .collect()
+            })
+            .collect();
+        let fits: Vec<RunFitPieces<'_>> = work
+            .iter()
+            .zip(&jets)
+            .zip(&run_pieces)
+            .map(|((w, j), p)| (w.run.chart, w.run.side, p.as_slice(), j.as_slice()))
+            .collect();
+        cage_in.fit_sides_pieces_on(&fits).map_err(|e| cage(&e))
+    } else {
+        let fits: Vec<RunFit<'_>> = work
+            .iter()
+            .zip(&jets)
+            .map(|(w, j)| (w.run.chart, w.run.side, fit_order(w, w.order), j.as_slice()))
+            .collect();
+        cage_in.fit_sides_on(&fits).map_err(|e| cage(&e))
+    }
+}
+
+/// A thin side's band as built (module notes, Thin bands): its width and inner edge on the sheet
+/// (`saved` the saved cage, whose first cell sets the band, `sheet` the cage the sheet is built
+/// from) and the least principal radius over the faces inside it (`nets` with their `charts`).
+fn band_seam(
+    saved: &TSpline,
+    sheet: &TSpline,
+    w: &SideWork,
+    nets: &[Net],
+    charts: &[usize],
+) -> Result<Option<BandSeam>> {
+    let Some(fraction) = w.band else {
+        return Ok(None);
+    };
+    let trace = saved
+        .band_trace_on(sheet, (w.run.chart, w.side, w.order, fraction))
+        .map_err(|e| cage(&e))?;
+    let mut radius: Option<f64> = None;
+    for (net, chart) in nets.iter().zip(charts) {
+        for (c, rect) in &trace.rects {
+            if c != chart {
+                continue;
+            }
+            if let Some(r) = least_radius(net, *rect, BAND_STATIONS).map_err(status)? {
+                radius = Some(radius.map_or(r, |x| x.min(r)));
+            }
+        }
+    }
+    Ok(Some(BandSeam {
+        fraction,
+        width: trace.width,
+        radius,
+        inner: trace.inner.iter().map(|p| [p.x, p.y, p.z]).collect(),
+    }))
 }
 
 /// Each face side along a side tied to edges, with its edge ([`AttachedSheet::on_edges`]): the
@@ -990,6 +1204,40 @@ fn explained_err(w: &SideWork, e: Error) -> Error {
     explained(w, e, &words)
 }
 
+/// A kernel failure while the sheet's faces are put together (step 6's assembly, after every
+/// side's faces are made): [`assembling`]'s words for an error already typed.
+fn explained_at(e: Error, corner: Option<(usize, [Side; 2])>) -> Error {
+    let words = e.to_string();
+    told_at(e, corner, &words)
+}
+
+/// [`explained_at`] with the kernel's own words `words`.
+fn told_at(e: Error, corner: Option<(usize, [Side; 2])>, words: &str) -> Error {
+    if !e.is_generic_kernel_failure() {
+        return e;
+    }
+    let at = match corner {
+        Some((c, [s, t])) => {
+            format!("the corner face of chart {c} where sides {s:?} and {t:?} meet")
+        }
+        None => "the sheet's faces".to_string(),
+    };
+    Error::Declined {
+        kind: KIND,
+        words: format!(
+            "the kernel could not put together {at} ({words}). Tip: attach one of the sides with another continuity, or move the sheet's points near there; if it still fails, report it with the design"
+        ),
+    }
+}
+
+/// A kernel error while the sheet's faces are put together, typed ([`status`]) and, where it names
+/// no cause of its own (a bare status, which a user cannot act on), told in words naming the
+/// corner face (or the sheet's faces), with a tip, as a side's failures are ([`explained`]).
+fn assembling(e: SolidError, corner: Option<(usize, [Side; 2])>) -> Error {
+    let words = e.to_string();
+    told_at(status(e), corner, &words)
+}
+
 /// A record the kernel's evaluator cannot read.
 fn record(e: impl std::fmt::Display) -> Error {
     Error::Record(e.to_string())
@@ -1100,6 +1348,20 @@ struct SideWork {
     bisect: Vec<Option<Vec3>>,
     /// A closed run's `K` at its anchor, once its plan is made (module notes).
     wrap: Option<f64>,
+    /// The side's thin band, its fraction of the first cell; `None` for a Spread side and a side
+    /// at G0 (module notes, Thin bands).
+    band: Option<f64>,
+}
+
+/// The order of the free row a side reads at `order` (module notes, Thin bands): a thin side's
+/// first inner row at G1 and G2 alike (at G2 it is the tangent's handle, not a locked row), any
+/// other side's row of its order.
+fn free_order(w_band: Option<f64>, order: usize) -> usize {
+    if w_band.is_some() {
+        order.min(1)
+    } else {
+        order
+    }
 }
 
 /// Whether a side's links differ in order (module notes, Per-edge orders).
@@ -1696,7 +1958,8 @@ fn read_side(
     pins.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
     let splines: Vec<&NurbsCurve> = edges.iter().map(|e| &e.curve).collect();
     let placed = chain::split_points_pinned(&splines, [lo, hi], &pins).map_err(status)?;
-    let (splits, cuts) = cut_at(&run, &placed);
+    let reach = chain::split_reach([lo, hi]).map_err(status)?;
+    let (splits, cuts) = cut_at(ts, &run, &placed, reach)?;
     Ok(SideWork {
         side: run.side,
         atlas,
@@ -1709,6 +1972,7 @@ fn read_side(
         cuts,
         bisect,
         wrap: None,
+        band: None,
     })
 }
 
@@ -1780,12 +2044,21 @@ fn cycle_runs_with_chain(
 type PartCuts = Vec<((usize, Side), Vec<f64>)>;
 
 /// The chain's vertices `placed` on a run (its ends first and last) as the pieces cut them
-/// (module notes): each interior vertex mapped once to the chart value of the part that holds it;
-/// one that lands on the part's end, within the map's rounding of a join, is that join (the part's
-/// end in the run's parameter, exactly); any other goes back to the run's parameter from its chart
-/// value, so the side's breaks are the values its faces are cut at. With the cuts per part, in the
-/// chart's own values. On a sheet of one chart every map is the identity.
-fn cut_at(run: &SheetRun, placed: &[f64]) -> (Vec<f64>, PartCuts) {
+/// (module notes): each interior vertex mapped once to the chart value of the part that holds it,
+/// and that value put on a line of the chart's along the side where it lies within `reach` of one
+/// (`TSpline::onto_line`: the vertices are placed by arc length, which `reach` bounds, so the line
+/// is as good a place; a vertex off a line by the map's rounding would cut the strip a face a
+/// rounding wide, whose knots no product takes: a mark on a filled island's circle, placed at
+/// 3.000000000000001 of a chart with a line at 3); one that lands on the part's end, a join, is
+/// that join (the part's end in the run's parameter, exactly); any other goes back to the run's
+/// parameter from its chart value, so the side's breaks are the values its faces are cut at. With
+/// the cuts per part, in the chart's own values. On a sheet of one chart every map is the identity.
+fn cut_at(
+    ts: &TSpline,
+    run: &SheetRun,
+    placed: &[f64],
+    reach: f64,
+) -> Result<(Vec<f64>, PartCuts)> {
     let last = placed.len().saturating_sub(1);
     let mut splits = Vec::with_capacity(placed.len());
     let mut cuts: PartCuts = Vec::new();
@@ -1795,7 +2068,13 @@ fn cut_at(run: &SheetRun, placed: &[f64]) -> (Vec<f64>, PartCuts) {
             splits.push(u);
             continue;
         };
-        let w = part.in_chart(u);
+        let mapped = part.in_chart(u);
+        let line = ts.onto_line(part, mapped, reach).map_err(|e| cage(&e))?;
+        // a line the vertex before took already (a chain edge shorter than `reach`) is not taken
+        let taken = splits
+            .last()
+            .is_some_and(|&before| before >= part.in_run(line));
+        let w = if taken { mapped } else { line };
         let [lo, hi] = part.along;
         let [a, b] = part.range();
         let at = if w == lo || w == hi {
@@ -1814,7 +2093,7 @@ fn cut_at(run: &SheetRun, placed: &[f64]) -> (Vec<f64>, PartCuts) {
         };
         splits.push(at);
     }
-    (splits, cuts)
+    Ok((splits, cuts))
 }
 
 /// The corner `[S side, T side]` of two adjacent sides.
@@ -1985,7 +2264,7 @@ fn neighbours(
     {
         return Err(Error::Argument);
     }
-    let (chart, side) = (w.run.chart, w.side);
+    let (chart, side, band) = (w.run.chart, w.side, w.band);
     for (i, ew) in w.edges.iter_mut().enumerate() {
         cancelled()?;
         // each edge at its own order (module notes, Per-edge orders)
@@ -2033,7 +2312,7 @@ fn neighbours(
             return Err(Error::Argument);
         };
         let free = Vec3::from(
-            ts.free_direction_on(chart, side, order, params::mid(u0, u1))
+            ts.free_direction_on(chart, side, free_order(band, order), params::mid(u0, u1))
                 .map_err(|e| cage(&e))?,
         );
         let mut best: Option<(f64, Neighbour)> = None;
@@ -2540,7 +2819,7 @@ fn plan_of(
             Vec3::ZERO
         } else {
             Vec3::from(
-                ts.free_direction_on(w.run.chart, w.side, at, u)
+                ts.free_direction_on(w.run.chart, w.side, free_order(w.band, at), u)
                     .map_err(|e| cage(&e))?,
             )
         };
@@ -2813,6 +3092,7 @@ fn v_span(face: &Net) -> [f64; 2] {
 /// run's frame and made exact together (`exact_side`), then turned back (module notes).
 fn exact_faces(
     fitted: &TSpline,
+    saved: &TSpline,
     sides: &[(usize, Side, usize)],
     w: &SideWork,
     targets: &[PieceTargets],
@@ -2920,7 +3200,8 @@ fn exact_faces(
     let mut eases = Vec::new();
     let mut wrap_drop = false;
     if mixed(w) {
-        let lines = fitted.run_lines(&w.run);
+        // the saved cage's lines: an ease runs over about one of its spans whatever the band
+        let lines = saved.run_lines(&w.run);
         let last = targets.len().saturating_sub(1);
         let mut pairs: Vec<(usize, usize, f64)> =
             (1..targets.len()).map(|n| (n - 1, n, 1.0)).collect();
@@ -3151,14 +3432,20 @@ fn range_of(
 
 /// The sheet's faces (each chart's core, the strips, the corners, then the star faces), their
 /// kernel nets in their charts' (s, t) (the star faces, which are not measured, have none), per tie
-/// the faces along its side, and per face whether it is a corner face.
+/// the faces along its side, per face whether it is a corner face, and per net its chart.
 #[allow(clippy::type_complexity)]
 fn assemble(
     fitted: &TSpline,
     sides: &[(usize, Side, usize)],
     work: &[SideWork],
     made: &[SideFaces],
-) -> Result<(Vec<SheetFace>, Vec<Net>, Vec<Vec<Along>>, Vec<bool>)> {
+) -> Result<(
+    Vec<SheetFace>,
+    Vec<Net>,
+    Vec<Vec<Along>>,
+    Vec<bool>,
+    Vec<usize>,
+)> {
     let all: Vec<((usize, Side), Vec<f64>)> =
         work.iter().flat_map(|w| w.cuts.iter().cloned()).collect();
     let pf = fitted
@@ -3183,7 +3470,7 @@ fn assemble(
         faces.push((
             chart,
             Unkeyed {
-                surface: nurbs_from_surface(&net).map_err(status)?,
+                surface: nurbs_from_surface(&net).map_err(|e| assembling(e, None))?,
                 sheet: rect,
                 cut: SideCut::Iso,
                 rounding: None,
@@ -3194,7 +3481,7 @@ fn assemble(
     };
     for cp in &pf {
         for core in &cp.core {
-            let net = surface_from_tensor(&core.surface).map_err(status)?;
+            let net = surface_from_tensor(&core.surface).map_err(|e| assembling(e, None))?;
             push(cp.chart, core.rect, net, &mut faces)?;
         }
     }
@@ -3257,15 +3544,22 @@ fn assemble(
                     .map(|(_, f)| to_frame(f, frame))
                     .collect()
             };
-            let a = joined(version(ma, slot_a)?, Direction::U, frame.neg_u != rev_a)?;
-            let b = joined(version(mb, slot_b)?, Direction::V, frame.neg_v != rev_b)?;
+            let at_corner = |e: Error| explained_at(e, Some((chart, *name)));
+            let a = joined(version(ma, slot_a)?, Direction::U, frame.neg_u != rev_a)
+                .map_err(at_corner)?;
+            let b = joined(version(mb, slot_b)?, Direction::V, frame.neg_v != rev_b)
+                .map_err(at_corner)?;
             let base = whole
                 .iter()
                 .find(|p| p.chart == chart)
                 .and_then(|p| p.corners.iter().find(|(c, _)| c == name))
                 .and_then(|(_, l)| l.first())
                 .ok_or_else(|| Error::Internal(format!("{OP}: a corner face without its cage")))?;
-            let c = to_frame(&surface_from_tensor(&base.surface).map_err(status)?, frame)?;
+            let c = to_frame(
+                &surface_from_tensor(&base.surface)
+                    .map_err(|e| assembling(e, Some((chart, *name))))?,
+                frame,
+            )?;
             // the factor each version carries along its edge, turned as its faces are (each piece
             // turned exactly when `joined` reverses their order), on the edge's own degree
             let scale =
@@ -3301,7 +3595,7 @@ fn assemble(
                 at_corner(mb, slot_b)?,
                 [scale_a.as_ref(), scale_b.as_ref()],
             )
-            .map_err(status)?;
+            .map_err(|e| assembling(e, Some((chart, *name))))?;
             let face = from_frame(&block.surface, frame)?;
             let domain = fitted
                 .chart_domain(chart)
@@ -3311,7 +3605,8 @@ fn assemble(
                     face.clone()
                 } else {
                     let [[s0, s1], [t0, t1]] = p.rect;
-                    extract_patch(&face, Rectangle::new(s0, s1, t0, t1)).map_err(status)?
+                    extract_patch(&face, Rectangle::new(s0, s1, t0, t1))
+                        .map_err(|e| assembling(e, Some((chart, *name))))?
                 };
                 let k = push(chart, p.rect, net, &mut faces)?;
                 corner_faces.push(k);
@@ -3333,8 +3628,9 @@ fn assemble(
     let in_corner = (0..faces.len())
         .map(|k| corner_faces.contains(&k))
         .collect();
+    let charts: Vec<usize> = faces.iter().map(|(c, _)| *c).collect();
     let faces = fitted.keyed_chart_faces(faces).map_err(|e| cage(&e))?;
-    Ok((faces, nets, along, in_corner))
+    Ok((faces, nets, along, in_corner, charts))
 }
 
 // ---- step 7: the seams and the flips --------------------------------------------------------
@@ -3444,6 +3740,7 @@ fn measure_side(
             join_mismatch: 0.0,
             ease_angle: 0.0,
             ease_curvature: 0.0,
+            band: None,
         };
         for (e, part, net, stations, (face_side, reversed), run_range) in &jobs {
             k.check_cancelled(OP)?;
@@ -3598,6 +3895,7 @@ fn measure_curves(
             join_mismatch: 0.0,
             ease_angle: 0.0,
             ease_curvature: 0.0,
+            band: None,
         },
         Vec::new(),
     ))

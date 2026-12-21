@@ -38,18 +38,18 @@
 //! calls take any part of a run and name it so in what they give back. On a cage of one chart every
 //! side is chart 0's, and the calls are step 1's.
 
-use solidcore_nurbs::layout::Family;
-use solidcore_nurbs::tspline::attach::Side;
+use solidcore_nurbs::layout::{Class, Family};
+use solidcore_nurbs::tspline::attach::{RunBand, Side};
 use solidcore_nurbs::tspline::start::{self as fill_start, Role};
 use solidcore_nurbs::tspline::{AddedLine, ChartDef, Dir, Join, RowCut, Segment, SplineError, TMesh, TSpline, WeightChange, weighted_points};
-use solidcore_ops::tspline_attach::{self as attach, AttachedSheet, ChainBreak, CurveTie, EdgeOrders, SideSeam, Tie, Tied};
-use solidcore_ops::tspline_fill::{self as fill_ops, FillBody, FillRim, FillStart, ReplaceBody, ReplaceFace};
+use solidcore_ops::tspline_attach::{self as attach, AttachedSheet, Band, ChainBreak, CurveTie, EdgeOrders, SideSeam, Tie, Tied};
+use solidcore_ops::tspline_fill::{self as fill_ops, FillBody, FillRim, FillStart, ReplaceBody, ReplaceFace, RimMark};
 use solidcraft_kernel_api::tspline::{
     CageSquare, FILL_SPANS, TAddedLine, TAttached, TChain, TChart, TCurve, TDir, TFill, TFillFamily, TFillLayout, TFillRebased, TFilled, TFlip,
     TJoin, TNet, TReweighted, TRowCut, TRuled, TRun, TSeam, TSheetSide, TSide, TSplineDef, TSplineError, TSplit, TStar, TTie, TWeightChange,
     TWeightRange, sentence,
 };
-use solidcraft_kernel_api::tspline::{TReplace, TReplaceFit, TReplaced};
+use solidcraft_kernel_api::tspline::{TBand, TBandSeam, TMarkClass, TReplace, TReplaceFit, TReplaced};
 use solidcraft_kernel_api::{Construction, Continuity, TSplines, Vec3};
 
 use super::Solidcore;
@@ -227,6 +227,25 @@ fn sides_of(sides: &[(usize, TSide, Continuity)]) -> std::result::Result<Vec<(us
     sides.iter().map(|&(c, s, g)| Ok((c, side(s), order(g)?))).collect()
 }
 
+/// The thin bands of `sides` as the attach rule takes them: each side's band from `bands` (one per
+/// side), or with none given its order's ([`TBand::by_order`], as the attachment takes it); a Thin
+/// side above G0 only. Refused: a band count other than the sides'.
+fn run_bands(sides: &[(usize, TSide, Continuity)], bands: &[TBand]) -> std::result::Result<Vec<RunBand>, TSplineError> {
+    if !bands.is_empty() && bands.len() != sides.len() {
+        return Err(TSplineError::Invalid(format!("{} bands for {} attached sides", bands.len(), sides.len()).into()));
+    }
+    let mut thin = Vec::new();
+    for (i, &(c, s, g)) in sides.iter().enumerate() {
+        let k = order(g)?;
+        if let TBand::Thin(f) = bands.get(i).copied().unwrap_or_else(|| TBand::by_order(g))
+            && k > 0
+        {
+            thin.push((c, side(s), k, f));
+        }
+    }
+    Ok(thin)
+}
+
 /// The pin `(edge point, face point)` of a tie whose chain is `chain` on `target`: the chain's edge
 /// nearest the edge point (the body's nearest edge), and the face among that edge's own faces
 /// nearest the face point. `None` when the nearest edge is not on the chain.
@@ -330,6 +349,12 @@ fn seam(m: SideSeam) -> TSeam {
         join_mismatch: if parted { m.join_mismatch } else { 0.0 },
         ease_angle: m.ease_angle,
         ease_curvature: m.ease_curvature,
+        band: m.band.map(|b| TBandSeam {
+            fraction: b.fraction,
+            width: b.width,
+            radius: b.radius,
+            inner: b.inner.into_iter().map(|p| Vec3::new(p[0], p[1], p[2])).collect(),
+        }),
     }
 }
 
@@ -350,7 +375,7 @@ fn attached(sheet: AttachedSheet) -> Result<TAttached<Body>> {
             pinned: f.pinned,
         })
         .collect();
-    Ok(TAttached { form, cage: plain(&sheet.cage), locked: sheet.locked, seams, flips })
+    Ok(TAttached { form, cage: plain(&sheet.cage), locked: sheet.locked, banded: plain(&sheet.banded), seams, flips })
 }
 
 /// A refusal of a fill: the user's rim or sizes declined keeps solidcore's words (each names its
@@ -397,6 +422,15 @@ fn fill_layout(start: &FillStart, links: &[(usize, bool)], sheet: &AttachedSheet
         let v = if along { first } else { last };
         record.vertices.get(v as usize).map(|x| Vec3::new(x.point[0], x.point[1], x.point[2]))
     };
+    // A place inside link `k` at the fraction `f` of it: the edge's point at the affine image of
+    // `f` on its interval, as the layout places it (for display; a converted conic's parameter is
+    // its angle, so its point is near, not on, the cage's place).
+    let along = |k: usize, f: f64| -> Option<Vec3> {
+        let &(e, forward) = links.get(k)?;
+        let edge = record.edges.get(e)?;
+        let curve = solidcore_ops::eval_curve::ExactCurve::read(edge.parameters()).ok()?;
+        curve.point(solidcore_nurbs::tspline::atlas_layout::interval_at(edge.interval, f, forward))
+    };
     let layout = start.layout();
     let points = sheet.cage.points();
     let stars = sheet.cage.star_points().into_iter().filter_map(|s| points.get(s.point).map(|p| (*p, s.valence))).collect();
@@ -417,6 +451,7 @@ fn fill_layout(start: &FillStart, links: &[(usize, bool)], sheet: &AttachedSheet
         stars,
         corners: layout.corners.iter().filter_map(|&k| at(k)).collect(),
         split_vertices: layout.splits.iter().filter_map(|s| s.vertex.and_then(at)).collect(),
+        split_points: layout.splits.iter().filter_map(|s| s.vertex.map_or_else(|| along(s.at.edge, s.at.at), at)).collect(),
         splits: layout.splits.len(),
         passed_reflex: layout.passed.iter().filter_map(|p| at(p.vertex)).collect(),
         degenerate_corners,
@@ -438,21 +473,17 @@ fn fill_form(body: &solidcore_ops::Body, history: solidcore_ops::history::Histor
 /// made the opening's loops (ops' `rim_loops`: the rim and its holes, ordered and turned by the
 /// kernel's nesting query, refusing an open chain, a branch and separate openings in its own
 /// words), each own order by its link's number (the rim's links first, then each hole's), and the
-/// rim's order.
+/// rim's order, and the marks on its edges (each on the record edge nearest its point).
 struct RimPicks {
     form: crate::body::OpsForm,
     chain: Vec<(usize, bool)>,
     holes: Vec<Vec<(usize, bool)>>,
+    marks: Vec<RimMark>,
     orders: Vec<(usize, usize)>,
     order: usize,
 }
 
 impl RimPicks {
-    /// The opening's links in their numbering: the rim's, then each hole's in turn.
-    fn links(&self) -> Vec<(usize, bool)> {
-        self.chain.iter().chain(self.holes.iter().flatten()).copied().collect()
-    }
-
     /// The rim in solidcore's terms, with `fill`'s spans and degree.
     fn rim(&self, fill: &TFill<'_, Body>) -> FillRim<'_> {
         FillRim {
@@ -462,6 +493,7 @@ impl RimPicks {
             order: self.order,
             orders: self.orders.clone(),
             pins: Vec::new(),
+            marks: self.marks.clone(),
             classes: Vec::new(),
             spans: fill.spans,
             degree: fill.degree,
@@ -511,7 +543,21 @@ fn rim_picks(fill: &TFill<'_, Body>) -> Result<RimPicks> {
         }
         orders.push((place, derivatives_of(g)?));
     }
-    Ok(RimPicks { form, chain, holes, orders, order: derivatives_of(fill.order)? })
+    // Each mark on the edge nearest its point, as the picks are found.
+    let mut marks: Vec<RimMark> = Vec::with_capacity(fill.marks.len());
+    for m in &fill.marks {
+        if !m.at.is_finite() {
+            return Err(KernelError::Invalid("a mark on the rim must be a finite point".into()));
+        }
+        let edge =
+            crate::surfaces::edge_near(target, m.at).ok_or_else(|| KernelError::Invalid("a mark on the rim is on no edge of the body".into()))?;
+        let class = match m.class {
+            TMarkClass::Corner => Class::Corner,
+            TMarkClass::Straight => Class::Straight,
+        };
+        marks.push(RimMark { edge, at: [m.at.x, m.at.y, m.at.z], class });
+    }
+    Ok(RimPicks { form, chain, holes, marks, orders, order: derivatives_of(fill.order)? })
 }
 
 /// The start on `cage`'s grid (ops' `fill_start_on`, design §4.3): one point per cage point, with
@@ -694,18 +740,30 @@ impl TSplines for Solidcore {
         ts: &TSplineDef,
         squares: &[(usize, [f64; 2])],
         sides: &[(usize, TSide, Continuity)],
+        bands: &[TBand],
     ) -> std::result::Result<TRuled, TSplineError> {
+        let thin = run_bands(sides, bands)?;
         let sides = sides_of(sides)?;
-        let (ruled, report) = spline(ts)?.merge_squares_ruled(squares, &sides).map_err(invalid)?;
+        // one pass of the banded rule: the thin sides' ring splits are made with the merge, and the
+        // report is numbered for its result
+        let (ruled, report) = spline(ts)?.merge_squares_ruled(squares, &sides, &thin).map_err(invalid)?;
         Ok(TRuled { cage: plain(&ruled), closed: report.closed.iter().map(added).collect(), round_star: report.round_star })
     }
 
-    fn tspline_attach_rule(&self, ts: &TSplineDef, sides: &[(usize, TSide, Continuity)]) -> std::result::Result<TRuled, TSplineError> {
+    fn tspline_attach_rule(
+        &self,
+        ts: &TSplineDef,
+        sides: &[(usize, TSide, Continuity)],
+        bands: &[TBand],
+    ) -> std::result::Result<TRuled, TSplineError> {
+        let thin = run_bands(sides, bands)?;
         let sides = sides_of(sides)?;
         // On a cage of one chart (every side chart 0's) this is step 1's rule, which closes the cage
-        // itself and splits no ring; on an atlas the closure's ring splits give `round_star`. A run
-        // that would need the cage refined across its joins is refused by solidcore, naming it.
-        let (ruled, report) = spline(ts)?.attach_rule_report(&sides).map_err(invalid)?;
+        // itself and splits no ring; on an atlas the closure's ring splits give `round_star`, and so
+        // do the splits a thin side's band lines need past a star point's rings, which the
+        // attachment refuses where the saved cage lacks them. A run that would need the cage refined
+        // across its joins is refused by solidcore, naming it.
+        let (ruled, report) = spline(ts)?.attach_rule_banded(&sides, &thin).map_err(invalid)?;
         Ok(TRuled { cage: plain(&ruled), closed: report.closed.iter().map(added).collect(), round_star: report.round_star })
     }
 
@@ -723,10 +781,15 @@ impl TSplines for Solidcore {
             // and the star faces).
             let form = crate::tspline_sheet(&spline.as_one_tensor())?;
             let locked = vec![false; spline.points().len()];
-            return Ok(TAttached { form, cage: plain(&spline), locked, seams: Vec::new(), flips: Vec::new() });
+            let cage = plain(&spline);
+            return Ok(TAttached { form, banded: cage.clone(), cage, locked, seams: Vec::new(), flips: Vec::new() });
         }
         let mut ops_ties: Vec<(usize, Tied<'_>)> = Vec::with_capacity(ties.len());
         let mut orders: Vec<EdgeOrders> = Vec::with_capacity(ties.len());
+        // Each tie's band: given, else its order's (`Band::by_order` of the tie's highest order,
+        // which solidcore takes itself when no tie gives one).
+        let given = ties.iter().any(|t| t.band.is_some());
+        let mut bands: Vec<Band> = Vec::with_capacity(ties.len());
         for tie in ties {
             let derivatives = derivatives_of(tie.order)?;
             let (tied, own) = match &tie.chain {
@@ -741,8 +804,17 @@ impl TSplines for Solidcore {
                 // A curve has no faces beside it: solidcore refuses an order above G0, naming the side.
                 TChain::Curves(curves) => (Tied::Curves(curve_tie(side(tie.side), derivatives, curves)?), Vec::new()),
             };
+            let top = own.iter().map(|&(_, k)| k).fold(derivatives, usize::max);
+            bands.push(match tie.band {
+                Some(TBand::Spread) => Band::Spread,
+                Some(TBand::Thin(f)) => Band::Thin(f),
+                None => Band::by_order(top),
+            });
             ops_ties.push((tie.chart, tied));
             orders.push(own);
+        }
+        if !given {
+            bands.clear();
         }
         // With no edge of its own order, no list at all: every side is then built as before
         // per-edge orders, call for call.
@@ -751,7 +823,7 @@ impl TSplines for Solidcore {
         }
         // A refusal of the cage or of a side keeps solidcore's words (on a cage of several charts
         // `Declined`, naming the chart), which `ops_failure` passes on.
-        let sheet = attach::attached_sheet_ordered(&spline, &ops_ties, &[], &orders)
+        let sheet = attach::attached_sheet_banded(&spline, &ops_ties, &[], &orders, &bands)
             .map_err(|e| crate::body::ops_failure("attaching a T-spline's sides", e))?;
         attached(sheet)
     }
@@ -819,7 +891,7 @@ impl TSplines for Solidcore {
             locked: sheet.locked.clone(),
             seams: sheet.seams.iter().cloned().map(seam).collect(),
             pieces,
-            layout: fill_layout(&filled.start, &picks.links(), sheet),
+            layout: fill_layout(&filled.start, &filled.start.links, sheet),
         })
     }
 
@@ -831,7 +903,7 @@ impl TSplines for Solidcore {
         let laid = fill_ops::fill_start(&rim).map_err(fill_err)?;
         let sides: Vec<(usize, Side, usize)> = laid.sides.iter().map(|s| (s.chart, s.side, s.order)).collect();
         let edited = spline(cage).map_err(|e| KernelError::Invalid(format!("T-spline: {e}")))?;
-        let (ruled, report) = edited.attach_rule_report(&sides).map_err(|e| KernelError::Invalid(e.to_string()))?;
+        let (ruled, report) = edited.attach_rule_banded(&sides, &laid.run_bands()).map_err(|e| KernelError::Invalid(e.to_string()))?;
         let (start, roles) = start_on(&rim, &ruled)?;
         let absolute = ruled.points();
         let offsets = fill_start::offsets(&start, &absolute, &roles).map_err(fill_defect)?;
@@ -871,7 +943,7 @@ impl TSplines for Solidcore {
                 Some(spline(&def).map_err(fill_defect)?)
             }
         };
-        let ReplaceBody { fill, loops, fit, .. } = fill_ops::replace_on(&rf, shaped.as_ref()).map_err(fill_err)?;
+        let ReplaceBody { fill, fit, .. } = fill_ops::replace_on(&rf, shaped.as_ref()).map_err(fill_err)?;
         let FillBody { filled, join: joined, body, history, closed, pieces, .. } = fill;
         let sheet = &filled.sheet;
         let absolute = sheet.cage.points();
@@ -883,7 +955,6 @@ impl TSplines for Solidcore {
             return Err(fill_defect("the fitted cage and its start have different grids"));
         }
         let offsets = fill_start::offsets(&start, &absolute, &roles).map_err(fill_defect)?;
-        let links: Vec<(usize, bool)> = loops.rim.iter().chain(loops.holes.iter().flatten()).copied().collect();
         Ok(TReplaced {
             filled: TFilled {
                 form: fill_form(&body, history, joined, target)?,
@@ -896,7 +967,7 @@ impl TSplines for Solidcore {
                 locked: sheet.locked.clone(),
                 seams: sheet.seams.iter().cloned().map(seam).collect(),
                 pieces,
-                layout: fill_layout(&filled.start, &links, sheet),
+                layout: fill_layout(&filled.start, &filled.start.links, sheet),
             },
             fit: TReplaceFit { worst: fit.worst, mean: fit.mean, stations: fit.stations, left_out: fit.left_out },
         })
@@ -911,7 +982,8 @@ impl TSplines for Solidcore {
         let laid = fill_ops::replace_on(&rf, None).map_err(fill_err)?;
         let sides: Vec<(usize, Side, usize)> = laid.fill.filled.start.sides.iter().map(|s| (s.chart, s.side, s.order)).collect();
         let edited = spline(cage).map_err(|e| KernelError::Invalid(format!("T-spline: {e}")))?;
-        let (ruled, report) = edited.attach_rule_report(&sides).map_err(|e| KernelError::Invalid(e.to_string()))?;
+        let (ruled, report) =
+            edited.attach_rule_banded(&sides, &laid.fill.filled.start.run_bands()).map_err(|e| KernelError::Invalid(e.to_string()))?;
         let (start, roles) = start_by(&ruled, |unit| fill_ops::replace_start_on(&rf, unit))?;
         let absolute = ruled.points();
         let offsets = fill_start::offsets(&start, &absolute, &roles).map_err(fill_defect)?;
@@ -1164,7 +1236,7 @@ mod tests {
             p.z = 3.0 * ((k * 7) % 5) as f64;
         }
         let sides = [(0, TSide::T0, Continuity::G2), (0, TSide::S0, Continuity::G1)];
-        let ruled = Solidcore.tspline_attach_rule(&def, &sides).unwrap();
+        let ruled = Solidcore.tspline_attach_rule(&def, &sides, &[]).unwrap();
         assert!(!ruled.closed.is_empty() && ruled.closed.iter().all(|l| l.chart == 0), "the split cage is closed first, and says so");
         let ruled = ruled.cage;
         assert_eq!(plain(&spline(&ruled).unwrap()), ruled);
@@ -1202,9 +1274,9 @@ mod tests {
                 assert!(d <= floor, "the rule moved the sheet by {d} at {uv:?} (floor {floor})");
             }
         }
-        assert!(matches!(Solidcore.tspline_attach_rule(&def, &[(0, TSide::T0, Continuity::G3)]), Err(TSplineError::Invalid(_))));
+        assert!(matches!(Solidcore.tspline_attach_rule(&def, &[(0, TSide::T0, Continuity::G3)], &[]), Err(TSplineError::Invalid(_))));
         // A cage of one chart has no chart 1, and each of its sides is its own side of the sheet.
-        assert!(matches!(Solidcore.tspline_attach_rule(&def, &[(1, TSide::T0, Continuity::G1)]), Err(TSplineError::Invalid(_))));
+        assert!(matches!(Solidcore.tspline_attach_rule(&def, &[(1, TSide::T0, Continuity::G1)], &[]), Err(TSplineError::Invalid(_))));
         for s in [TSide::S0, TSide::S1, TSide::T0, TSide::T1] {
             assert_eq!(Solidcore.tspline_sheet_run(&def, 0, s).unwrap(), (0, s));
         }
@@ -1242,6 +1314,7 @@ mod tests {
             chart: 0,
             order: Continuity::G1,
             chain: TChain::Edges { target, edges: vec![Vec3::new(5.0, 0.0, 0.0)], pins, orders: Vec::new() },
+            band: None,
         }
     }
 
@@ -1324,6 +1397,10 @@ mod tests {
             chart,
             order: Continuity::G1,
             chain: TChain::Edges { target, edges: vec![middle], pins: Vec::new(), orders: Vec::new() },
+            // Spread, as before thin bands: the face count below is the cage's own faces and
+            // strips; a thin band (Tangent's own) adds its lines' faces, which is not this test's
+            // point.
+            band: Some(TBand::Spread),
         };
 
         let out = Solidcore.tspline_attached_sheet(&def, &[tie(1, TSide::T1)]).unwrap();
@@ -1360,13 +1437,13 @@ mod tests {
         );
         assert!(Solidcore.tspline_attached_sheet(&def, &[tie(1, TSide::T1), tie(2, TSide::S1)]).is_err(), "one side tied twice");
 
-        let rule = |chart: usize| Solidcore.tspline_attach_rule(&def, &[(chart, TSide::T1, Continuity::G1)]);
+        let rule = |chart: usize| Solidcore.tspline_attach_rule(&def, &[(chart, TSide::T1, Continuity::G1)], &[]);
         let ruled = rule(1).unwrap();
-        assert_eq!(Solidcore.tspline_attach_rule(&def, &[(2, TSide::S1, Continuity::G1)]).unwrap(), ruled);
+        assert_eq!(Solidcore.tspline_attach_rule(&def, &[(2, TSide::S1, Continuity::G1)], &[]).unwrap(), ruled);
         let locked = Solidcore.tspline_locked(&def, &[(1, TSide::T1, Continuity::G1)]).unwrap();
         assert_eq!(locked, Solidcore.tspline_locked(&def, &[(2, TSide::S1, Continuity::G1)]).unwrap());
         assert!(locked.iter().any(|l| *l) && !locked.iter().all(|l| *l));
-        assert!(Solidcore.tspline_attach_rule(&def, &[(0, TSide::S0, Continuity::G1)]).is_err(), "a joined side");
+        assert!(Solidcore.tspline_attach_rule(&def, &[(0, TSide::S0, Continuity::G1)], &[]).is_err(), "a joined side");
         assert!(rule(9).is_err(), "no chart 9");
     }
 

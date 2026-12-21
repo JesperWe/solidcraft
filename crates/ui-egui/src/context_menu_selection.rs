@@ -82,6 +82,9 @@ pub(crate) fn run(app: &mut SolveApp, item: &Item, p: &Value, _bodies: &[String]
         "ui.tsplineAttachG0" | "ui.tsplineAttachG1" | "ui.tsplineAttachG2" => crate::tspline_edit::begin_attach(app, p),
         "ui.tsplineContinuityG0" | "ui.tsplineContinuityG1" | "ui.tsplineContinuityG2" => crate::tspline_edit::reattach(app, p),
         "ui.tsplineDetach" => crate::tspline_edit::detach(app),
+        "ui.tsplineBandOrder" | "ui.tsplineBandThin50" | "ui.tsplineBandThin25" | "ui.tsplineBandThin10" | "ui.tsplineBandSpread" => {
+            crate::tspline_edit::set_band(app, p)
+        }
         "ui.tsplineAutomatic" => crate::tspline_edit::automatic(app),
         "ui.tsplineEdgeG0" | "ui.tsplineEdgeG1" | "ui.tsplineEdgeG2" => crate::tspline_edit::set_edge_order(app, p),
         "ui.togglePlacementDiameter" => {

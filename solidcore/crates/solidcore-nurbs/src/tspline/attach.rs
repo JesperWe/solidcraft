@@ -143,6 +143,36 @@
 //! close: the faces take the targets. The band and the order the runs are fitted in take the run's
 //! highest order. A run whose pieces share one order takes the one-order fit, call for call.
 //!
+//! # Thin bands
+//!
+//! (Thin continuity band design, milestone B1.) On the saved cage a G1 side's fit moves its frame
+//! and edge rows, and a G2 side's its first inner row too, and each cubic function reaches two
+//! knot spans past its own row: the tangent's change spreads about two cells into the sheet, the
+//! curvature's three. A *thin band* keeps it within `B = f ×` the first cell (`f` from
+//! [`BAND_LEAST`] to [`BAND_MOST`]): `k + 1` lines along the side at `j B / (k + 1)`, `j = 1..=k + 1`,
+//! `k` the side's highest order. The highest row the fit sets is then the edge (G1) or the line at
+//! `B / 3` (G2), whose function's knots end at the line `B`: the change ends there. With one line
+//! fewer it would end at the old first inner row, inside the first cell but filling it.
+//!
+//! The lines are complete lines along the whole run, inside rows the rule already makes complete,
+//! so they add no T-junction and the cage stays analysis-suitable; its spaces nest (Scott et al.
+//! 2012), and inserting them ([`TSpline::refine`], [`TSpline::refine_report`]) keeps the surface.
+//! They are cut on the run's first part only, carried through the joins, and the rule's own cuts
+//! complete them along the run ([`TSpline::banded_on`]): one value per line, never two a rounding
+//! apart. They are derived at each build and never saved. A build fits the saved cage at G0 on a
+//! banded side (the sheet follows a moving edge), adds the lines, then fits the orders above G0 on
+//! the banded cage, the change staying inside `B`; the saved cage is the first fit's. Its targets
+//! (the free row, the cage spans the fades and eases take, the corner faces' lengths) are read
+//! from the saved cage, which the lines leave alone: the band changes how far the change reaches,
+//! never the tangent. At G2 the saved cage's first inner row is then free (the tangent's handle, as
+//! at G1); a band row is never edited.
+//!
+//! Star points: inside a star point's rings the surface is Fan and Peters' construction, which no
+//! knot insertion keeps, and a band line within three ring squares of one would need its rings
+//! split first (D8). That is an edit of the saved cage, so the rule makes it there
+//! ([`TSpline::attach_rule_banded`], reported in `round_star`), and the lines then pass outside the
+//! rings; [`TSpline::banded_on`] refuses, as a defect, a band whose lines would still need one.
+//!
 //! Deviations from the design: the Cartesian fit is written on the homogeneous numerator with the
 //! weights fixed (the same fit for weights 1; for others it still meets the jets at the stations);
 //! opposite attached sides get at least two spans between their edges, so their strips do not
@@ -161,11 +191,52 @@ use cad_values::Vec3;
 mod loops;
 mod run;
 pub use loops::{Stop, StopPin};
-pub use run::{ChartPieces, RunFit, RunFitPieces, RunPart, RunPieces, SheetRun};
+pub use run::{BandTrace, ChartPieces, RunFit, RunFitPieces, RunPart, RunPieces, SheetRun};
 
 /// A piece of a run with its order (T-spline Surface, step 3 design §5.3): its interval of the
 /// run's parameter and its order, 0 to 2.
 pub type PieceOrder = ([f64; 2], usize);
+
+/// The least fraction of the first cell a thin band takes (module notes, Thin bands): its lines
+/// are then at least `1/30` of a cell apart at G2, so no span of a strip is a sliver.
+pub const BAND_LEAST: f64 = 0.1;
+/// The most fraction of the first cell a thin band takes: the band ends inside the first cell.
+pub const BAND_MOST: f64 = 0.5;
+/// The fraction of the first cell a thin band takes unless a side gives its own (the owner's
+/// decision, 2026-12-21: half of the first cell).
+pub const BAND_DEFAULT: f64 = 0.5;
+
+/// A thin band on a run (module notes, Thin bands): the chart and side of the run's name (any of
+/// its parts), the side's highest order (a G0 side has no band) and the band's fraction of the
+/// first cell, from [`BAND_LEAST`] to [`BAND_MOST`].
+pub type RunBand = (usize, Side, usize, f64);
+
+/// The values across of a band's lines between a side's edge row at `at` and its first inner row at
+/// `inner` (module notes, Thin bands): `k + 1` lines at `j f / (k + 1)` of the first cell, `k` the
+/// order (none at G0). Refused: a fraction outside [`BAND_LEAST`, `BAND_MOST`], an order above 2, a
+/// line that does not lie strictly inside the first cell.
+fn band_values(at: f64, inner: f64, order: usize, fraction: f64) -> SplineResult<Vec<f64>> {
+    if !(BAND_LEAST..=BAND_MOST).contains(&fraction) {
+        return invalid(format!(
+            "a thin band of {fraction} of the first cell ({BAND_LEAST} to {BAND_MOST})"
+        ));
+    }
+    if order > 2 {
+        return invalid(format!("order G{order} (G0 to G2)"));
+    }
+    if order == 0 {
+        return Ok(Vec::new());
+    }
+    let lines = order + 1;
+    let out: Vec<f64> = (1..=lines)
+        .map(|j| at + (inner - at) * (fraction * j as f64 / lines as f64))
+        .collect();
+    let (lo, hi) = (at.min(inner), at.max(inner));
+    if out.iter().any(|&x| !(lo < x && x < hi)) {
+        return invalid("a thin band's line does not lie inside the first cell");
+    }
+    Ok(out)
+}
 
 /// A side of a T-spline's parameter rectangle, which the frame counts are kept by too.
 pub use super::Side;

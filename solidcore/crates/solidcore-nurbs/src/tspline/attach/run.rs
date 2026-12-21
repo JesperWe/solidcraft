@@ -117,11 +117,12 @@ use super::super::{
 };
 use super::loops::{closed_fit_orders, closed_row_sum, closed_stations};
 use super::{
-    bands, fit_rows, fit_rows_orders, one_order, open_fit_orders, padded, restrict, split_range,
-    stations, FitOrders, FitStrip, Piece, PieceOrder, SideFit, View,
+    band_values, bands, fit_rows, fit_rows_orders, one_order, open_fit_orders, padded, restrict,
+    split_range, stations, FitOrders, FitStrip, Piece, PieceOrder, RunBand, SideFit, View,
 };
 use crate::basis::{basis_derivatives, local_basis_array, Side as Limit};
 use cad_geom::bezier::HPoint;
+use cad_geom::vec_geom::Vec3Geom as _;
 use cad_values::Vec3;
 
 /// One chart side of a run (module notes, Runs).
@@ -273,6 +274,20 @@ pub type RunFitPieces<'a> = (usize, Side, &'a [PieceOrder], &'a [[[f64; 3]; 3]])
 /// A run with an order per piece for [`TSpline::locked_pieces_on`]: the chart and side of its
 /// name and its pieces `(interval of the run's parameter, order)`.
 pub type RunPieces<'a> = (usize, Side, &'a [PieceOrder]);
+
+/// A thin band as it lies on the sheet ([`TSpline::band_trace_on`]; the `attach` module notes,
+/// Thin bands): its inner edge, its width and its rectangles.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BandTrace {
+    /// The band's inner edge (the line `B` from the side) on the sheet, at the run's stations in
+    /// its order: a polyline to draw.
+    pub inner: Vec<Vec3>,
+    /// The least and the most distance from the side to the inner edge at those stations.
+    pub width: [f64; 2],
+    /// Per part of the run, its chart and the band's rectangle there, in the chart's own values:
+    /// the part's domain along the side by the band across it.
+    pub rects: Vec<(usize, [[f64; 2]; 2])>,
+}
 
 /// A run's strip (module notes, The fit).
 struct RunStrip {
@@ -677,7 +692,26 @@ impl TSpline {
         &self,
         sides: &[(usize, Side, usize)],
     ) -> SplineResult<(TSpline, SplitReport)> {
+        self.attach_rule_banded(sides, &[])
+    }
+
+    /// [`TSpline::attach_rule_report`] for a sheet whose `bands` will be added at each build
+    /// (the `attach` module notes, Thin bands): once the runs keep the band rule, where a band's
+    /// lines would cross a star point's rings, those rings are split here, on the cage that is
+    /// saved (D8, reported in `round_star` with the others), and the rule's rounds go on, so the
+    /// lines [`TSpline::banded_on`] adds pass outside every ring. With no band, the same call.
+    /// A T-spline of one chart has no star point.
+    ///
+    /// # Errors
+    /// [`TSpline::attach_rule_report`]'s, and a band's fraction outside [`super::BAND_LEAST`] to
+    /// [`super::BAND_MOST`] or its order above G2.
+    pub fn attach_rule_banded(
+        &self,
+        sides: &[(usize, Side, usize)],
+        bands: &[RunBand],
+    ) -> SplineResult<(TSpline, SplitReport)> {
         if self.atlas.is_none() {
+            self.band_cuts(bands)?;
             let (ts, closed) = self.attach_rule_closed(&plain_sides(sides)?)?;
             return Ok((
                 ts,
@@ -710,6 +744,19 @@ impl TSpline {
             let mut cuts = base.run_cuts(&runs)?;
             if cuts.is_empty() {
                 cuts = base.spacing_cuts_on(&runs)?;
+            }
+            if cuts.is_empty() && !bands.is_empty() {
+                // the band's lines, derived at each build, clear the star points' rings: any
+                // ring split they need is made here, on the saved cage (module notes of `attach`)
+                let lines = base.band_cuts(bands)?;
+                if !lines.is_empty() {
+                    let (cleared, more) = base.rings_cleared(&lines, &mut work)?;
+                    if !more.is_empty() {
+                        refs.extend(more);
+                        base = cleared;
+                        continue;
+                    }
+                }
             }
             if cuts.is_empty() {
                 let atlas = base.atlas.as_deref().ok_or_else(lost)?;
@@ -1281,6 +1328,169 @@ impl TSpline {
         } else {
             lines.iter().copied().filter(|&x| x > lo).fold(hi, f64::min)
         })
+    }
+
+    /// The cuts of `bands`' lines (the `attach` module notes, Thin bands): each band's lines on its
+    /// run's first part, in that chart's own values, cut along the whole chart side; the joins carry
+    /// them on, and the rule's cuts complete them along the run ([`TSpline::banded_on`]). None for a
+    /// G0 side.
+    fn band_cuts(&self, bands: &[RunBand]) -> SplineResult<Vec<(usize, Cut)>> {
+        let mut out = Vec::new();
+        for &(chart, side, order, fraction) in bands {
+            let run = self.sheet_run(chart, side)?;
+            let part = run.parts.first().ok_or_else(lost)?;
+            let mesh = self.chart_mesh(part.chart).ok_or_else(lost)?;
+            let view = View {
+                g: &mesh.grid,
+                side: part.side,
+            };
+            let edge = frame_of(mesh.grid.frames, part.side);
+            let (at, inner) = (view.value_across(edge), view.value_across(edge + 1));
+            for x in band_values(at, inner, order, fraction)? {
+                out.push((part.chart, view.row_cut(x)));
+            }
+        }
+        Ok(out)
+    }
+
+    /// This cage with `bands`' lines added (the `attach` module notes, Thin bands): the same
+    /// surface, refined so that next to each banded run `k + 1` complete lines lie at
+    /// `j f / (k + 1)` of its first cell. `sides` are the attached sides as the rule was made for
+    /// (`(chart, side, order)`, the banded ones among them); this cage keeps the rule for them
+    /// ([`TSpline::attach_rule_banded`] with the same bands), and so does the result. A G0 band
+    /// adds no line; with none, this cage as it is.
+    ///
+    /// # Errors
+    /// A band's fraction or order as [`TSpline::attach_rule_banded`] refuses them; the
+    /// refinement's refusals; and, as a defect, lines that would split a star point's rings or
+    /// that leave the cage short of the rule's closure (the rule made on these bands clears both).
+    pub fn banded_on(
+        &self,
+        sides: &[(usize, Side, usize)],
+        bands: &[RunBand],
+    ) -> SplineResult<TSpline> {
+        let cuts = self.band_cuts(bands)?;
+        if cuts.is_empty() {
+            return Ok(self.clone());
+        }
+        let (cut, report) = self.refine_report(&cuts)?;
+        if !report.round_star.is_empty() {
+            return invalid(
+                "a defect: a thin band's lines would split a star point's rings, which the attachment rule clears on the saved cage",
+            );
+        }
+        let (out, rule) = cut.attach_rule_report(sides)?;
+        if !rule.round_star.is_empty() || !rule.closed.is_empty() {
+            return invalid(
+                "a defect: completing a thin band's lines along its run would edit the sheet",
+            );
+        }
+        Ok(out)
+    }
+
+    /// A thin band as it lies on `sheet` (the `attach` module notes, Thin bands): this cage is the
+    /// saved one, whose first cell sets the band's width `B = f ×` that cell, and `sheet` the cage
+    /// the sheet is built from (this one with the band's lines, fitted). The band's inner edge at
+    /// the run's stations, the least and most distance from the side to it there, and its
+    /// rectangle in each part's chart.
+    ///
+    /// # Errors
+    /// The band's refusals as [`TSpline::attach_rule_banded`]'s; a G0 band (it has none); a run
+    /// the two cages do not share; an evaluation's refusal.
+    pub fn band_trace_on(&self, sheet: &TSpline, band: RunBand) -> SplineResult<BandTrace> {
+        let (chart, side, order, fraction) = band;
+        if order == 0 {
+            return invalid("a G0 side has no thin band");
+        }
+        let run = self.sheet_run(chart, side)?;
+        if sheet.sheet_run(chart, side)? != run {
+            return invalid("a thin band on a run the sheet's cage does not share");
+        }
+        // per part: its band's values across, the side's and the inner edge's
+        let mut across = Vec::with_capacity(run.parts.len());
+        let mut rects = Vec::with_capacity(run.parts.len());
+        for part in &run.parts {
+            let mesh = self.chart_mesh(part.chart).ok_or_else(lost)?;
+            let view = View {
+                g: &mesh.grid,
+                side: part.side,
+            };
+            let edge = frame_of(mesh.grid.frames, part.side);
+            let (at, inner) = (view.value_across(edge), view.value_across(edge + 1));
+            let lines = band_values(at, inner, order, fraction)?;
+            let x = lines.last().copied().ok_or_else(lost)?;
+            let band = [at.min(x), at.max(x)];
+            let rect = match part.side.across() {
+                Dir::S => [band, part.along],
+                Dir::T => [part.along, band],
+            };
+            across.push((at, x));
+            rects.push((part.chart, rect));
+        }
+        let eval = |c: usize, s: f64, t: f64| {
+            if sheet.atlas.is_some() {
+                sheet.eval_in(c, s, t)
+            } else {
+                sheet.eval(s, t)
+            }
+        };
+        let mut inner = Vec::new();
+        let (mut least, mut most) = (f64::INFINITY, 0.0f64);
+        for u in self.side_stations_on(chart, side)? {
+            let (k, part) = run
+                .parts
+                .iter()
+                .enumerate()
+                .find(|(_, p)| {
+                    let [a, b] = p.range();
+                    a <= u && u <= b
+                })
+                .ok_or_else(lost)?;
+            let &(at, x) = across.get(k).ok_or_else(lost)?;
+            let w = part.in_chart(u);
+            let point = |depth: f64| match part.side.across() {
+                Dir::S => eval(part.chart, depth, w),
+                Dir::T => eval(part.chart, w, depth),
+            };
+            let (on_side, on_edge) = (point(at)?, point(x)?);
+            let d = (on_edge - on_side).length();
+            least = least.min(d);
+            most = most.max(d);
+            inner.push(on_edge);
+        }
+        if inner.is_empty() || !(least.is_finite() && most.is_finite()) {
+            return invalid("a thin band with no station on the sheet");
+        }
+        Ok(BandTrace {
+            inner,
+            width: [least, most],
+            rects,
+        })
+    }
+
+    /// `w`, a value of `part`'s chart along its side, put on the chart's nearest line along that
+    /// side (one of its knot values there, the part's ends among them) where that line lies within
+    /// `reach` of it (the lower on a tie), else `w` as it is. A caller whose places are only good
+    /// to `reach` (a chain vertex placed by arc length) cuts its faces on the chart's own line, not
+    /// a rounding from it.
+    ///
+    /// # Errors
+    /// `Invalid` for a part's chart the cage lacks, and a `reach` or `w` that is not finite.
+    pub fn onto_line(&self, part: &RunPart, w: f64, reach: f64) -> SplineResult<f64> {
+        if !(w.is_finite() && reach.is_finite() && reach >= 0.0) {
+            return invalid("a place or a reach that is not finite");
+        }
+        let mesh = self.chart_mesh(part.chart).ok_or_else(lost)?;
+        let lines = part.side.along().pick(mesh.s_knots(), mesh.t_knots());
+        let [lo, hi] = part.along;
+        let mut best: Option<(f64, f64)> = None;
+        for &x in lines.iter().filter(|&&x| lo <= x && x <= hi) {
+            let d = (x - w).abs();
+            if d <= reach && best.is_none_or(|(_, b)| d < b) {
+                best = Some((x, d));
+            }
+        }
+        Ok(best.map_or(w, |(x, _)| x))
     }
 
     /// The knot lines along a run inside its domain, in its parameter and its order (a join's

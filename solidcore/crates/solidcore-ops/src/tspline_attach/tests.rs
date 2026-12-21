@@ -35,6 +35,23 @@ use solidcore_nurbs::tspline::{ChartDef, Join, Segment};
 use std::f64::consts::PI;
 use std::fmt::Write as _;
 
+/// [`attached_sheet_on`] with every side Spread: a test about something other than the band, which
+/// measures the cage's own strips (their rectangles, their columns), pins the cage's reach (module
+/// notes, Thin bands: a thin band is the default).
+fn spread_on(ts: &TSpline, ties: &[(usize, Tie<'_>)]) -> Result<AttachedSheet> {
+    let tied: Vec<(usize, Tied<'_>)> = ties
+        .iter()
+        .map(|(c, t)| (*c, Tied::Edges(t.clone())))
+        .collect();
+    attached_sheet_banded(ts, &tied, &[], &[], &vec![Band::Spread; ties.len()])
+}
+
+/// [`spread_on`] with every tie a side of chart 0, as [`attached_sheet`].
+fn spread(ts: &TSpline, ties: &[Tie<'_>]) -> Result<AttachedSheet> {
+    let on: Vec<(usize, Tie<'_>)> = ties.iter().map(|t| (0, t.clone())).collect();
+    spread_on(ts, &on)
+}
+
 /// The record edge between the vertices at `a` and `b`, and whether it runs from `a` to `b`.
 fn edge_between(rec: &Brep, a: [f64; 3], b: [f64; 3]) -> (usize, bool) {
     let near = |p: [f64; 3], q: [f64; 3]| (0..3).all(|k| (p[k] - q[k]).abs() < 1e-9);
@@ -493,7 +510,7 @@ fn a_corner_split_at_a_chain_vertex_meets_its_neighbours() {
             ),
             tie(Side::S0, vec![(e3, r3)], pinned(vec![(e3, back)])),
         ];
-        let out = attached_sheet(&cage, &ties).unwrap();
+        let out = spread(&cage, &ties).unwrap();
         for seam in &out.seams {
             assert!(
                 seam.gap < 1e-9,
@@ -587,7 +604,7 @@ fn a_side_of_touch_then_curvature_eases_at_the_vertex_and_holds_each_order() {
     ];
     // T0's first edge at Touch, its second at the tie's Curvature
     let orders = [vec![(0, 0)], Vec::new()];
-    let out = attached_sheet_ordered(&cage, &ties, &[], &orders).unwrap();
+    let out = attached_sheet_banded(&cage, &ties, &[], &orders, &[Band::Spread; 2]).unwrap();
     for seam in &out.seams {
         assert!(seam.gap < 1e-9, "{:?}: gap {}", seam.side, seam.gap);
         assert_eq!(seam.corners.iter().flatten().count(), 1, "{seam:?}");
@@ -662,7 +679,17 @@ fn notched() -> Brep {
 /// A flat sheet filling the notch of [`notched`]'s top, T0 on the notch's edge along x and S0 on
 /// its edge along y, both continuing the top face: the corner the two sides share is
 /// compatible (one plane on both sides), so at G1 and at G2 both seams are exact, every corner
-/// face holds both orders to rounding, and each side reports the corner held fully.
+/// face holds both orders to rounding, and each side reports the corner held fully. So with each
+/// side spread, both thin (at the least and at the default band) and one of each (thin band
+/// design, B2): the corner's targets are planned on the saved cage, so the corner face is the
+/// band's (its far sides at the band's first line, `f / (k + 1)` of the cell, 1 here), no face is
+/// thinner than the least band's first span, and the corner holds as without the band. The saved
+/// cage keeps no band line and locks a thin side's frame and edge rows only (its first inner row
+/// is free at G2, as at G1); the band's inner edge, where the sheet is the flat saved cage's (B1),
+/// lies `f` cells of 2.5 mm from the side, and the flat band reports no radius below 10⁶ mm (the
+/// faces lie in z = 10 to 10⁻⁹ over spans of 0.25 mm and more, so their second derivatives' normal
+/// parts are at most about 10⁻⁸). With no band given, a side takes [`Band::by_order`]: thin at G1,
+/// spread at G2.
 #[test]
 fn a_compatible_corner_holds_both_sides_orders_up_to_and_at_the_corner() {
     crate::test_corpus::rig_fixes();
@@ -676,6 +703,8 @@ fn a_compatible_corner_holds_both_sides_orders_up_to_and_at_the_corner() {
         .map(|p| solidcore_record::Vec3::new(10.0 + p.x, 10.0 + p.y, 10.0))
         .collect();
     let cage = TSpline::new(flat.mesh().clone(), flat.degree(), &points, &flat.weights()).unwrap();
+    let thin = Band::Thin(BAND_DEFAULT);
+    let least = Band::Thin(BAND_LEAST);
     for order in [1, 2] {
         let tie = |side: Side, chain: Vec<(usize, bool)>| Tie {
             side,
@@ -685,49 +714,104 @@ fn a_compatible_corner_holds_both_sides_orders_up_to_and_at_the_corner() {
             pins: Vec::new(),
         };
         let ties = [tie(Side::T0, vec![(e1, r1)]), tie(Side::S0, vec![(e2, r2)])];
-        let out = attached_sheet(&cage, &ties).unwrap();
-        for seam in &out.seams {
-            assert!(seam.exact, "G{order} {:?}: {seam:?}", seam.side);
-            assert!(
-                seam.gap < 1e-9,
-                "G{order} {:?}: gap {}",
-                seam.side,
-                seam.gap
-            );
-            assert!(
-                seam.angle <= angle_floor(),
-                "G{order} {:?}: angle {}",
-                seam.side,
-                seam.angle
-            );
-            if order == 2 {
+        let tied: Vec<(usize, Tied<'_>)> =
+            ties.iter().map(|t| (0, Tied::Edges(t.clone()))).collect();
+        // the saved cage's locks of two spread sides at G1: a thin side's at either order
+        let g1_locks = cage.locked(&[(Side::T0, 1), (Side::S0, 1)]);
+        for bands in [
+            [Band::Spread, Band::Spread],
+            [thin, thin],
+            [least, least],
+            [thin, Band::Spread],
+        ] {
+            let case = format!("G{order} {bands:?}");
+            let out = attached_sheet_banded(&cage, &tied, &[], &[], &bands).unwrap();
+            for (seam, band) in out.seams.iter().zip(bands) {
+                assert!(seam.exact, "{case} {:?}: {seam:?}", seam.side);
+                assert!(seam.gap < 1e-9, "{case} {:?}: gap {}", seam.side, seam.gap);
                 assert!(
-                    seam.curvature < 1e-9,
-                    "G{order}: curvature {}",
-                    seam.curvature
+                    seam.angle <= angle_floor(),
+                    "{case} {:?}: angle {}",
+                    seam.side,
+                    seam.angle
                 );
-            }
-            let held = seam.corners.iter().flatten().collect::<Vec<_>>();
-            assert_eq!(held.len(), 1, "G{order} {:?}: one corner", seam.side);
-            assert!(held[0].full(), "G{order}: {:?}", held[0]);
-            assert_eq!(held[0].at_point, order);
-        }
-        // the sheet stays in the top's plane, the corner face included
-        for f in &out.faces {
-            let [[s0, s1], [t0, t1]] = f.rect;
-            for i in 0..=4 {
-                for j in 0..=4 {
-                    let (s, t) = (
-                        s0 + (s1 - s0) * f64::from(i) / 4.0,
-                        t0 + (t1 - t0) * f64::from(j) / 4.0,
+                if order == 2 {
+                    assert!(
+                        seam.curvature < 1e-9,
+                        "{case}: curvature {}",
+                        seam.curvature
                     );
-                    let p = f.surface.eval(s, t).unwrap();
-                    assert!((p.z - 10.0).abs() < 1e-9, "G{order} at ({s}, {t}): {p:?}");
+                }
+                let held = seam.corners.iter().flatten().collect::<Vec<_>>();
+                assert_eq!(held.len(), 1, "{case} {:?}: one corner", seam.side);
+                assert!(held[0].full(), "{case}: {:?}", held[0]);
+                assert_eq!(held[0].at_point, order);
+                match (band, &seam.band) {
+                    (Band::Thin(f), Some(b)) => {
+                        assert_eq!(b.fraction, f);
+                        for w in b.width {
+                            assert!((w - f * 2.5).abs() < 1e-9, "{case}: width {w}");
+                        }
+                        assert!(b.radius.is_none_or(|r| r > 1e6), "{case}: {b:?}");
+                        assert!(!b.inner.is_empty());
+                    }
+                    (Band::Spread, None) => {}
+                    (_, got) => panic!("{case} {:?}: band {got:?}", seam.side),
                 }
             }
+            // the corner face: the band's first span across each side
+            let first = |band: Band| match band {
+                Band::Thin(f) => 0.0 + 1.0 * (f * 1.0 / (order + 1) as f64),
+                Band::Spread => 1.0,
+            };
+            let corner = [[0.0, first(bands[1])], [0.0, first(bands[0])]];
+            assert!(
+                out.faces.iter().any(|f| f.rect == corner),
+                "{case}: no corner face {corner:?}"
+            );
+            let thinnest = out
+                .faces
+                .iter()
+                .map(|f| (f.rect[0][1] - f.rect[0][0]).min(f.rect[1][1] - f.rect[1][0]))
+                .fold(f64::INFINITY, f64::min);
+            assert!(
+                thinnest >= BAND_LEAST / 3.0,
+                "{case}: a face {thinnest} thin"
+            );
+            assert_eq!(
+                out.cage.mesh(),
+                cage.mesh(),
+                "{case}: the saved cage's lines"
+            );
+            if bands == [thin, thin] {
+                assert_eq!(out.locked, g1_locks, "{case}: the saved cage's locks");
+                assert_ne!(out.banded.mesh(), cage.mesh(), "{case}: the band's lines");
+            }
+            // the sheet stays in the top's plane, the corner face included
+            for f in &out.faces {
+                let [[s0, s1], [t0, t1]] = f.rect;
+                for i in 0..=4 {
+                    for j in 0..=4 {
+                        let (s, t) = (
+                            s0 + (s1 - s0) * f64::from(i) / 4.0,
+                            t0 + (t1 - t0) * f64::from(j) / 4.0,
+                        );
+                        let p = f.surface.eval(s, t).unwrap();
+                        assert!((p.z - 10.0).abs() < 1e-9, "{case} at ({s}, {t}): {p:?}");
+                    }
+                }
+            }
+            let (gap, _) = shared_sides(&out);
+            assert!(gap < 1e-9, "{case}: faces part by {gap}");
         }
-        let (gap, _) = shared_sides(&out);
-        assert!(gap < 1e-9, "G{order}: faces part by {gap}");
+        let by_order = attached_sheet(&cage, &ties).unwrap();
+        for seam in &by_order.seams {
+            assert_eq!(
+                seam.band.is_some(),
+                order == 1,
+                "G{order} by order: {seam:?}"
+            );
+        }
     }
 }
 
@@ -765,9 +849,9 @@ fn box_under(a: [f64; 3], b: [f64; 3], depth: f64) -> (Brep, usize, bool) {
 /// numbers its keys in the order the faces meet them, so they are no cage points' indices (one
 /// chart's faces are checked by [`shared_sides`]).
 fn assert_pairs(out: &AttachedSheet) {
-    let count = out.cage.homogeneous().len();
+    let count = out.banded.homogeneous().len();
     let side: Vec<u32> = out
-        .cage
+        .banded
         .sheet_sides()
         .iter()
         .flat_map(|s| s.points.iter().map(|&p| p as u32))
@@ -795,7 +879,7 @@ fn assert_pairs(out: &AttachedSheet) {
 /// strip, then kite `k − 1`'s `T1` strip.
 fn run_strips(out: &AttachedSheet, chart: usize, order: usize) -> (&SheetFace, &SheetFace) {
     let cores: usize = out
-        .cage
+        .banded
         .attached_pieces_on(&[(chart, Side::T1, order)], &[])
         .unwrap()
         .iter()
@@ -840,7 +924,7 @@ fn a_polygon_side_attaches_across_its_join() {
             chain: vec![(e, runs)],
             pins: Vec::new(),
         };
-        let out = attached_sheet_on(&ts, &[(chart, tie)]).unwrap();
+        let out = spread_on(&ts, &[(chart, tie)]).unwrap();
         let seam = &out.seams[0];
         assert_eq!((seam.chart, seam.side), (chart, Side::T1));
         assert!(seam.exact, "G{order}: a plane's field is exact");
@@ -922,7 +1006,7 @@ fn a_chain_vertex_on_the_join_holds_g1_on_each_side() {
         .unwrap()
         .0;
     let tie = crease_tie(&rec, [4.0, y, 0.0], [0.0, y, 0.0], 4.0);
-    let out = attached_sheet_on(&ts, &[(chart, tie)]).unwrap();
+    let out = spread_on(&ts, &[(chart, tie)]).unwrap();
     let seam = &out.seams[0];
     assert!(seam.exact, "G1 on each side up to the vertex, with no fade");
     assert!(seam.gap < 1e-9, "gap {}", seam.gap);
@@ -964,7 +1048,7 @@ fn a_chain_vertex_inside_a_kite_fades_to_g0_there() {
     let (rec, _, _) = box_under(a, b, depth);
     let far = a[0] + (b[0] - a[0]);
     let tie = crease_tie(&rec, [far, a[1], 0.0], [a[0], a[1], 0.0], depth);
-    let out = attached_sheet_on(&ts, &[(chart, tie)]).unwrap();
+    let out = spread_on(&ts, &[(chart, tie)]).unwrap();
     let seam = &out.seams[0];
     assert!(!seam.exact, "G1 fades at the vertex");
     assert!(
@@ -996,7 +1080,8 @@ fn a_chain_vertex_inside_a_kite_fades_to_g0_there() {
         stops: vec![(1, at_join)],
         bisect: Vec::new(),
     };
-    let out = attached_sheet_with(&ts, &[(chart, tie.clone())], &[layout]).unwrap();
+    let tied = [(chart, Tied::Edges(tie.clone()))];
+    let out = attached_sheet_banded(&ts, &tied, &[layout], &[], &[Band::Spread]).unwrap();
     let seam = &out.seams[0];
     assert!(seam.exact, "pinned to the join, G1 holds: {seam:?}");
     assert!(seam.gap < 1e-9, "gap {}", seam.gap);
@@ -1153,7 +1238,10 @@ fn a_ring_s_closed_side_attaches_round_a_circle() {
             )],
             bisect: Vec::new(),
         };
-        let out = attached_sheet_with(&ts, &[(2, tie)], &[anchor]).unwrap();
+        // the cage's own reach: this test is about the ring's closed run (a fill's band comes with
+        // the fill's, milestone B5)
+        let tied = [(2, Tied::Edges(tie))];
+        let out = attached_sheet_banded(&ts, &tied, &[anchor], &[], &[Band::Spread]).unwrap();
         let seam = &out.seams[0];
         assert_eq!((seam.chart, seam.side), (0, Side::T0), "named by chart 0");
         assert!(seam.exact, "G{order}: {seam:?}");
@@ -1298,13 +1386,25 @@ fn two_polygon_sides_hold_a_compatible_corner_at_their_vertex() {
 
 /// S13: G2 to the box's top edge on triangles and pentagons with the star point 2 and 3 squares
 /// from the side: the attach is exact (the enclosed residual of step 1: exact field, no fade, the
-/// seam at rounding). At 2 squares kite `k − 1`'s strip and its star square share the edge
+/// seam at rounding), with the thin band (the rule splits the star point's rings on the saved cage
+/// so the band's lines pass outside them) and spread. Spread, at 2 squares kite `k − 1`'s strip and
+/// its star square share the edge
 /// `t = 1`, `s ∈ [0, 1]`, a 3a edge (both its ends of valence 4): the strip keeps its inner rows,
 /// so across it the strip and Fan and Peters' face agree in value and in their first and second
 /// derivatives, to rounding (the star face's parameters are `9 s` and `9 t`, so its derivatives
 /// across scale by 9 and 81).
+///
+/// And the rule made for a thin band beside four star points: Fill's O-grid of 3 spans in a
+/// window cut in a tube (a stadium, two straight sides and two half circles, and a lens of two
+/// arcs; the windows of `tspline_fill`'s curved-faces test), its sides at G1 with half-cell bands.
+/// Each band's lines come within three ring squares of a star point, so all four rings are split
+/// on the saved cage, one split each (D8). Each chart split its own squares, so a point on a join
+/// was placed twice, by each chart's split rule, and could part by a rounding, which the atlas
+/// refused ("chart 4 gives point …, which a join shares with a chart before it"); each such point
+/// is now the lowest chart's (`cage` notes, `share_joined`).
 #[test]
 fn g2_next_to_a_star_point_is_exact_and_c2_onto_the_star_faces() {
+    use crate::tspline_fill::{filled_sheet, FillRim};
     crate::test_corpus::rig_fixes();
     for n in [3, 5] {
         for spans in [2, 3] {
@@ -1317,21 +1417,36 @@ fn g2_next_to_a_star_point_is_exact_and_c2_onto_the_star_faces() {
                 chain: vec![(e, runs)],
                 pins: Vec::new(),
             };
-            let out = attached_sheet_on(&ts, &[(chart, tie)]).unwrap();
-            let seam = &out.seams[0];
-            assert!(seam.exact, "n {n}, {spans} spans: {seam:?}");
-            assert!(seam.gap < 1e-9, "n {n}, {spans} spans: gap {}", seam.gap);
+            // a thin band at Curvature (a side's choice: its default is spread) and spread
+            let tied = [(chart, Tied::Edges(tie.clone()))];
+            let thin =
+                attached_sheet_banded(&ts, &tied, &[], &[], &[Band::Thin(BAND_DEFAULT)]).unwrap();
             assert!(
-                seam.angle <= angle_floor(),
-                "n {n}, {spans} spans: angle {}",
-                seam.angle
+                thin.seams[0].band.is_some(),
+                "n {n}, {spans} spans: no band"
             );
-            assert!(
-                seam.curvature < 1e-7,
-                "n {n}, {spans} spans: curvature {}",
-                seam.curvature
-            );
-            assert_pairs(&out);
+            let out = spread_on(&ts, &[(chart, tie)]).unwrap();
+            for (out, band) in [(&thin, "thin"), (&out, "spread")] {
+                let seam = &out.seams[0];
+                assert!(seam.exact, "n {n}, {spans} spans, {band}: {seam:?}");
+                assert!(
+                    seam.gap < 1e-9,
+                    "n {n}, {spans} spans, {band}: gap {}",
+                    seam.gap
+                );
+                assert!(
+                    seam.angle <= angle_floor(),
+                    "n {n}, {spans} spans, {band}: angle {}",
+                    seam.angle
+                );
+                assert!(
+                    seam.curvature < 1e-7,
+                    "n {n}, {spans} spans, {band}: curvature {}",
+                    seam.curvature
+                );
+                assert_pairs(out);
+            }
+            // the strip meets the star face across its far side only where it spreads
             if spans != 2 {
                 continue;
             }
@@ -1370,6 +1485,177 @@ fn g2_next_to_a_star_point_is_exact_and_c2_onto_the_star_faces() {
                 }
             }
         }
+    }
+
+    // the rule for G1 bands on an O-grid of 3 spans round curved windows
+    let about_x = |center: [f64; 3], radius: f64, a: f64, b: f64| Profile::Arc {
+        center,
+        axis: [1.0, 0.0, 0.0],
+        reference: [0.0, 0.0, 1.0],
+        radius,
+        start: a,
+        end: b,
+    };
+    let arc = |center: [f64; 3], a: f64, b: f64| about_x(center, 25.0, a, b);
+    let lens = |center: [f64; 3], a: f64, b: f64| about_x(center, 125.0, a, b);
+    let tip = det::atan2(0.8, 0.6);
+    let windows = [
+        vec![
+            arc([-40.0, 30.0, 160.0], -PI / 2.0, PI / 2.0),
+            Profile::Line {
+                start: [-40.0, 5.0, 160.0],
+                end: [-40.0, 5.0, 60.0],
+            },
+            arc([-40.0, 30.0, 60.0], PI / 2.0, 1.5 * PI),
+            Profile::Line {
+                start: [-40.0, 55.0, 60.0],
+                end: [-40.0, 55.0, 160.0],
+            },
+        ],
+        vec![
+            lens([-40.0, 130.0, 110.0], tip, PI - tip),
+            lens([-40.0, -70.0, 110.0], PI + tip, 2.0 * PI - tip),
+        ],
+    ];
+    for profile in windows {
+        let (sheet, chain) = tube_window(&profile);
+        let rim = FillRim {
+            body: &sheet,
+            chain,
+            holes: Vec::new(),
+            order: 2,
+            orders: Vec::new(),
+            pins: Vec::new(),
+            marks: Vec::new(),
+            classes: Vec::new(),
+            spans: 3,
+            degree: 3,
+        };
+        let filled = filled_sheet(&rim).unwrap();
+        assert_eq!(filled.start.plan.spans, 3);
+        let sides: Vec<(usize, Side, usize)> = filled
+            .sheet
+            .seams
+            .iter()
+            .map(|s| (s.chart, s.side, 1))
+            .collect();
+        let bands: Vec<RunBand> = sides
+            .iter()
+            .map(|&(c, s, k)| (c, s, k, BAND_DEFAULT))
+            .collect();
+        let (ruled, report) = filled
+            .cage
+            .attach_rule_banded(&sides, &bands)
+            .unwrap_or_else(|e| panic!("the rule for the bands: {e}"));
+        assert_eq!(
+            report.round_star.len(),
+            4,
+            "one ring split round each star point"
+        );
+        ruled.banded_on(&sides, &bands).unwrap();
+    }
+}
+
+/// A window cut in a tube of radius 25 about z by a bar across x of the given profile (the windows
+/// of `tspline_fill`'s curved-faces test), as a sheet: the tube's face round the window, and the
+/// window's rim.
+fn tube_window(profile: &[Profile]) -> (Body, Vec<(usize, bool)>) {
+    use crate::boolean::{boolean, BooleanOp};
+    use crate::tspline_fill::rim_loops;
+    let bar = extrude(
+        profile,
+        [1.0, 0.0, 0.0],
+        80.0,
+        0.0,
+        DraftCorner::Round,
+        true,
+    )
+    .unwrap();
+    let tube = crate::body::make_cylinder([0.0; 3], 25.0, 220.0).unwrap();
+    let cut = boolean(tube, bar, BooleanOp::Subtract).unwrap().unwrap();
+    let (rec, order) = cut.to_record().unwrap();
+    let keep = |p: [f64; 3]| p[1] > 0.0 && p[2] > 20.0 && p[2] < 200.0;
+    let face = (0..rec.faces.len())
+        .find(|&f| {
+            matches!(&rec.faces[f].surface, Surface::Cylinder { frame, .. } if frame.x_axis[2].abs() < 1e-9 && frame.y_axis[2].abs() < 1e-9)
+                && rec.faces[f].loops.iter().any(|l| match l {
+                    Loop::Edges { edges } => edges.iter().any(|u| {
+                        rec.edges[u.edge as usize]
+                            .vertices
+                            .iter()
+                            .any(|&v| keep(rec.vertices[v as usize].point))
+                    }),
+                    Loop::Vertex { .. } => false,
+                })
+        })
+        .unwrap();
+    let tolerance = cut.tolerance().unwrap();
+    let (sheet, _) = crate::offset::offset_surface(&cut, &order, &[face], 0.0, tolerance).unwrap();
+    let srec = sheet.to_record().unwrap().0;
+    let window: Vec<usize> = (0..srec.edges.len())
+        .filter(|&e| {
+            srec.edges[e]
+                .vertices
+                .iter()
+                .all(|&v| keep(srec.vertices[v as usize].point))
+        })
+        .collect();
+    let chain = rim_loops(&srec, &window).unwrap().rim;
+    (sheet, chain)
+}
+
+/// The stadium window of [`tube_window`] (two straight sides along the tube's rulings, each running
+/// on smoothly into a half circle) filled at G1: its thin bands, beside the line-arc vertices, should
+/// bend no tighter than the other curved windows' bands do (0.95 to 5.6 mm), a tenth of a
+/// millimetre the floor asserted. Ignored: the band still creases there (0.027 mm at the report's
+/// stations; cause under investigation, see `tspline-thin-continuity-band-design.md`, Known limit),
+/// and the owner keeps the thin band in fills meanwhile. With the lean kept at those vertices the
+/// band bent to 0.002 mm (`targets` notes, No lean at a smooth vertex).
+#[test]
+#[ignore = "G1 thin band on a Fill whose rim joins a line and an arc creases (0.027 mm; cause under investigation, see tspline-thin-continuity-band-design.md)"]
+fn a_thin_band_on_a_filled_stadium_bends_no_tighter_than_a_tenth_of_a_millimetre() {
+    use crate::tspline_fill::{filled_sheet, FillRim};
+    crate::test_corpus::rig_fixes();
+    let arc = |center: [f64; 3], a: f64, b: f64| Profile::Arc {
+        center,
+        axis: [1.0, 0.0, 0.0],
+        reference: [0.0, 0.0, 1.0],
+        radius: 25.0,
+        start: a,
+        end: b,
+    };
+    let stadium = [
+        arc([-40.0, 30.0, 160.0], -PI / 2.0, PI / 2.0),
+        Profile::Line {
+            start: [-40.0, 5.0, 160.0],
+            end: [-40.0, 5.0, 60.0],
+        },
+        arc([-40.0, 30.0, 60.0], PI / 2.0, 1.5 * PI),
+        Profile::Line {
+            start: [-40.0, 55.0, 60.0],
+            end: [-40.0, 55.0, 160.0],
+        },
+    ];
+    let (sheet, chain) = tube_window(&stadium);
+    let rim = FillRim {
+        body: &sheet,
+        chain,
+        holes: Vec::new(),
+        order: 1,
+        orders: Vec::new(),
+        pins: Vec::new(),
+        marks: Vec::new(),
+        classes: Vec::new(),
+        spans: 3,
+        degree: 3,
+    };
+    let g1 = filled_sheet(&rim).unwrap();
+    for seam in &g1.sheet.seams {
+        let radius = seam.band.as_ref().and_then(|b| b.radius);
+        assert!(
+            radius.is_some_and(|r| r > 0.1),
+            "the stadium's band: {radius:?}"
+        );
     }
 }
 
@@ -1449,7 +1735,7 @@ fn a_side_through_a_turned_join_attaches_exactly() {
             chain: vec![(e, runs)],
             pins: Vec::new(),
         };
-        let out = attached_sheet_on(&ts, &[(1, tie)]).unwrap();
+        let out = spread_on(&ts, &[(1, tie)]).unwrap();
         let seam = &out.seams[0];
         assert_eq!((seam.chart, seam.side), (0, Side::T0), "named by chart 0");
         assert!(seam.exact, "G{order}: {seam:?}");
@@ -1492,7 +1778,7 @@ fn run_strips_of(
     order: usize,
 ) -> (&SheetFace, &SheetFace) {
     let cores: usize = out
-        .cage
+        .banded
         .attached_pieces_on(&[(chart, side, order)], &[])
         .unwrap()
         .iter()
@@ -1508,8 +1794,23 @@ fn run_strips_of(
 /// `u = 6 · L₁/(L₁ + L₂) ≈ 3 + 5 · 10⁻¹²`, inside chart 1's part in the run's parameter but on its
 /// end in chart 1's values. The vertex is taken as the join, so every target piece is one face (no
 /// `Internal` count mismatch), the strips are one per chart, and G0 holds.
+///
+/// Likewise a vertex placed by arc length within that placement's own accuracy of a chart's line is
+/// put on the line (`chain::split_reach`, `TSpline::onto_line`). The case: a round island in a
+/// pocket (two half circles from 45°), filled as a ring with corners marked at its top and bottom
+/// (`tspline_fill`'s marks, which cut its circle there), at G0. The island's side is a closed run of
+/// four charts; three of its vertices are stops, and the fourth, between two of them, falls at
+/// three quarters of their arc in exact arithmetic, on chart 1's line 3, but 3.000000000000001 as
+/// placed. Cut there, the strip had a span a rounding wide and the sheet was refused ("the knot
+/// vector is not valid here", from the products of the face's weight); on the line it builds, no
+/// face a rounding wide. And a triangle tube's side cut a quarter along, the cut vertex given as
+/// straight (passed inside a side of the fan, between two pieces of one edge on one wall face),
+/// builds at G0.
 #[test]
 fn a_chain_vertex_within_rounding_of_a_join_is_the_join() {
+    use crate::boolean::{boolean, BooleanOp};
+    use crate::tspline_fill::{filled_sheet, rim_loops, FillRim, RimMark};
+    use solidcore_nurbs::layout::Class;
     crate::test_corpus::rig_fixes();
     let lines = [-1.0, 0.0, 1.0, 2.0, 3.0];
     let far: Vec<f64> = (0..5).map(|k| 1e6 + f64::from(k)).collect();
@@ -1550,6 +1851,156 @@ fn a_chain_vertex_within_rounding_of_a_join_is_the_join() {
     );
     assert_eq!(second.rect[0][0], 1e6, "chart 1's strip from the join");
     assert_pairs(&out);
+
+    // a vertex a rounding off a chart line is the line: the marked island
+    let island: Vec<Profile> = [PI / 4.0, PI / 4.0 + PI]
+        .map(|a| Profile::Arc {
+            center: [20.0, 20.0, 20.0],
+            axis: [0.0, 0.0, 1.0],
+            reference: [1.0, 0.0, 0.0],
+            radius: 5.0,
+            start: a,
+            end: a + PI,
+        })
+        .to_vec();
+    let block = make_box([0.0; 3], [40.0, 40.0, 20.0]).unwrap();
+    let pocket = make_box([10.0, 10.0, 10.0], [20.0, 20.0, 20.0]).unwrap();
+    let pocketed = boolean(block, pocket, BooleanOp::Subtract)
+        .unwrap()
+        .unwrap();
+    let prism = extrude(
+        &island,
+        [0.0, 0.0, -1.0],
+        15.0,
+        0.0,
+        DraftCorner::Round,
+        true,
+    )
+    .unwrap();
+    let body = boolean(pocketed, prism, BooleanOp::Union).unwrap().unwrap();
+    let (rec, order) = body.to_record().unwrap();
+    let inside = |x: f64| (10.0 - 1e-9..=30.0 + 1e-9).contains(&x);
+    let picked: Vec<usize> = (0..rec.edges.len())
+        .filter(|&e| {
+            rec.edges[e].vertices.iter().all(|&v| {
+                let p = rec.vertices[v as usize].point;
+                (p[2] - 20.0).abs() < 1e-9 && inside(p[0]) && inside(p[1])
+            })
+        })
+        .collect();
+    let loops = rim_loops(&rec, &picked).unwrap();
+    let nearest = |p: [f64; 3]| {
+        loops.holes[0]
+            .iter()
+            .map(|&(e, _)| {
+                let d = body.edge_closest_point(&order, e, p).unwrap().unwrap();
+                (d.distance, e)
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .unwrap()
+            .1
+    };
+    let marks: Vec<RimMark> = [[20.0, 25.0, 20.0], [20.0, 15.0, 20.0]]
+        .map(|at| RimMark {
+            edge: nearest(at),
+            at,
+            class: Class::Corner,
+        })
+        .to_vec();
+    let fill_rim = |body, chain, holes, marks, classes| FillRim {
+        body,
+        chain,
+        holes,
+        order: 0,
+        orders: Vec::new(),
+        pins: Vec::new(),
+        marks,
+        classes,
+        spans: 2,
+        degree: 3,
+    };
+    let filled = filled_sheet(&fill_rim(
+        &body,
+        loops.rim.clone(),
+        loops.holes.clone(),
+        marks,
+        Vec::new(),
+    ))
+    .unwrap_or_else(|e| panic!("the marked island does not fill: {e}"));
+    let thinnest = filled
+        .sheet
+        .faces
+        .iter()
+        .map(|f| (f.rect[0][1] - f.rect[0][0]).min(f.rect[1][1] - f.rect[1][0]))
+        .fold(f64::INFINITY, f64::min);
+    assert!(thinnest > 1e-9, "a face {thinnest} wide");
+
+    // a triangle tube's side cut a quarter along, the cut a straight vertex inside a side
+    let h = 10.0 * 3f64.sqrt();
+    let corners = [[-10.0, 0.0], [10.0, 0.0], [0.0, h]];
+    let profile: Vec<Profile> = (0..3)
+        .map(|i| {
+            let ([x0, y0], [x1, y1]) = (corners[i], corners[(i + 1) % 3]);
+            Profile::Line {
+                start: [x0, y0, 0.0],
+                end: [x1, y1, 0.0],
+            }
+        })
+        .collect();
+    let tube = extrude(
+        &profile,
+        [0.0, 0.0, -1.0],
+        10.0,
+        0.0,
+        DraftCorner::Round,
+        false,
+    )
+    .unwrap();
+    let (rec, order) = tube.to_record().unwrap();
+    let bottom = (0..rec.edges.len())
+        .find(|&e| {
+            rec.edges[e].vertices.iter().all(|&v| {
+                let p = rec.vertices[v as usize].point;
+                p[2].abs() < 1e-9 && p[1].abs() < 1e-9
+            })
+        })
+        .unwrap();
+    let cut = crate::trim::EdgeCut {
+        edge: bottom,
+        at: crate::trim::CutAt::Point([-5.0, 0.0, 0.0]),
+    };
+    let (cut, _) = crate::trim::split_edges(&tube, &order, &[cut])
+        .unwrap()
+        .split
+        .unwrap();
+    let rec = cut.to_record().unwrap().0;
+    let top: Vec<usize> = (0..rec.edges.len())
+        .filter(|&e| {
+            rec.edges[e]
+                .vertices
+                .iter()
+                .all(|&v| rec.vertices[v as usize].point[2] > -5.0)
+        })
+        .collect();
+    let chain = rim_loops(&rec, &top).unwrap().rim;
+    let quarter = chain
+        .iter()
+        .position(|&(e, along)| {
+            let [a, b] = rec.edges[e].vertices;
+            let p = rec.vertices[if along { a } else { b } as usize].point;
+            (p[0] + 5.0).abs() < 1e-9 && p[1].abs() < 1e-9
+        })
+        .unwrap();
+    let rim = fill_rim(
+        &cut,
+        chain,
+        Vec::new(),
+        Vec::new(),
+        vec![(quarter, Class::Straight)],
+    );
+    let filled = filled_sheet(&rim)
+        .unwrap_or_else(|e| panic!("the triangle's straight cut does not fill: {e}"));
+    assert!(filled.sheet.seams.iter().all(|s| s.gap < 1e-9));
 }
 
 /// M3c end to end: a pentagon of 4 spans with the square at vertex `k` split (kite `k − 1`'s corner
@@ -2367,9 +2818,12 @@ fn symmetric_measured(net: &Net, thickness: f64) -> (bool, String) {
 /// offset for the export to fit ([`symmetric_measured`]), and by 0.4 mm one way, along its normals
 /// and against them, into a valid solid none of whose faces fails SMLib's internal pole test
 /// ([`one_sided_measured`]), and so must every face the owner's own tie raises (`TSpline2`: the flat hexagon at Curvature to the top half of the split pipe, whose
-/// end arc has a knot inside it). The message (printed with `--nocapture`, and on failure) lists
-/// every face's degrees, whether it is rational, how it thickened and what that cost, where
-/// ([`thicken_measured`]).
+/// end arc has a knot inside it). All of that spread, the cage's own reach. With a thin band of
+/// half the first cell on both sides (thin band design, B3; at Curvature a side's choice) each
+/// side reports its band's width and tightest radius,
+/// and every face the attachment raised thickens by half the least radius reported. The message
+/// (printed with `--nocapture`, and on failure) lists every face's degrees, whether it is rational,
+/// how it thickened and what that cost, where ([`thicken_measured`]), and each band's report.
 #[test]
 fn a_sheet_with_a_corner_beside_a_pipe_arc_at_curvature_thickens() {
     crate::session::set_thread_fixes(solidcore::kernel::UpstreamFixes::NAMES.iter().copied())
@@ -2452,8 +2906,8 @@ fn a_sheet_with_a_corner_beside_a_pipe_arc_at_curvature_thickens() {
             },
         ),
     ];
-    let out =
-        attached_sheet_on(&ts, &ties).unwrap_or_else(|e| panic!("the sheet does not build: {e}"));
+    // the cage's own reach first: the thicknesses below are the owner's, for the corner as spread
+    let out = spread_on(&ts, &ties).unwrap_or_else(|e| panic!("the sheet does not build: {e}"));
     let mut lines = Vec::new();
     let mut fine = true;
     // the rational face of the most coefficients, for the owner's worst case below
@@ -2533,7 +2987,7 @@ fn a_sheet_with_a_corner_beside_a_pipe_arc_at_curvature_thickens() {
             chain: chain.clone(),
             pins: Vec::new(),
         };
-        match attached_sheet_on(&ts, &[(0, tie)]) {
+        match spread_on(&ts, &[(0, tie)]) {
             Ok(owner) => {
                 for (i, f) in owner.faces.iter().enumerate() {
                     let net = face_net(f);
@@ -2565,6 +3019,53 @@ fn a_sheet_with_a_corner_beside_a_pipe_arc_at_curvature_thickens() {
     } else {
         fine = false;
         lines.push("  no top half".to_string());
+    }
+    // B3, a thin band of half the first cell on both sides (pinned: at Curvature the default is
+    // spread, and this is the band at Curvature that bends tightly): each reports its width and, from exact
+    // derivatives at stations, its tightest radius, and no floor refuses a tight one (the owner's
+    // decision); the side at Curvature beside the arc bends, so a radius is reported. Every face the
+    // attachment raised (its degrees above the cage's bicubic: the strips and the corner face, all
+    // inside the bands) thickens by half the least radius reported: the report is measured at
+    // stations, so it bounds the true least radius only up to its sampling, and the half is this
+    // test's margin for that.
+    lines.push("the thin bands:".to_string());
+    let tied: Vec<(usize, Tied<'_>)> = ties
+        .iter()
+        .map(|(c, t)| (*c, Tied::Edges(t.clone())))
+        .collect();
+    let thin = attached_sheet_banded(&ts, &tied, &[], &[], &[Band::Thin(BAND_DEFAULT); 2])
+        .unwrap_or_else(|e| panic!("the sheet with thin bands does not build: {e}"));
+    let mut least = f64::INFINITY;
+    for seam in &thin.seams {
+        let Some(band) = &seam.band else {
+            fine = false;
+            lines.push(format!("  side {:?}: no band", seam.side));
+            continue;
+        };
+        lines.push(format!(
+            "  side {:?}: {} of the first cell, {:?} mm wide, tightest radius {:?}",
+            seam.side, band.fraction, band.width, band.radius
+        ));
+        fine &=
+            band.fraction == BAND_DEFAULT && 0.0 < band.width[0] && band.width[0] <= band.width[1];
+        if let Some(r) = band.radius {
+            least = least.min(r);
+        }
+    }
+    fine &= least.is_finite();
+    let allowance = least / 2.0;
+    for (i, f) in thin.faces.iter().enumerate() {
+        let net = face_net(f);
+        let (p, q) = net.degrees();
+        if (p, q) == (3, 3) {
+            continue;
+        }
+        let (thickens, line) = thicken_measured(&net, allowance);
+        fine &= thickens;
+        lines.push(format!(
+            "  face {i} over {:?}: degrees ({p}, {q}), by half the least radius, {allowance}: {line}",
+            f.rect
+        ));
     }
     // (with --nocapture: what each face's thicken cost, and where)
     println!("the sheet's faces thickened by 0.5:\n{}", lines.join("\n"));

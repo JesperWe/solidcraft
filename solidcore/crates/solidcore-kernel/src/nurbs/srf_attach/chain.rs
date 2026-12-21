@@ -318,6 +318,22 @@ pub fn split_points(curves: &[&Curve], range: [f64; 2]) -> Result<Vec<f64>> {
     Ok(out)
 }
 
+/// How far [`split_points`] and [`split_points_pinned`] may put a vertex from where exact arc
+/// lengths would on a side's `range`: `2 ARC_TOL (hi - lo)`. Each length is integrated to a
+/// relative [`ARC_TOL`], so a stretch's running length over its total, the share a vertex takes,
+/// is off by at most `2 ARC_TOL` of itself to first order, and the vertex by at most that of the
+/// interval between its stops, which lies in `range`. Within it any place is as good: a caller
+/// may put a vertex there on a line of its cage, and so never cut a face a rounding from one.
+///
+/// Refused: a range that is empty or not finite.
+pub fn split_reach(range: [f64; 2]) -> Result<f64> {
+    let [lo, hi] = range;
+    if !(lo.is_finite() && hi.is_finite() && lo < hi) {
+        return Err(invalid("an empty or unbounded range for a side"));
+    }
+    Ok(2.0 * ARC_TOL * (hi - lo))
+}
+
 /// [`split_points`] with stops: `pins` are `(k, u)`, the chain's vertex `k` (0 its start, the
 /// curves' count its end) pinned to the side's parameter `u`, and each curve between two
 /// consecutive stops (the side's ends among them) gets a share of their interval proportional to

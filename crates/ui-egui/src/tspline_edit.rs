@@ -97,6 +97,8 @@ const EDGE_MARK: f32 = 4.5;
 /// The commands that tie a side to edges, untie it, and pin the face an edge continues.
 const ATTACH: &str = "surface.tspline.attach";
 const DETACH: &str = "surface.tspline.detach";
+const BAND: &str = "surface.tspline.band";
+const MARK: &str = "surface.tspline.mark";
 const CONTINUE: &str = "surface.tspline.continue";
 /// The command that gives one edge of an attached chain its own continuity.
 const EDGE_ORDER: &str = "surface.tspline.edge_order";
@@ -267,6 +269,29 @@ pub struct Net {
     attachable_sketches: Option<BTreeSet<u64>>,
     /// Each point's weight, as the net gives them.
     weights: Vec<f64>,
+    /// Each attached side's continuity band, at Tangent or Curvature.
+    bands: Vec<NetBand>,
+    /// A fill's layout markers: its corners (squares) and split points (ticks), as built.
+    fill_corners: Vec<Vec3>,
+    fill_ticks: Vec<Vec3>,
+    /// A fill's marks on its rim, each a point and whether it makes a corner (else straight).
+    fill_marks: Vec<(Vec3, bool)>,
+}
+
+/// An attached side's continuity band as the net lists it (the thin band design).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct NetBand {
+    side: SheetSide,
+    /// A thin band's fraction of the first cell; `None` for Spread.
+    fraction: Option<f64>,
+    /// Whether the side was given its band, rather than taking its order's own.
+    own: bool,
+    /// A thin band's least and most width as built (mm).
+    width: Option<[f64; 2]>,
+    /// A thin band's tightest radius as built (mm); `None` where it is flat.
+    radius: Option<f64>,
+    /// A thin band's inner edge on the sheet, along the side.
+    inner: Vec<Vec3>,
 }
 
 impl Net {
@@ -483,6 +508,23 @@ fn refresh(app: &SolveApp, e: &mut Edit) {
         attachable: Some(n.attachable.into_iter().collect()),
         attachable_sketches: Some(n.attachable_sketches.into_iter().collect()),
         weights: n.weights,
+        bands: n
+            .bands
+            .iter()
+            .filter_map(|b| {
+                Some(NetBand {
+                    side: (b.chart, Side::parse(&b.side)?),
+                    fraction: b.fraction,
+                    own: b.own,
+                    width: b.width_mm,
+                    radius: b.radius_mm,
+                    inner: b.inner.iter().map(|p| v(*p)).collect(),
+                })
+            })
+            .collect(),
+        fill_corners: n.fill_layout.as_ref().map(|l| l.corners.iter().map(|p| v(*p)).collect()).unwrap_or_default(),
+        fill_ticks: n.fill_layout.as_ref().map(|l| l.split_points.iter().map(|p| v(*p)).collect()).unwrap_or_default(),
+        fill_marks: n.fill_marks.iter().map(|m| (v(m.at), m.class == "corner")).collect(),
     };
     if net.points.len() != e.net.points.len() || net.lines.len() != e.net.lines.len() || net.squares.len() != e.net.squares.len() {
         e.points.clear();
@@ -950,6 +992,8 @@ pub(crate) fn canvas(app: &mut SolveApp, ui: &mut egui::Ui, painter: &egui::Pain
         crate::scenario::publish_handle(&format!("tspline:flip:{k}"), tip);
     }
     chain_edge_marks(app, ui, painter, proj, e, hover);
+    band_strips(app, ui, painter, proj, e);
+    let marked = fill_markers(app, ui, painter, proj, e);
     later_tip(app, ui, painter, e);
     let feature = e.feature;
     weight_rings(app, ui, painter, proj, d);
@@ -974,6 +1018,64 @@ pub(crate) fn canvas(app: &mut SolveApp, ui: &mut egui::Ui, painter: &egui::Pain
     {
         app.set_status(crate::friendly_error("surface.tspline.move_points", &error), true);
     }
+    if let Some(params) = marked
+        && let Err(error) = app.run(MARK, params)
+    {
+        app.set_status(crate::friendly_error(MARK, &error), true);
+    }
+}
+
+/// A fill's marker under screen point `p`: a mark (its point and whether it makes a corner), else
+/// a layout corner's square, else a split point's tick, each with what a click asks
+/// `surface.tspline.mark` for there: a mark cycles corner → straight → none, a corner's square
+/// becomes straight, a tick becomes a corner.
+fn fill_marker_at(e: &Edit, proj: &Proj, p: Pos2) -> Option<(Vec3, &'static str)> {
+    let near = |c: Vec3| screen(proj, c).is_some_and(|s| (s - p).length() <= FILL_MARK + 3.0);
+    if let Some(&(at, corner)) = e.net.fill_marks.iter().find(|(m, _)| near(*m)) {
+        return Some((at, if corner { "straight" } else { "none" }));
+    }
+    if let Some(&at) = e.net.fill_corners.iter().find(|c| near(**c)) {
+        return Some((at, "straight"));
+    }
+    e.net.fill_ticks.iter().find(|c| near(**c)).map(|&at| (at, "corner"))
+}
+
+/// The half-size of a fill's layout markers in the cage editor (screen points).
+const FILL_MARK: f32 = 4.0;
+
+/// A fill's layout markers in the cage editor: its corners as squares, its split points as ticks,
+/// its marks as dots (a corner filled, a straight one hollow); a click on one gives the mark
+/// command's parameters ([`fill_marker_at`]).
+fn fill_markers(app: &SolveApp, ui: &egui::Ui, painter: &egui::Painter, proj: &Proj, e: &Edit) -> Option<Value> {
+    let t = Tokens::get();
+    let r = FILL_MARK;
+    for (n, c) in e.net.fill_corners.iter().enumerate() {
+        let Some(at) = screen(proj, *c) else { continue };
+        let square = vec![at + egui::vec2(-r, -r), at + egui::vec2(r, -r), at + egui::vec2(r, r), at + egui::vec2(-r, r)];
+        painter.add(Shape::convex_polygon(square, t.surface_accent, Stroke::new(1.0, t.viewport_top)));
+        crate::scenario::publish_handle(&format!("tspline:fill_corner:{n}"), at);
+    }
+    for (n, c) in e.net.fill_ticks.iter().enumerate() {
+        let Some(at) = screen(proj, *c) else { continue };
+        painter.line_segment([at + egui::vec2(-r, r), at + egui::vec2(r, -r)], Stroke::new(2.0, t.surface_accent));
+        crate::scenario::publish_handle(&format!("tspline:fill_tick:{n}"), at);
+    }
+    for (n, (m, corner)) in e.net.fill_marks.iter().enumerate() {
+        let Some(at) = screen(proj, *m) else { continue };
+        if *corner {
+            painter.circle(at, r, t.sel_vertex, Stroke::new(1.0, t.viewport_top));
+        } else {
+            painter.circle_stroke(at, r, Stroke::new(1.5, t.sel_vertex));
+        }
+        crate::scenario::publish_handle(&format!("tspline:fill_mark:{n}"), at);
+    }
+    let pointer = ui.input(|i| i.pointer.hover_pos());
+    if pointer.and_then(|p| fill_marker_at(e, proj, p)).is_some() && !ui.input(|i| i.pointer.any_down()) {
+        pointer_tip(ui, painter, egui::Id::unique("sc_tspline_fill_mark_tip"), "tspline:fill_mark_tip", tr!(app, "ui.tspline.mark_tip").to_string());
+    }
+    let clicked = ui.input(|i| i.pointer.primary_clicked().then(|| i.pointer.interact_pos()).flatten())?;
+    let (at, word) = fill_marker_at(e, proj, clicked)?;
+    Some(json!({"feature": e.feature, "at": [at.x, at.y, at.z], "as": word}))
 }
 
 /// The attached chains' edge markers: a small diamond at each edge's middle, filled where the edge
@@ -1059,7 +1161,7 @@ pub(crate) fn owns_pointer(app: &SolveApp, proj: &Proj, p: Pos2) -> bool {
         return true;
     }
     let on_triad = triad(app, d).is_some_and(|t| crate::gizmo::contains_pointer(proj, &t, p));
-    !on_triad && ring_under(e, proj, p).is_some()
+    !on_triad && (ring_under(e, proj, p).is_some() || fill_marker_at(e, proj, p).is_some())
 }
 
 /// A hatched ring round `centre` of radius `r`: short slanted strokes across a band [`RING_BAND`]
@@ -1316,6 +1418,87 @@ fn level_rows(app: &SolveApp, prefix: &str, levels: &[usize], current: Option<us
         .collect()
 }
 
+/// The thin bands Continuity Band offers, by their fraction of the first cell, widest first.
+const BAND_ROWS: [(f64, &str); 3] = [(0.5, "ui.tspline.band_thin_half"), (0.25, "ui.tspline.band_thin_quarter"), (0.1, "ui.tspline.band_thin_tenth")];
+
+/// Continuity Band ▸ its rows: the side's order's own, each thin width, and Spread; the band the
+/// side has checked (its order's own when it was given none).
+fn band_rows(app: &SolveApp, band: &NetBand) -> Vec<crate::ui_kit::Item> {
+    let radio = |row: crate::ui_kit::Item, on: bool| {
+        let mut row = row.checked(on);
+        row.radio = true;
+        row
+    };
+    let mut rows = vec![radio(
+        crate::context_menu::act("ui.tsplineBandOrder", tr!(app, "ui.tspline.band_order"), "continuity").with(json!({"band": null})),
+        !band.own,
+    )];
+    for (f, id) in BAND_ROWS {
+        let on = band.own && band.fraction.is_some_and(|g| (g - f).abs() < 1e-12);
+        rows.push(radio(
+            crate::context_menu::act(&format!("ui.tsplineBandThin{}", (f * 100.0).round() as u32), app.tr_by_id(id), "continuity")
+                .with(json!({"band": f})),
+            on,
+        ));
+    }
+    rows.push(radio(
+        crate::context_menu::act("ui.tsplineBandSpread", tr!(app, "ui.tspline.band_spread"), "continuity").with(json!({"band": "spread"})),
+        band.own && band.fraction.is_none(),
+    ));
+    rows
+}
+
+/// Continuity Band ▸ a row: the picked side's band, as the row carries it (a fraction, `"spread"`,
+/// or null for its order's own).
+pub(crate) fn set_band(app: &mut SolveApp, p: &Value) {
+    let Some(e) = app.dialog.as_ref().and_then(edit) else { return };
+    let Some(side) = picked_side(e) else { return };
+    let mut params = json!({"feature": e.feature, "band": p.get("band").cloned().unwrap_or(Value::Null)});
+    side_params(&mut params, side);
+    run(app, BAND, params);
+}
+
+/// Each thin band on the canvas: its inner edge as a tinted strip along the side (the band lies
+/// between it and the side), and, hovered, its width and its tightest bend in the design's unit.
+fn band_strips(app: &SolveApp, ui: &egui::Ui, painter: &egui::Painter, proj: &Proj, e: &Edit) {
+    let t = Tokens::get();
+    let pointer = ui.input(|i| i.pointer.hover_pos());
+    let mut tip: Option<String> = None;
+    for (n, b) in e.net.bands.iter().enumerate() {
+        let line: Vec<Pos2> = b.inner.iter().filter_map(|p| screen(proj, *p)).collect();
+        if line.len() < 2 || line.len() != b.inner.len() {
+            continue;
+        }
+        painter.add(Shape::line(line.clone(), Stroke::new(BAND_STRIP, t.surface_accent.gamma_multiply(0.35))));
+        painter.add(Shape::line(line.clone(), Stroke::new(1.5, t.surface_accent)));
+        if let Some(mid) = line.get(line.len() / 2) {
+            crate::scenario::publish_handle(&format!("tspline:band:{n}"), *mid);
+        }
+        let near = pointer.is_some_and(|p| line.windows(2).any(|w| matches!(w, [a, z] if near_segment(p, *a, *z) <= BAND_STRIP)));
+        if near && let Some([_, most]) = b.width {
+            let doc = &app.session.doc;
+            let width = crate::length_input::shown(doc, most);
+            tip = Some(match b.radius {
+                Some(r) => tr!(app, "ui.tspline.band_report", width = &width, radius = &crate::length_input::shown(doc, r)).to_string(),
+                None => tr!(app, "ui.tspline.band_report_flat", width = &width).to_string(),
+            });
+        }
+    }
+    if let Some(tip) = tip.filter(|_| !ui.input(|i| i.pointer.any_down())) {
+        pointer_tip(ui, painter, egui::Id::unique("sc_tspline_band_tip"), "tspline:band_tip", tip);
+    }
+}
+
+/// How wide a thin band's strip is drawn along its inner edge, and how near the pointer must be to
+/// read its tooltip (screen points).
+const BAND_STRIP: f32 = 6.0;
+
+/// The screen distance from `p` to the segment `a`–`z` (the kernel's
+/// [`pixel_segment_distance`](solidcraft_kernel::form_maths::pixel_segment_distance)).
+fn near_segment(p: Pos2, a: Pos2, z: Pos2) -> f32 {
+    solidcraft_kernel::form_maths::pixel_segment_distance(p.into(), a.into(), z.into())
+}
+
 /// The cage's menu; on a flip widget, the widget's.
 pub(crate) fn menu_items(app: &SolveApp) -> Vec<crate::ui_kit::Item> {
     let Some(e) = app.dialog.as_ref().and_then(edit) else { return Vec::new() };
@@ -1379,6 +1562,10 @@ pub(crate) fn menu_items(app: &SolveApp) -> Vec<crate::ui_kit::Item> {
                     "continuity",
                     level_rows(app, "ui.tsplineContinuityG", &offered_levels(&e.net, side, Some(level)), Some(level), touch_only.as_deref()),
                 ));
+                // At Tangent and Curvature: how far the change of tangent reaches, its own checked.
+                if let Some(band) = e.net.bands.iter().find(|b| b.side == side) {
+                    v.push(Item::submenu("ui.tsplineBand", tr!(app, "ui.tspline.band"), "continuity", band_rows(app, band)));
+                }
                 v.push(act("ui.tsplineDetach", tr!(app, "ui.tspline.detach_side"), "surface_unstitch"));
             }
         }

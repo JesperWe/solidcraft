@@ -74,14 +74,15 @@ use solidcore_record::Vec3 as PlainVec3;
 
 use super::join::{sewn_replaced, FillBody, RimLoops};
 use super::{
-    cage_err, cancelled, declined, laid_out_on, partials_on, pass_one, pass_two, place_param,
-    pole_at, rim_jets, same_atlas, ties_of, uv_on, FillRim, FillStart, Filled, Laid, Link, ON_CAGE,
+    banded_sheet, cage_err, cancelled, declined, laid_out_on, partials_on, pass_one, pass_two,
+    place_param, pole_at, rim_jets, rule_of, same_atlas, ties_of, uv_on, FillRim, FillStart,
+    Filled, Laid, Link, ON_CAGE,
 };
 use crate::body::Body;
 use crate::pcurve;
 use crate::query::Query;
 use crate::tangent::edges_smooth_ordered;
-use crate::tspline_attach::{attached_sheet_ordered, EdgeOrders, TieLayout};
+use crate::tspline_attach::{EdgeOrders, TieLayout};
 use crate::{Error, Result};
 
 /// A face to replace (module notes).
@@ -282,6 +283,7 @@ fn read<'a>(rf: &ReplaceFace<'a>) -> Result<Read<'a>> {
             .filter(|&(_, o)| o != 0)
             .collect(),
         pins,
+        marks: Vec::new(),
         classes: Vec::new(),
         spans: rf.spans,
         degree: rf.degree,
@@ -475,11 +477,11 @@ pub fn replace_on(rf: &ReplaceFace<'_>, cage: Option<&TSpline>) -> Result<Replac
         let orders: Vec<EdgeOrders> = laid.sides.iter().map(|s| s.orders.clone()).collect();
         if let Some(given) = cage {
             same_atlas(&laid.cage, &laid.sides, given)?;
-            let sheet = attached_sheet_ordered(given, &ties, &layouts, &orders)?;
+            let sheet = banded_sheet(given, &ties, &layouts, &orders)?;
             (given.clone(), sheet)
         } else {
             let (fit, _) = fitted(&laid, (start.clone(), roles.clone()), &psi, &query, rf.face)?;
-            let sheet = attached_sheet_ordered(&fit, &ties, &layouts, &orders)?;
+            let sheet = banded_sheet(&fit, &ties, &layouts, &orders)?;
             (fit, sheet)
         }
     };
@@ -489,6 +491,7 @@ pub fn replace_on(rf: &ReplaceFace<'_>, cage: Option<&TSpline>) -> Result<Replac
         record: laid_record,
         plan,
         sides,
+        links,
         ..
     } = laid;
     let filled = Filled {
@@ -498,6 +501,7 @@ pub fn replace_on(rf: &ReplaceFace<'_>, cage: Option<&TSpline>) -> Result<Replac
             cage: start,
             roles,
             sides,
+            links: links.iter().map(|l| (l.edge, l.along)).collect(),
         },
         cage: used,
         sheet,
@@ -524,14 +528,7 @@ pub fn replace_start_on(rf: &ReplaceFace<'_>, cage: &TSpline) -> Result<(TSpline
     let read = read(rf)?;
     let laid = laid_out_on(&read.rim, Some(read.face))?;
     same_atlas(&laid.cage, &laid.sides, cage)?;
-    let ordered: Vec<(usize, Side, usize)> = laid
-        .sides
-        .iter()
-        .map(|s| (s.chart, s.side, s.order))
-        .collect();
-    let (ruled, _) = cage
-        .attach_rule_report(&ordered)
-        .map_err(|e| cage_err(&e))?;
+    let (ruled, _) = rule_of(cage, &laid.sides).map_err(|e| cage_err(&e))?;
     if ruled != *cage {
         return Err(Error::Refused {
             operation: ON_CAGE,

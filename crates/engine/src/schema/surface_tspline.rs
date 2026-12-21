@@ -423,6 +423,72 @@ pub struct TsplineNet {
     /// The sketches whose curves a side may attach to, by feature id: those in the model just
     /// before this feature in the timeline (a sketch made after it is not there yet).
     pub attachable_sketches: Vec<u64>,
+    /// Each attached side's continuity band, the sides at Tangent or Curvature: how far its change
+    /// of tangent reaches, and a thin band's width, tightest radius and inner edge as built.
+    pub bands: Vec<TsplineBand>,
+    /// A fill's layout as built (its corners and split points, for the editor's markers); null for
+    /// a sheet that is not a fill, and where the fill does not build.
+    pub fill_layout: Option<TsplineFillLayout>,
+    /// A fill's marks on its rim, as saved: what `surface.tspline.mark` changes. Empty for a sheet
+    /// that is not a fill.
+    pub fill_marks: Vec<TsplineFillMark>,
+}
+
+/// A mark on a fill's rim, as the net lists it.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct TsplineFillMark {
+    /// Where it is, in world coordinates (mm).
+    pub at: [f64; 3],
+    /// What it makes of its place: corner or straight.
+    #[serde(rename = "as")]
+    pub class: String,
+}
+
+/// An attached side's continuity band, as the net lists it.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct TsplineBand {
+    /// The chart of the side's name, as `attached` names it.
+    pub chart: usize,
+    /// The side, of that chart.
+    pub side: String,
+    /// A thin band's fraction of the first cell; null for Spread (the cage's own reach).
+    pub fraction: Option<f64>,
+    /// Whether the side was given its band (surface.tspline.band); else it takes its order's own
+    /// (thin, half the first cell, at g1; Spread at g2).
+    pub own: bool,
+    /// A thin band's least and most width as built, from the side to its inner edge (mm); null for
+    /// Spread, and where the sheet does not build.
+    pub width_mm: Option<[f64; 2]>,
+    /// A thin band's tightest radius as built (mm); null where it is flat, for Spread, and where the
+    /// sheet does not build.
+    pub radius_mm: Option<f64>,
+    /// A thin band's inner edge on the sheet, in world coordinates (mm), along the side: the strip
+    /// lies between it and the side. Empty for Spread.
+    pub inner: Vec<[f64; 3]>,
+}
+
+/// The words a band is given by.
+fn band_schema(_: &mut SchemaGenerator) -> Schema {
+    json_schema!({"description": "A thin band's fraction of the first cell, 0.1 to 0.5; \"spread\", the cage's own reach; or null, the band the side's order takes (thin, half the first cell, at g1; spread at g2).",
+        "anyOf": [{"type": "number", "minimum": 0.1, "maximum": 0.5}, {"type": "string", "enum": ["spread"]}, {"type": "null"}]})
+}
+
+/// Give an attached side its own continuity band.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct BandParams {
+    /// The T-spline Surface feature, by id or name.
+    pub feature: IdOrName,
+    /// The attached side, at g1 or g2.
+    #[schemars(schema_with = "side_schema")]
+    pub side: String,
+    /// The chart whose side it is (default 0; any chart side of the side of the sheet, as for
+    /// attach).
+    #[serde(default)]
+    pub chart: Option<usize>,
+    /// The band: a fraction of the first cell, `"spread"`, or null for the order's own.
+    #[schemars(schema_with = "band_schema")]
+    pub band: serde_json::Value,
 }
 
 /// An attached side of the cage.
@@ -546,6 +612,12 @@ pub struct FillParams {
     #[serde(default)]
     #[schemars(length(max = MAX_CHAIN_PICKS))]
     pub orders: Option<Vec<FillEdgeOrder>>,
+    /// Marks on the rim's edges, each made a vertex of the layout: `corner` (a corner of the layout;
+    /// where the rim runs on smoothly, a turn of the grid: four on a round hole give a symmetric
+    /// O-grid) or `straight` (a corner of the rim made straight).
+    #[serde(default)]
+    #[schemars(length(max = MAX_CHAIN_PICKS))]
+    pub corners: Option<Vec<FillCorner>>,
     /// The cage squares along each side of a region, 2 to 16 (default 2): more follow the rim
     /// more closely and give more points to shape. The layout may raise it where it needs more.
     #[serde(default)]
@@ -608,6 +680,8 @@ pub struct TsplineFillLayout {
     pub splits: usize,
     /// The split points that lie on a vertex of the rim, in world coordinates (mm).
     pub split_vertices: Vec<[f64; 3]>,
+    /// Every split point, a turn a mark made among them, in world coordinates (mm), in loop order.
+    pub split_points: Vec<[f64; 3]>,
     /// The rim's reflex vertices passed inside a region's side, in world coordinates (mm).
     pub passed_reflex: Vec<[f64; 3]>,
     /// The corners where the fill only touches right at the corner.
@@ -696,4 +770,42 @@ pub struct TsplineReplaceResult {
     pub fill: TsplineFillResult,
     /// How closely the new surface follows the old face.
     pub fit: TsplineReplaceFit,
+}
+
+/// The words a rim mark is given by.
+fn mark_schema(_: &mut SchemaGenerator) -> Schema {
+    json_schema!({"type": "string", "enum": ["corner", "straight"],
+        "description": "corner: a corner of the layout there (where the rim runs on smoothly, a turn of the grid, a split point there); straight: a corner of the rim made straight."})
+}
+
+/// The words a mark command takes: a mark's, or `none` to take one away.
+fn mark_or_none_schema(_: &mut SchemaGenerator) -> Schema {
+    json_schema!({"type": "string", "enum": ["corner", "straight", "none"],
+        "description": "corner: a corner of the layout there (where the rim runs on smoothly, a turn of the grid); straight: a corner of the rim made straight; none: the mark there taken away."})
+}
+
+/// A mark on a fill's rim.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FillCorner {
+    /// A world point on a rim edge (mm): the mark goes at the edge's point nearest it.
+    pub at: Point3,
+    /// What the mark makes of its place.
+    #[serde(rename = "as")]
+    #[schemars(schema_with = "mark_schema")]
+    pub class: String,
+}
+
+/// Add, change or take away a mark on a fill's rim.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct MarkParams {
+    /// The T-spline Surface feature, by id or name: a fill.
+    pub feature: IdOrName,
+    /// A world point on a rim edge (mm): the mark there, or where a new one goes.
+    pub at: Point3,
+    /// What the mark makes of its place, or `none` to take it away.
+    #[serde(rename = "as")]
+    #[schemars(schema_with = "mark_or_none_schema")]
+    pub class: String,
 }

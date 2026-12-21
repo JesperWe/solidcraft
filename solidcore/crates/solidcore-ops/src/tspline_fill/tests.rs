@@ -148,6 +148,7 @@ fn rim<'a>(body: &'a Body, chain: &[(usize, bool)]) -> FillRim<'a> {
         order: 0,
         orders: Vec::new(),
         pins: Vec::new(),
+        marks: Vec::new(),
         classes: Vec::new(),
         spans: 2,
         degree: 3,
@@ -561,7 +562,11 @@ fn sheet_boundary(made: &FillBody, tolerance: f64) -> usize {
 /// attach rule applied (as the app does), the start solved on that cage ([`fill_start_on`]): one
 /// finite start point per cage point, and `start + (absolute − start)` gives each absolute point
 /// back within the two roundings of that sum: with `d = fl(x − s)`, `fl(s + d) − x` is at most
-/// `u|x − s| + u(|x| + u|x − s|) ≤ 2u(|x − s| + |x|)`, `u` the unit roundoff.
+/// `u|x − s| + u(|x| + u|x − s|) ≤ 2u(|x − s| + |x|)`, `u` the unit roundoff. Shaped and edited
+/// at G0 and at G1, where each side has a thin band (thin continuity band design B5): its lines lie
+/// on the cage the sheet is built from (`banded`, more points) and never on the cage saved (the
+/// cage given, point for point), and the edited cage is closed under the rule with those bands
+/// ([`FillStart::run_bands`]), as the attachment closes it.
 #[test]
 fn a_lid_on_a_pocket_rim_fills_the_pocket_solid() {
     crate::test_corpus::rig_fixes();
@@ -659,55 +664,73 @@ fn a_lid_on_a_pocket_rim_fills_the_pocket_solid() {
         (flat - 32000.0).abs() <= 1e-6 * 32000.0,
         "the G1 lid's box: {flat}"
     );
-    // shaped: a free point lifted, filled on with Join
-    let shaped = FillRim {
-        spans: 4,
-        ..rim(&body, &chain)
-    };
-    let plain = filled_sheet(&shaped).unwrap();
-    let free = plain
-        .start
-        .roles
-        .iter()
-        .position(|r| *r == Role::Free)
-        .unwrap();
-    let mut points = plain.cage.points();
-    points[free].z += 1.0;
-    let lifted = with_points(&plain.cage, &points);
-    let bumped = fill_on(&shaped, true, Some(&lifted)).unwrap();
-    assert!(bumped.closed);
-    bumped.body.check_solid().unwrap();
-    let bulged = bumped.body.volume(1e-9).unwrap();
-    assert!(
-        bulged > 32000.0 * (1.0 + 1e-6),
-        "the lifted lid holds {bulged}, the box 32000"
-    );
-    // edited: a middle square split, the attach rule applied, the start solved on it
-    let split = lifted.split_squares(&[[1.5, 1.5]]).unwrap();
-    let sides: Vec<(usize, Side, usize)> = plain
-        .start
-        .sides
-        .iter()
-        .map(|s| (s.chart, s.side, s.order))
-        .collect();
-    let (edited, _) = split.attach_rule_report(&sides).unwrap();
-    assert!(
-        edited.points().len() > lifted.points().len(),
-        "the split added points"
-    );
-    let (start, roles) = fill_start_on(&shaped, &edited).unwrap();
-    let (absolute, starts) = (edited.points(), start.points());
-    assert_eq!(starts.len(), absolute.len());
-    assert_eq!(roles.len(), absolute.len());
-    let u = f64::EPSILON / 2.0;
-    for (a, s) in absolute.iter().zip(&starts) {
-        for (x, y) in [(a.x, s.x), (a.y, s.y), (a.z, s.z)] {
-            assert!(y.is_finite(), "a start point {s:?}");
-            let back = y + (x - y);
-            assert!(
-                (back - x).abs() <= 2.0 * u * ((x - y).abs() + x.abs()),
-                "{y} + ({x} − {y}) = {back}"
-            );
+    // shaped: a free point lifted, filled on with Join; at G0, and at G1 with each side's thin
+    // band (its lines on the sheet's cage, never on the cage saved or given)
+    for order in [0, 1] {
+        let shaped = FillRim {
+            spans: 4,
+            order,
+            ..rim(&body, &chain)
+        };
+        let plain = filled_sheet(&shaped).unwrap();
+        let free = plain
+            .start
+            .roles
+            .iter()
+            .position(|r| *r == Role::Free)
+            .unwrap();
+        let mut points = plain.cage.points();
+        points[free].z += 1.0;
+        let lifted = with_points(&plain.cage, &points);
+        let bumped = fill_on(&shaped, true, Some(&lifted)).unwrap();
+        assert!(bumped.closed);
+        bumped.body.check_solid().unwrap();
+        let banded = bumped.filled.sheet.seams.iter().all(|s| s.band.is_some());
+        assert_eq!(banded, order == 1, "G{order}: a thin band at Tangent only");
+        assert_eq!(
+            bumped.filled.sheet.cage.points().len(),
+            lifted.points().len(),
+            "G{order}: the cage saved is the one given"
+        );
+        assert_eq!(
+            bumped.filled.sheet.banded.points().len() > lifted.points().len(),
+            order == 1,
+            "G{order}: the sheet's cage holds the band's lines"
+        );
+        let bulged = bumped.body.volume(1e-9).unwrap();
+        assert!(
+            bulged > 32000.0 * (1.0 + 1e-6),
+            "the lifted lid holds {bulged}, the box 32000"
+        );
+        // edited: a middle square split, the attach rule applied, the start solved on it
+        let split = lifted.split_squares(&[[1.5, 1.5]]).unwrap();
+        let sides: Vec<(usize, Side, usize)> = plain
+            .start
+            .sides
+            .iter()
+            .map(|s| (s.chart, s.side, s.order))
+            .collect();
+        let (edited, _) = split
+            .attach_rule_banded(&sides, &plain.start.run_bands())
+            .unwrap();
+        assert!(
+            edited.points().len() > lifted.points().len(),
+            "the split added points"
+        );
+        let (start, roles) = fill_start_on(&shaped, &edited).unwrap();
+        let (absolute, starts) = (edited.points(), start.points());
+        assert_eq!(starts.len(), absolute.len());
+        assert_eq!(roles.len(), absolute.len());
+        let u = f64::EPSILON / 2.0;
+        for (a, s) in absolute.iter().zip(&starts) {
+            for (x, y) in [(a.x, s.x), (a.y, s.y), (a.z, s.z)] {
+                assert!(y.is_finite(), "a start point {s:?}");
+                let back = y + (x - y);
+                assert!(
+                    (back - x).abs() <= 2.0 * u * ((x - y).abs() + x.abs()),
+                    "{y} + ({x} − {y}) = {back}"
+                );
+            }
         }
     }
 }
@@ -862,42 +885,19 @@ type Window = (
     Box<dyn Fn([f64; 3]) -> f64>,
 );
 
-/// Windows in curved faces filled at G1 and at G2, each joined to its face copied out as a sheet
-/// (the owner's handle, reduced). Each rim is one smooth loop, so each fill is an O-grid, its
-/// neighbour's field sampled or analytic. The windows:
-/// - a cylinder of radius `R = 25` about z, cut by a round bar across it (radius 25 about y = 30,
-///   z = 110; its seams off the cylinder, so the rim is one closed edge with one vertex);
-/// - the same cylinder cut by a long bar: a stadium of half-circles of radius 25 about z = 60 and
-///   z = 160 (a window 150 long, as the owner's);
-/// - the same cylinder cut by a pointed bar: a lens of two arcs of radius 125 about y = 30 ± 100,
-///   z = 110, its tips at z = 35 and 185 off the cylinder, so the window ends in narrow turns (the
-///   owner's tips);
-/// - a sphere of radius 40 cut by a cylinder of radius 20 about z: a cap;
-/// - a torus of radii 40 and 15 cut on its outside by a bar of radius 10 along the bisector of x
-///   and y.
-///
-/// **What is asserted.** Every seam's normals agree within the kernel's angle floor (`ANG_TOL_DEG`)
-/// at every station. And the fill **continues the face**: no sampled point of it lies farther from
-/// the face's axis (the sphere's centre, the torus's tube circle) than the face's own radius plus
-/// a tenth of the window's sagitta, its depth below the face's top across it: `R − 5 = 20` for the
-/// three cylinder windows (each bar reaches down to y = 5), `40 − √(40² − 20²) = 5.36` for the cap,
-/// `15 − √(15² − 10²) = 3.82` for the torus. The sagitta is the scale of the window's shape: a
-/// sheet that continues the face across it stays near the face's radius, while one that does not
-/// stands out by a good part of it or more. A tenth leaves room for a fill that only approximates
-/// the face (a T-spline cage, its interior from the start's energy, not the face's own surface).
-/// Before rev 4.5 (design §4.2) the G1 fills stood out by 0.59, 2.94, 1.61, 2.07 and 0.67 of
-/// their sagittas (round, long and pointed windows, cap, torus) and the G2 fills of the long and
-/// pointed windows and the cap by 0.26, 0.41 and 0.34: the split points' first cells as deep across
-/// as the rim's spans are long, and at G1 the start's rows straight along the face's tangent plane
-/// (`atlas_layout`'s notes, λ across the opening; `start_pass_two`). Now each lies within 0.05 of
-/// its sagitta. The points are the faces' own at a 13 × 13 grid of each: a sample, so the farthest
-/// point measured is at most the sheet's.
-///
-/// Before the sampled field's stations sat at their knots' Greville abscissae, the first window
-/// at G1 met the cylinder at 13.2° (the field rang near the rim's one vertex).
-#[test]
-fn fills_of_windows_in_curved_faces_continue_the_faces() {
-    crate::test_corpus::rig_fixes();
+/// The `i`-th of 13 stations from `lo` to `hi`, its ends exactly `lo` and `hi` (a sampled face's
+/// last station must not round past its domain).
+fn at(lo: f64, hi: f64, i: i32) -> f64 {
+    if i >= 12 {
+        hi
+    } else {
+        lo + (hi - lo) * f64::from(i) / 12.0
+    }
+}
+
+/// The windows of [`fills_of_windows_in_curved_faces_continue_the_faces`], each with its name,
+/// sheet and rim, the face's radius, the window's sagitta and the distance from the face's axis.
+fn curved_windows() -> Vec<Window> {
     let tube_side = |s: &Surface| matches!(s, Surface::Cylinder { frame, .. } if frame.x_axis[2].abs() < 1e-9 && frame.y_axis[2].abs() < 1e-9);
     let tube = || make_cylinder([0.0; 3], 25.0, 220.0).unwrap();
     let on_tube = |lo: f64, hi: f64| move |p: [f64; 3]| p[1] > 0.0 && p[2] > lo && p[2] < hi;
@@ -987,6 +987,52 @@ fn fills_of_windows_in_curved_faces_continue_the_faces() {
             (rho * rho + p[2] * p[2]).sqrt()
         }),
     ));
+    windows
+}
+
+/// Windows in curved faces filled at G1 and at G2, each joined to its face copied out as a sheet
+/// (the owner's handle, reduced). Each rim is one smooth loop, so each fill is an O-grid, its
+/// neighbour's field sampled or analytic. The windows:
+/// - a cylinder of radius `R = 25` about z, cut by a round bar across it (radius 25 about y = 30,
+///   z = 110; its seams off the cylinder, so the rim is one closed edge with one vertex);
+/// - the same cylinder cut by a long bar: a stadium of half-circles of radius 25 about z = 60 and
+///   z = 160 (a window 150 long, as the owner's);
+/// - the same cylinder cut by a pointed bar: a lens of two arcs of radius 125 about y = 30 ± 100,
+///   z = 110, its tips at z = 35 and 185 off the cylinder, so the window ends in narrow turns (the
+///   owner's tips);
+/// - a sphere of radius 40 cut by a cylinder of radius 20 about z: a cap;
+/// - a torus of radii 40 and 15 cut on its outside by a bar of radius 10 along the bisector of x
+///   and y.
+///
+/// **What is asserted.** Every seam's normals agree within the kernel's angle floor (`ANG_TOL_DEG`)
+/// at every station. And the fill **continues the face**: no sampled point of it lies farther from
+/// the face's axis (the sphere's centre, the torus's tube circle) than the face's own radius plus
+/// a tenth of the window's sagitta, its depth below the face's top across it: `R − 5 = 20` for the
+/// three cylinder windows (each bar reaches down to y = 5), `40 − √(40² − 20²) = 5.36` for the cap,
+/// `15 − √(15² − 10²) = 3.82` for the torus. The sagitta is the scale of the window's shape: a
+/// sheet that continues the face across it stays near the face's radius, while one that does not
+/// stands out by a good part of it or more. A tenth leaves room for a fill that only approximates
+/// the face (a T-spline cage, its interior from the start's energy, not the face's own surface).
+/// Before rev 4.5 (design §4.2) the G1 fills stood out by 0.59, 2.94, 1.61, 2.07 and 0.67 of
+/// their sagittas (round, long and pointed windows, cap, torus) and the G2 fills of the long and
+/// pointed windows and the cap by 0.26, 0.41 and 0.34: the split points' first cells as deep across
+/// as the rim's spans are long, and at G1 the start's rows straight along the face's tangent plane
+/// (`atlas_layout`'s notes, λ across the opening; `start_pass_two`). Now each lies within 0.05 of
+/// its sagitta. The points are the faces' own at a 13 × 13 grid of each: a sample, so the farthest
+/// point measured is at most the sheet's.
+///
+/// Before the sampled field's stations sat at their knots' Greville abscissae, the first window
+/// at G1 met the cylinder at 13.2° (the field rang near the rim's one vertex).
+///
+/// **The band** (thin continuity band design B5): at G1 every side has a thin band of half its
+/// first cell, reported with a width from the side to its inner edge and a tightest radius, and
+/// the spans are 4 so the stars stand clear of its lines (the module notes, step 4); at G2 the
+/// side is Spread, no band, the spans the ring rule's 3. With the band the windows stand out
+/// within 0.023 of their sagittas, as before it.
+#[test]
+fn fills_of_windows_in_curved_faces_continue_the_faces() {
+    crate::test_corpus::rig_fixes();
+    let windows = curved_windows();
     for (name, sheet, chain, radius, sagitta, from_face_axis) in &windows {
         for order in [1, 2] {
             let made = fill(
@@ -999,25 +1045,39 @@ fn fills_of_windows_in_curved_faces_continue_the_faces() {
             .unwrap();
             assert!(made.join && !made.glued.is_empty(), "{name} G{order}");
             assert_eq!(made.filled.start.layout().family, Family::OGrid, "{name}");
+            assert_eq!(
+                made.filled.start.plan.spans,
+                if order == 1 { 4 } else { 3 },
+                "{name} G{order}: the stars clear of a thin band, or the ring rule's least"
+            );
             for seam in &made.filled.sheet.seams {
                 assert!(
                     seam.angle <= solidcore::geom::tol::ANG_TOL_RAD,
                     "{name} G{order}: the fill meets the face at {}°",
                     seam.angle.to_degrees()
                 );
+                match (order, &seam.band) {
+                    (1, Some(band)) => {
+                        assert_eq!(band.fraction, crate::tspline_attach::BAND_DEFAULT, "{name}");
+                        let [least, most] = band.width;
+                        assert!(0.0 < least && least <= most, "{name}: {band:?}");
+                        assert!(band.radius.is_some_and(|r| r > 0.0), "{name}: {band:?}");
+                    }
+                    (2, None) => {}
+                    (_, b) => panic!("{name} G{order}: band {b:?}"),
+                }
             }
             let mut farthest = 0.0f64;
             for f in &made.filled.sheet.faces {
-                let [[u0, u1], [v0, v1]] = f.rect;
+                // the face's rectangle, within its surface's own domain: an end of the rectangle
+                // can lie a rounding past it (the long window's at 4 spans), where the surface
+                // gives no point
+                let [[a0, a1], [b0, b1]] = f.rect;
+                let [[du0, du1], [dv0, dv1]] = f.surface.domain();
+                let [u0, u1, v0, v1] = [a0.max(du0), a1.min(du1), b0.max(dv0), b1.min(dv1)];
                 for i in 0..=12 {
                     for j in 0..=12 {
-                        let (p, _, _) = f
-                            .surface
-                            .derivs([
-                                u0 + (u1 - u0) * f64::from(i) / 12.0,
-                                v0 + (v1 - v0) * f64::from(j) / 12.0,
-                            ])
-                            .unwrap();
+                        let (p, _, _) = f.surface.derivs([at(u0, u1, i), at(v0, v1, j)]).unwrap();
                         farthest = farthest.max(from_face_axis([p.x, p.y, p.z]));
                     }
                 }
@@ -1504,4 +1564,328 @@ fn picked_loops_are_a_rim_with_holes_only_where_the_nesting_shows_it() {
             reversed: vec![false, true]
         }
     );
+}
+
+/// The rim edge of `chain` on `body` nearest `p` (the test finds the edge a mark is on as the app
+/// names it), by the kernel's closest point on each.
+fn edge_nearest(body: &Body, chain: &[(usize, bool)], p: [f64; 3]) -> usize {
+    let (_, order) = body.to_record().unwrap();
+    chain
+        .iter()
+        .map(|&(e, _)| {
+            let d = body
+                .edge_closest_point(&order, e, p)
+                .unwrap()
+                .unwrap()
+                .distance;
+            (d, e)
+        })
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .unwrap()
+        .1
+}
+
+/// A mark of class `class` at `p` on the rim edge of `chain` nearest it.
+fn mark(body: &Body, chain: &[(usize, bool)], p: [f64; 3], class: Class) -> RimMark {
+    RimMark {
+        edge: edge_nearest(body, chain, p),
+        at: p,
+        class,
+    }
+}
+
+/// The owner's window (a smooth rounded rectangle in a cylinder, filled as an O-grid of four star
+/// points placed by arc length) with corners marked at its four bends, filled at G1 and joined:
+/// each mark, where the rim runs on smoothly, is a turn of the grid (the module notes, step 2), so
+/// the O-grid's four split points are on the marks, a star point inside each bend. The window:
+/// the cylinder of radius 25 about z cut by a bar across x whose profile is the rectangle
+/// y ∈ [5, 45], z ∈ [60, 160] with corners of radius 10, so the rim is its eight smooth pieces on
+/// the cylinder (two lines along z at y = 5, four corner pieces, two arcs over the top at z = 60
+/// and 160); each bend's mark is its corner piece's middle, the profile's corner at 45°
+/// (y = 15 − 5√2, z 5√2 in from the end) on the cylinder, `x = ±√(25² − y²)`.
+///
+/// **What is asserted.** The O-grid with its split points on the four marks; the seam within the
+/// kernel's angle floor; the fill continuing the face as the curved windows' test bounds it (no
+/// sampled point past the radius plus a tenth of the window's sagitta, `25 + 20/10`); the body
+/// valid (no flat corner: test #1 failed on all four corner faces when the bends were made region
+/// corners). The four stars, one in each bend's quarter, are mirror images across x = 0 at
+/// rounding (the window's record is mirror-symmetric across x: the boolean builds its two halves
+/// alike, measured 7·10⁻¹² here) and across z = 110 within 0.05, the user's scale on a window 100
+/// long: the record is mirror-symmetric across z only to the fits of its intersection curves
+/// (measured 0.010 here, 4·10⁻⁴ already in the start).
+///
+/// The marks' refusals ride on it: a mark on an edge of the cylinder off the rim, and two marks on
+/// one point. Neither changes the body.
+#[test]
+fn corners_marked_where_a_window_runs_on_smoothly_turn_its_o_grid() {
+    crate::test_corpus::rig_fixes();
+    let tube_side = |s: &Surface| matches!(s, Surface::Cylinder { frame, .. } if frame.x_axis[2].abs() < 1e-9 && frame.y_axis[2].abs() < 1e-9);
+    let line = |a: [f64; 2], b: [f64; 2]| Profile::Line {
+        start: [-40.0, a[0], a[1]],
+        end: [-40.0, b[0], b[1]],
+    };
+    let corner = |y: f64, z: f64, a: f64| arc_about_x([-40.0, y, z], 10.0, a, a + PI / 2.0);
+    let bar = bar_across_x(&[
+        corner(15.0, 150.0, 0.0),
+        line([5.0, 150.0], [5.0, 70.0]),
+        corner(15.0, 70.0, PI / 2.0),
+        line([15.0, 60.0], [35.0, 60.0]),
+        corner(35.0, 70.0, PI),
+        line([45.0, 70.0], [45.0, 150.0]),
+        corner(35.0, 150.0, 1.5 * PI),
+        line([35.0, 160.0], [15.0, 160.0]),
+    ]);
+    let (sheet, chain) = window_sheet(
+        make_cylinder([0.0; 3], 25.0, 220.0).unwrap(),
+        bar,
+        &tube_side,
+        &|p: [f64; 3]| p[1] > 0.0 && p[2] > 20.0 && p[2] < 200.0,
+    );
+    let before = sheet.to_record().unwrap().0;
+    let plain = fill_start(&rim(&sheet, &chain)).unwrap();
+    assert_eq!(plain.layout().family, Family::OGrid);
+    assert_eq!(valences(&plain), [3, 3, 3, 3]);
+    let s = 5.0 * 2f64.sqrt();
+    let y = 15.0 - s;
+    let x = (625.0 - y * y).sqrt();
+    let bends = [
+        [x, y, 60.0 + 10.0 - s],
+        [-x, y, 60.0 + 10.0 - s],
+        [x, y, 150.0 + s],
+        [-x, y, 150.0 + s],
+    ];
+    let marks: Vec<RimMark> = bends
+        .iter()
+        .map(|&p| mark(&sheet, &chain, p, Class::Corner))
+        .collect();
+    let made = fill(
+        &FillRim {
+            order: 1,
+            marks: marks.clone(),
+            ..rim(&sheet, &chain)
+        },
+        true,
+    )
+    .unwrap();
+    assert!(made.join && !made.glued.is_empty());
+    let s = &made.filled.start;
+    assert_eq!(s.layout().family, Family::OGrid);
+    assert!(s.layout().corners.is_empty());
+    assert_eq!(valences(s), [3, 3, 3, 3]);
+    // the split points on the marks: each on a vertex, the bend's point on the rim
+    let on: Vec<[f64; 3]> = s
+        .layout()
+        .splits
+        .iter()
+        .map(|sp| {
+            let (e, along) = s.links[sp.vertex.expect("a split point on a mark's vertex")];
+            vertex_of_link(&s.record, e, along)
+        })
+        .collect();
+    // the vertex is the mark's point on the rim's edge, which the boolean fitted to the two
+    // surfaces' intersection: a thousandth tells the four bends (15 or more apart)
+    let near = |p: &[f64; 3], q: &[f64; 3]| (0..3).all(|i| (p[i] - q[i]).abs() < 1e-3);
+    for b in &bends {
+        assert_eq!(on.iter().filter(|p| near(p, b)).count(), 1, "{b:?}: {on:?}");
+    }
+    for seam in &made.filled.sheet.seams {
+        assert!(
+            seam.angle <= solidcore::geom::tol::ANG_TOL_RAD,
+            "the fill meets the face at {}°",
+            seam.angle.to_degrees()
+        );
+    }
+    let mut farthest = 0.0f64;
+    for f in &made.filled.sheet.faces {
+        // within the surface's own domain, as the curved windows' test samples
+        let [[a0, a1], [b0, b1]] = f.rect;
+        let [[du0, du1], [dv0, dv1]] = f.surface.domain();
+        let [u0, u1, v0, v1] = [a0.max(du0), a1.min(du1), b0.max(dv0), b1.min(dv1)];
+        for i in 0..=12 {
+            for j in 0..=12 {
+                let (p, _, _) = f.surface.derivs([at(u0, u1, i), at(v0, v1, j)]).unwrap();
+                farthest = farthest.max((p.x * p.x + p.y * p.y).sqrt());
+            }
+        }
+    }
+    assert!(
+        farthest <= 25.0 + 0.1 * 20.0,
+        "the fill reaches {farthest} from the cylinder's axis, past 25 + 20 / 10"
+    );
+    // one star inside each bend, the four mirror images of each other
+    let points = made.filled.sheet.cage.points();
+    let stars: Vec<[f64; 3]> = made
+        .filled
+        .sheet
+        .cage
+        .star_points()
+        .iter()
+        .map(|x| {
+            let p = points[x.point];
+            [p.x, p.y, p.z]
+        })
+        .collect();
+    assert_eq!(stars.len(), 4);
+    let quarter = |p: &[f64; 3]| (p[0] > 0.0, p[2] > 110.0);
+    for b in &bends {
+        let inside = stars.iter().filter(|p| quarter(p) == quarter(b)).count();
+        assert_eq!(inside, 1, "{b:?}: {stars:?}");
+    }
+    let off = |m: [f64; 3]| {
+        stars
+            .iter()
+            .map(|q| (0..3).map(|i| (q[i] - m[i]).abs()).fold(0.0f64, f64::max))
+            .fold(f64::INFINITY, f64::min)
+    };
+    for p in &stars {
+        assert!(off([-p[0], p[1], p[2]]) < 1e-9, "{p:?} across x: {stars:?}");
+        assert!(
+            off([p[0], p[1], 220.0 - p[2]]) < 0.05,
+            "{p:?} across z = 110: {stars:?}"
+        );
+    }
+    let check = made.body.check(crate::check::CheckLevel::All).unwrap();
+    assert!(check.is_valid(), "{check}");
+    // a mark off the rim: on the cylinder's bottom circle
+    let (rec, _) = sheet.to_record().unwrap();
+    let bottom = edges_where(&rec, |p| p[2].abs() < 1e-6)[0];
+    let off = RimMark {
+        edge: bottom,
+        at: [25.0, 0.0, 0.0],
+        class: Class::Corner,
+    };
+    let refused = fill_start(&FillRim {
+        marks: vec![marks[0], off],
+        ..rim(&sheet, &chain)
+    })
+    .unwrap_err();
+    assert!(
+        matches!(&refused, Error::Declined { words, .. }
+            if words.contains("is not on the rim") && words.contains("click on the rim")),
+        "{refused:?}"
+    );
+    // two marks on one point
+    let refused = fill_start(&FillRim {
+        marks: vec![marks[0], marks[1], marks[0]],
+        ..rim(&sheet, &chain)
+    })
+    .unwrap_err();
+    assert!(
+        matches!(&refused, Error::Declined { words, .. }
+            if words.contains("fall on one point of the rim") && words.contains("remove one")),
+        "{refused:?}"
+    );
+    assert_eq!(
+        sheet.to_record().unwrap().0,
+        before,
+        "the body is not changed"
+    );
+}
+
+/// Marks that make a layout (design §9.1 `corners`). At vertices: a regular hexagon of radius 10
+/// (six corners of 120°, a fan of six round a star of valence 6) with its vertices at (±10, 0)
+/// marked straight has four corners, one chart and no star point, on its own loop (no cut).
+///
+/// Inside an edge, joined: a square island of side 8 about the middle of the pocket of
+/// [`a_pocket_round_an_island_fills_as_a_ring`], with a corner marked at the middle of its side
+/// along y = 16, and a straight mark a third along the pocket's side from (10, 10) to (30, 10).
+/// A corner marked where the island runs on straight is a turn of the grid (the module notes, step
+/// 2), which a ring takes as an end, as it takes a corner: two region corners of 90° there (every
+/// ring point has r = 2, design §3.3), not a flat one. Unmarked, the
+/// island's four corners are its ends and the ring has four regions; marked, the corner mark cuts
+/// its side on the copy the fill is laid out on (the island five links, the pocket's rim its own
+/// four: the straight mark cuts nothing) and is a fifth end on its vertex, so the ring has five
+/// regions, every island end on a vertex. Joined, the opening is closed as without marks (the
+/// whole block's 32000), the mark is one vertex of the result (the sheet's seam end there adds
+/// none), the marked side is in pieces, and the composed history takes every piece from its own
+/// edge of the target.
+#[test]
+fn marks_on_a_rim_are_loop_vertices_of_their_class() {
+    crate::test_corpus::rig_fixes();
+    let hexagon: Vec<[f64; 2]> = (0..6)
+        .map(|k| {
+            let (s, c) = det::sin_cos(f64::from(k) * PI / 3.0);
+            [10.0 * c, 10.0 * s]
+        })
+        .collect();
+    let (body, chain) = rim_of(&polygon(&hexagon));
+    let plain = fill_start(&rim(&body, &chain)).unwrap();
+    assert_eq!(plain.layout().family, Family::Fan(6));
+    assert_eq!(valences(&plain), [6]);
+    let straight = [[10.0, 0.0, 0.0], [-10.0, 0.0, 0.0]]
+        .map(|p| mark(&body, &chain, p, Class::Straight))
+        .to_vec();
+    let s = fill_start(&FillRim {
+        marks: straight,
+        ..rim(&body, &chain)
+    })
+    .unwrap();
+    assert_eq!(s.layout().family, Family::OneChart);
+    assert!(valences(&s).is_empty());
+    assert_eq!(s.links, chain, "marks on vertices cut nothing");
+
+    let square = [[16.0, 16.0], [24.0, 16.0], [24.0, 24.0], [16.0, 24.0]];
+    let (body, picked) = pocket_round(&polygon_at(&square, 20.0));
+    let target = body.to_record().unwrap().0;
+    let loops = rim_loops(&target, &picked).unwrap();
+    let island = &loops.holes[0];
+    assert_eq!(island.len(), 4);
+    let opening = FillRim {
+        holes: loops.holes.clone(),
+        ..rim(&body, &loops.rim)
+    };
+    let plain = fill_start(&opening).unwrap();
+    assert_eq!(plain.layout().family, Family::Ring);
+    assert_eq!(plain.layout().regions.len(), 4);
+    let at = [20.0, 16.0, 20.0];
+    let marked_side = edge_nearest(&body, island, at);
+    let marks = vec![
+        mark(&body, island, at, Class::Corner),
+        mark(
+            &body,
+            &loops.rim,
+            [10.0 + 20.0 / 3.0, 10.0, 20.0],
+            Class::Straight,
+        ),
+    ];
+    let made = fill(
+        &FillRim {
+            marks,
+            ..opening.clone()
+        },
+        true,
+    )
+    .unwrap();
+    assert_eq!(
+        body.to_record().unwrap().0,
+        target,
+        "the target is not changed"
+    );
+    let s = &made.filled.start;
+    assert_eq!(s.links.len(), 4 + 5);
+    assert_eq!(
+        &s.links[..4],
+        loops.rim.as_slice(),
+        "the straight mark cuts nothing"
+    );
+    let layout = s.layout();
+    assert_eq!(layout.family, Family::Ring);
+    assert_eq!(layout.regions.len(), 5);
+    assert_eq!(ends_on(layout, 1), (5, 5), "the island's ends");
+    assert_attaches(&made.filled);
+    assert_closes(&made, &body, &picked, 32000.0);
+    let rec = made.body.to_record().unwrap().0;
+    let on = rec
+        .vertices
+        .iter()
+        .filter(|v| (0..3).all(|i| (v.point[i] - at[i]).abs() < 1e-9))
+        .count();
+    assert_eq!(on, 1, "one vertex at the mark");
+    let (_, list) = made.pieces.iter().find(|(x, _)| *x == marked_side).unwrap();
+    assert!(list.len() >= 2, "{list:?}");
+    for (e, list) in &made.pieces {
+        for &r in list {
+            assert_eq!(made.history.edges[r], [*e]);
+        }
+    }
 }

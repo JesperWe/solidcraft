@@ -78,6 +78,7 @@ mod split_two;
 
 pub use split_two::RowCut;
 
+use super::attach::RunBand;
 use super::{
     frame_of, grid_domain, invalid, weighted_points, AddedLine, ChartDef, Cut, Dir, Join, Segment,
     Side, SplineError, SplineResult, TMesh, TSpline, MAX_POINTS,
@@ -583,25 +584,32 @@ impl TSpline {
         edits.into_spline()
     }
 
-    /// [`TSpline::merge_squares_in`] on a sheet with attached sides, then their attach rule
-    /// ([`TSpline::attach_rule_report`], `sides` as it takes them), as an edit of an attached sheet
-    /// is kept; with no side, the merge alone. The rule carries a line that stops inside a side's
+    /// [`TSpline::merge_squares_in`] on a sheet with attached sides, then their attach rule made
+    /// for their thin bands ([`TSpline::attach_rule_banded`], `sides` and `bands` as it takes them:
+    /// one pass, so the report's `closed` and `round_star` are numbered for the result), as an edit
+    /// of an attached sheet is kept; with no side, the merge alone. The rule carries a line that stops inside a side's
     /// band out to the frame, so a merge that takes out only part of a line running across the band
     /// (two squares side by side in the middle of a full grid) gets that part back from it: such a
     /// merge, whose result has this cage's grid (or the grid the rule gives this cage), is refused
-    /// with a tip, naming the line, rather than kept as a change that changes nothing.
+    /// with a tip, naming the line, rather than kept as a change that changes nothing; the rule it is
+    /// compared with is the banded one, the rule the sheet is kept by.
     pub fn merge_squares_ruled(
         &self,
         squares: &[(usize, [f64; 2])],
         sides: &[(usize, Side, usize)],
+        bands: &[RunBand],
     ) -> SplineResult<(TSpline, SplitReport)> {
         let merged = self.merge_squares_in(squares)?;
         if sides.is_empty() {
             return Ok((merged, SplitReport::default()));
         }
-        let (ruled, report) = merged.attach_rule_report(sides)?;
+        let (ruled, report) = merged.attach_rule_banded(sides, bands)?;
         let same = |t: &TSpline| t.chart_defs() == ruled.chart_defs() && t.joins() == ruled.joins();
-        if same(self) || self.attach_rule_report(sides).is_ok_and(|(r, _)| same(&r)) {
+        if same(self)
+            || self
+                .attach_rule_banded(sides, bands)
+                .is_ok_and(|(r, _)| same(&r))
+        {
             return Err(self.unbalanced(squares));
         }
         Ok((ruled, report))
@@ -2045,6 +2053,67 @@ impl AtlasEdges {
         ))
     }
 
+    /// Every point a join shares given its lowest chart's place and weight (module notes, Atlases).
+    /// An edit places a new point on a join in each chart whose squares it splits there, each by
+    /// the split rule on that chart's own lines and points: the same point in exact arithmetic, but
+    /// two computations, which can part by a rounding (a ring split round each of an O-grid's star
+    /// points, at 3 spans, split the squares on both sides of its joins), and the atlas takes a
+    /// shared point only when every chart gives it the same. A carried line's point is copied, so
+    /// it is the lowest chart's already. A point round several joins settles within one pass per
+    /// chart.
+    fn share_joined(&mut self) -> SplineResult<()> {
+        let joins = self.joins.clone();
+        let place = |side: Side, e: &Edges, w: f64| -> Option<(u64, u64)> {
+            let (s, t) = match side {
+                Side::S0 => (*e.s.first()?, w),
+                Side::S1 => (*e.s.last()?, w),
+                Side::T0 => (w, *e.t.first()?),
+                Side::T1 => (w, *e.t.last()?),
+            };
+            Some(key(s, t))
+        };
+        for _ in 0..self.charts.len() {
+            let mut changed = false;
+            for j in &joins {
+                let (first, then) = if j.a.0 <= j.b.0 {
+                    (j.a, j.b)
+                } else {
+                    (j.b, j.a)
+                };
+                let (Some(ef), Some(et)) = (self.charts.get(first.0), self.charts.get(then.0))
+                else {
+                    return Err(missing_line());
+                };
+                let there = et.crossings(then.1);
+                let mut copies = Vec::new();
+                for w in ef.crossings(first.1) {
+                    let Some((x, ex)) = self.carried(first, then, w) else {
+                        continue;
+                    };
+                    let Some(&(y, _)) = there.iter().find(|&&(y, ey)| agree(x, ex, y, ey)) else {
+                        continue;
+                    };
+                    let from = place(first.1, ef, w.0).and_then(|k| ef.at.get(&k).copied());
+                    let to = place(then.1, et, y);
+                    if let (Some(p), Some(k)) = (from, to) {
+                        if et.at.get(&k).is_some_and(|q| *q != p) {
+                            copies.push((k, p));
+                        }
+                    }
+                }
+                let e = self.charts.get_mut(then.0).ok_or_else(missing_line)?;
+                for (k, p) in copies {
+                    e.at.insert(k, p);
+                    changed = true;
+                }
+            }
+            if !changed {
+                return Ok(());
+            }
+        }
+        Ok(())
+    }
+
     /// Take out every line that meets a join from one side only (a merge's carry), up to its first
     /// crossing.
     fn remove_all(&mut self) -> SplineResult<()> {
@@ -2076,7 +2145,8 @@ impl AtlasEdges {
     /// The grids as an atlas: each chart's lines left with no edge go, its vertices take their
     /// points, and [`TSpline::from_chart_points`] checks the result (the ring rule among its
     /// checks).
-    fn into_spline(self) -> SplineResult<TSpline> {
+    fn into_spline(mut self) -> SplineResult<TSpline> {
+        self.share_joined()?;
         let mut defs = Vec::with_capacity(self.charts.len());
         let mut points = Vec::with_capacity(self.charts.len());
         for mut e in self.charts {

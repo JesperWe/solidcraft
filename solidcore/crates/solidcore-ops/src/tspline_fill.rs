@@ -8,6 +8,9 @@
 //! `interval_at` and `fraction_in`.
 //!
 //! **The sequence** ([`fill_start`], [`filled_sheet`]):
+//! 0. **The marks** ([`FillRim::marks`], design §9.1 `corners`; the `marks` module): each place the
+//!    user marks on the rim made a loop vertex of its class, on a copy of the body cut there by
+//!    `trim::split_edges` (F0a); the steps below run on that copy's loops.
 //! 1. **The loops** (§2.1): the rim's and each hole's chain of edges from the body's record, the
 //!    opening's links numbered the rim's first and then each hole's ([`FillRim::holes`]), each
 //!    loop read as follows. With holes, the kernel's `loop_nesting` must find the rim first and
@@ -30,19 +33,43 @@
 //!    a hexagonal island's corners, where the opening turns 240°). A cusp, a slit or a fold (the
 //!    rim passing from one face to another across an edge of the body, where its unfolded angle
 //!    is not measured yet) is refused naming the vertex (D2). A class given for a corner or a
-//!    straight point ([`FillRim::classes`]) is taken as given.
+//!    straight point ([`FillRim::marks`], [`FillRim::classes`]) is taken as given, but for a
+//!    corner given where the opening does not turn (θ ≥ 180°: the rim runs on smoothly, or turns
+//!    back into the opening), which is a **turn of the grid** (the owner's rule: "the grid turns
+//!    here"; `layout::Class::Turn`): a split point of the layout goes on it (r = 2, a kink whose
+//!    bisector halves its 180°), never a region corner. A region corner there would be θ (§5.5):
+//!    its face's two sides would leave it in one direction (a flat corner, which the surface
+//!    check's test #1 refuses at the check's angle, `ANG_TOL_DEG`, the one `rim_turn` snaps a
+//!    smooth vertex to 180° by) or fold back past it. Measured on a stadium window in a cylinder
+//!    with its four smooth vertices made corners: one chart, each corner face flat (test #1 failed
+//!    four times), and at G1 two of its sides folded over against the face (179.97°). So a rounded
+//!    rectangle marked at its four bends is the O-grid turning there: a star point inside each
+//!    bend and rows along the straight sides.
 //! 3. **The layout** (§3): `solidcore_nurbs::layout::opening_layout` on the classes, turns and
 //!    the kernel's arc lengths (`chain::ARC_TOL`, as the attachment's split points measure them),
 //!    its largest fan 8; with holes, on the seams' ends the kernel's `opening_seams` picks from the
 //!    loops' vertices (one hole: the ring's start pair; more: the seams O–H1, …, Hh–O); a split
 //!    point it asks about is a cut on the record edge at the affine image of its place, answered
-//!    by `trim::edge_cut_lands` (rule F25).
-//! 4. **The atlas** (§3.4): `atlas_layout::fill_plan` at the spans and degree asked (raised to the
+//!    by `trim::edge_cut_lands` (rule F25). A turn of the grid that no split point of the layout
+//!    lands on is refused by the layout, naming its vertex (listed with its point). A layout
+//!    corner where the opening does not turn is a defect (step 2 makes such a place a turn).
+//! 4. **The atlas** (§3.4): `atlas_layout::fill_plan` at the spans and degree asked (at least
+//!    [`BAND_CLEAR_SPANS`] where a side gets a thin band and the layout has a star point, below;
+//!    raised to the
 //!    ring rule's least where the layout needs it, the O-grid's and the lens's 3 for a cubic; sizes
 //!    refused by name before anything is built), the loop's points evaluated where the plan puts
 //!    them, the plan seated on them where a column runs across to another loop (its spans
 //!    raised for corners there, smooth kinks' `λ` taken to the column's speed,
 //!    `FillPlan::seated`), and the cage made there.
+//!    **A thin band clear of the star points** (thin continuity band design B5, §2.4): a side
+//!    attached at Tangent takes a thin band (step 7), whose lines the attachment's rule keeps
+//!    outside every star point's rings by splitting the rings it would cross, on the saved cage
+//!    (D8). Fill lays its star points far enough in that none is: they stand `n` squares from
+//!    the loop and the lines lie within the band's first square, so `n ≥ 4` keeps them more than
+//!    three squares away. Measured on the curved windows' O-grids at G1: at 3 spans the rule split
+//!    all four stars' rings (64 points became 193), and on three windows that split was refused
+//!    by the atlas (a point a join shares came out a rounding apart in two charts); at 4 spans
+//!    none, every fill built, the cage 105 points.
 //! 5. **The ties**: per run of a loop, its chain (its loop's edges from the run's start vertex,
 //!    in loop order; the attachment pairs the side's way round itself, a hole's closed run too),
 //!    its stops by chain vertex
@@ -56,7 +83,12 @@
 //!    each edge's map affine; then `start_roles` (the frames following the inner row, each kink's
 //!    inner point at `e + λ b`, `b` the kernel's bisector, at a split point inside an edge the
 //!    in-plane normal of the edge's tangent there) and `start_solve`.
-//! 7. **Pass 2 and the sheet** ([`filled_sheet`]): where some edge asks G1 or G2, the attachment
+//! 7. **Pass 2 and the sheet** ([`filled_sheet`]): every attachment a fill makes takes each side's
+//!    band by its order (`Band::by_order`, thin continuity band design Q7: Tangent thin, half its
+//!    first cell; Curvature Spread; no per-side choice yet), the attach rule a given cage is checked
+//!    against with those bands ([`FillStart::run_bands`]); the cage saved and its offsets measured
+//!    on are the attachment's saved cage (`AttachedSheet::cage`, no band lines). Where some edge
+//!    asks G1 or G2, the attachment
 //!    (`attached_sheet_ordered`) locks and fits its rows from pass 1's free rows, the start is
 //!    solved again with those held (`locked_roles`), and the attachment made on it at the asked
 //!    orders; at G0 everywhere the attachment is made on pass 1's start. The body is not changed.
@@ -70,7 +102,12 @@
 //!    had (the G2 attachment refused or failed, or its attach rule would refine the cage past
 //!    the asked orders' rule, so the cage's points would not be the start's) the start is pass 2
 //!    at the asked orders, as before: the G2 rows only seed the shape, so they never turn a fill
-//!    into a refusal.
+//!    into a refusal. **The band does not replace them**: a thin side's attachment holds only its
+//!    G0 rows, so a start solved round those (pass 2 at the asked orders) spans the window as a
+//!    membrane: measured on the curved windows at G1, it sank 0.50, 1.11, 0.52, 1.00 and 0.63
+//!    sagittas inside the face (round, long, pointed, cap, torus), its band bending to radii of
+//!    0.19, 0.055, 0.41, 0.51 and 0.066; on the G2 rows (Spread at G2) with the band at G1 it
+//!    hugs as the Spread fill does (within 0.023 of a sagitta outside, the same depth inside).
 //! 8. **The result** ([`fill`], milestone F1b; design §6): the sheet's faces made one record
 //!    ([`crate::tspline_sheet::sheet_record`]); with Join off that record is the result, a body of
 //!    its own. With Join on, the target's rim edges are split where the sheet's sides along them
@@ -139,18 +176,28 @@ use crate::eval_surface::ExactSurface;
 use crate::pcurve;
 use crate::trim::{edge_cut_lands, Lands as CutLands};
 use crate::tspline_attach::{
-    attached_sheet_ordered, edge_curve, AttachedSheet, EdgeOrders, Tie, TieLayout, Tied,
+    attached_sheet_banded, edge_curve, AttachedSheet, Band, EdgeOrders, Tie, TieLayout, Tied,
 };
 use crate::{Error, Result};
+use solidcore_nurbs::tspline::attach::RunBand;
+use solidcore_nurbs::tspline::SplitReport;
 
 mod join;
+mod marks;
 mod replace;
 
 pub use join::{fill, fill_on, rim_loops, rim_on_one_body, FillBody, Glued, RimLoops};
+pub use marks::RimMark;
 pub use replace::{replace, replace_on, replace_start_on, ReplaceBody, ReplaceFace, ReplaceFit};
 
 /// The kind Fill's refusals are declined with.
 const KIND: &str = "tspline_fill";
+/// The least spans of a layout with a star point where a side gets a thin band (module notes,
+/// step 4): its lines lie within the band's first square (a fraction of it up to
+/// `BAND_MOST = 1/2`), every star point stands `n` squares from the loop (the layout's (Z) room),
+/// and the attachment's rule splits a star point's rings for a band line within three squares of
+/// it, so `n − 1/2 > 3`: `n ≥ 4`.
+const BAND_CLEAR_SPANS: usize = 4;
 /// Fill's largest fan (design §3.1, R16): 8 corners round one star point, more cut in two.
 const LARGEST_FAN: usize = 8;
 
@@ -165,7 +212,7 @@ pub struct FillRim<'a> {
     /// The opening's holes (design §2.1), each a closed loop of record edges as `chain` is, running
     /// the other way round the opening (the opening on its left), as [`rim_loops`] gives them;
     /// none for an opening with no hole. The opening's links are numbered `chain`'s first, then
-    /// each hole's in turn, for `orders` and `classes`.
+    /// each hole's in turn, for `orders` and `classes` (numbered before the marks cut them).
     pub holes: Vec<Vec<(usize, bool)>>,
     /// The order of every edge not in `orders`: 0 (G0), 1 (G1) or 2 (G2).
     pub order: usize,
@@ -173,9 +220,14 @@ pub struct FillRim<'a> {
     pub orders: Vec<(usize, usize)>,
     /// Pinned neighbour faces, as [`Tie::pins`].
     pub pins: Vec<(usize, usize)>,
-    /// Classes the user gives loop vertices (vertex `k`, the start of link `k`, numbered as the
-    /// links are): taken as given at a corner or a straight point; a cusp, a slit or a fold is
-    /// refused whatever is given.
+    /// Places the user marks on the rim's edges, each a corner or a straight point (the `marks`
+    /// module): each made a loop vertex of its class, cutting its edge where it lies inside it.
+    /// What the app gives (an edge by its name, a point on it).
+    pub marks: Vec<RimMark>,
+    /// Classes given loop vertices by number (vertex `k`, the start of link `k`, numbered as the
+    /// links are), as `marks` at the vertices: taken as given (a corner where the opening does not
+    /// turn a turn of the grid, module notes, step 2); a cusp, a slit or a fold is refused whatever
+    /// is given. A mark at the same vertex wins.
     pub classes: Vec<(usize, Class)>,
     /// The spans per region side: 2 to 16 (1 to 16 for a linear cage).
     pub spans: usize,
@@ -218,6 +270,11 @@ pub struct FillStart {
     pub roles: Vec<Role>,
     /// The sheet's sides, one per run.
     pub sides: Vec<FillSide>,
+    /// The opening's links in `record`, the rim's first, then each hole's, each a record edge with
+    /// whether the loop runs along it: loop vertex `k` (the layout's, [`FillSide::from`]) is the
+    /// start of link `k`. The rim's own loops where no mark cut an edge; else their pieces on the
+    /// cut copy, which `record` is.
+    pub links: Vec<(usize, bool)>,
 }
 
 impl FillStart {
@@ -237,6 +294,14 @@ impl FillStart {
     #[must_use]
     pub fn tie_layouts(&self) -> Vec<TieLayout> {
         self.sides.iter().map(|s| s.layout.clone()).collect()
+    }
+
+    /// The thin bands the sides attach with ([`Band::by_order`] of each side's order), for the
+    /// attach rule a rebased cage is closed under (`TSpline::attach_rule_banded`), as the
+    /// attachment closes it.
+    #[must_use]
+    pub fn run_bands(&self) -> Vec<RunBand> {
+        run_bands(&self.sides)
     }
 
     /// The ties' edge orders, one per side.
@@ -507,26 +572,37 @@ fn pole_at(record: &Brep, f: u32, at: [f64; 3]) -> Error {
     }
 }
 
-/// The layout, atlas, start and ties of a rim (module notes, steps 1–6).
+/// The layout, atlas, start and ties of a rim (module notes, steps 0–6).
 ///
 /// # Errors
 /// [`Error::Argument`] for no edge, an index past its list, an order above G2, a degree other than
-/// 3 or 1, spans outside 2 (1 for a linear cage) to `atlas_layout::MAX_SPANS`; declined, naming
-/// it: edges that do not close one loop, a traced intersection edge, a cusp, a slit or a fold
-/// (naming the vertex), a rim with one corner, a size past the cage's limits (naming it), a cage
+/// 3 or 1, spans outside 2 (1 for a linear cage) to `atlas_layout::MAX_SPANS`, a mark on an edge
+/// past the body's or at a point that is not finite; declined, naming it: a mark on no edge of the
+/// opening, two marks on one point of the rim (naming both), edges that do not close one loop, a
+/// traced intersection edge, a cusp, a slit or a fold (naming the vertex), a turn of the grid no
+/// split point lands on (naming the vertex: module notes, step 3), a rim with one corner, a size past the
+/// cage's limits (naming it), a cage
 /// the attach rule would change at G0, a layout the rim's lengths cannot take (naming the loop's
 /// vertices); with holes, loops that are no rim with its holes (as [`rim_loops`] declines them)
 /// or no longer lie as picked; [`Error::Internal`] for a defect the layout or the cage reports;
 /// the kernel's.
 pub fn fill_start(rim: &FillRim<'_>) -> Result<FillStart> {
+    let marked = marks::marked(rim)?;
+    start_of(&marked.rim(rim))
+}
+
+/// [`fill_start`] on a rim whose marks are cut in (no mark left).
+fn start_of(rim: &FillRim<'_>) -> Result<FillStart> {
     let laid = laid_out(rim)?;
     let (cage, roles) = pass_one(&laid.cage, &laid)?;
+    let links = laid.links.iter().map(|l| (l.edge, l.along)).collect();
     Ok(FillStart {
         record: laid.record,
         plan: laid.plan,
         cage,
         roles,
         sides: laid.sides,
+        links,
     })
 }
 
@@ -546,16 +622,10 @@ pub fn fill_start(rim: &FillRim<'_>) -> Result<FillStart> {
 /// cage or runs through other parts) or that its sides' attach rule would still refine (apply the
 /// rule first, as the attachment does); `attached_sheet_ordered`'s for pass 2.
 pub fn fill_start_on(rim: &FillRim<'_>, cage: &TSpline) -> Result<(TSpline, Vec<Role>)> {
-    let laid = laid_out(rim)?;
+    let marked = marks::marked(rim)?;
+    let laid = laid_out(&marked.rim(rim))?;
     same_atlas(&laid.cage, &laid.sides, cage)?;
-    let ordered: Vec<(usize, Side, usize)> = laid
-        .sides
-        .iter()
-        .map(|s| (s.chart, s.side, s.order))
-        .collect();
-    let (ruled, _) = cage
-        .attach_rule_report(&ordered)
-        .map_err(|e| cage_err(&e))?;
+    let (ruled, _) = rule_of(cage, &laid.sides).map_err(|e| cage_err(&e))?;
     if ruled != *cage {
         return Err(Error::Refused {
             operation: ON_CAGE,
@@ -626,6 +696,30 @@ fn ties_of<'a>(record: &'a Brep, sides: &[FillSide]) -> Vec<(usize, Tied<'a>)> {
             )
         })
         .collect()
+}
+
+/// The thin bands `sides` attach with: each side's [`Band::by_order`] of its order (module notes,
+/// step 7), a Thin one as the attachment's rule and lines take it.
+fn run_bands(sides: &[FillSide]) -> Vec<RunBand> {
+    sides
+        .iter()
+        .filter_map(|s| match Band::by_order(s.order) {
+            Band::Thin(f) if s.order > 0 => Some((s.chart, s.side, s.order, f)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The attach rule `cage` keeps for `sides` as the attachment makes it: at their orders, with
+/// their thin bands (`attach_rule_banded`, which splits any star point's rings a band's lines
+/// would cross; none on Fill's own layouts, step 4).
+fn rule_of(
+    cage: &TSpline,
+    sides: &[FillSide],
+) -> std::result::Result<(TSpline, SplitReport), SplineError> {
+    let ordered: Vec<(usize, Side, usize)> =
+        sides.iter().map(|s| (s.chart, s.side, s.order)).collect();
+    cage.attach_rule_banded(&ordered, &run_bands(sides))
 }
 
 /// A rim laid out (module notes, steps 1–5): the record, the plan, the plan's cage (before its
@@ -724,6 +818,11 @@ fn laid_out(rim: &FillRim<'_>) -> Result<Laid> {
 #[allow(clippy::too_many_lines)]
 fn laid_out_on(rim: &FillRim<'_>, face: Option<u32>) -> Result<Laid> {
     cancelled()?;
+    if !rim.marks.is_empty() {
+        return Err(Error::Internal(
+            "tspline_fill: a rim laid out before its marks were cut in".into(),
+        ));
+    }
     let least_spans = if rim.degree == 1 { 1 } else { 2 };
     if !matches!(rim.degree, 1 | 3) || !(least_spans..=MAX_SPANS).contains(&rim.spans) {
         return Err(Error::Argument);
@@ -860,6 +959,10 @@ fn laid_out_on(rim: &FillRim<'_>, face: Option<u32>) -> Result<Laid> {
             }
             (RimTurn::Corner { theta }, g) => (g.unwrap_or(Class::Corner), theta),
             // a hole's corner may be the island's: the opening turns reflex there (design §3.3)
+            // a corner given where the opening does not turn is a turn of the grid (step 2)
+            (RimTurn::Straight { theta }, Some(Class::Corner)) if theta >= 180.0 => {
+                (Class::Turn, theta)
+            }
             (RimTurn::Straight { theta }, g) => (
                 g.unwrap_or_else(|| {
                     if hole && hole_corner(theta, CORNER_BAND_DEG) {
@@ -961,6 +1064,16 @@ fn laid_out_on(rim: &FillRim<'_>, face: Option<u32>) -> Result<Laid> {
             _ => cage_err(&e),
         },
     )?;
+    // a corner where the opening does not turn would be flat or folded (module notes, step 2)
+    if layout
+        .corners
+        .iter()
+        .any(|&k| layout.vertices.get(k).is_some_and(|v| v.turn >= 180.0))
+    {
+        return Err(Error::Internal(
+            "tspline_fill: a layout corner where the opening does not turn".into(),
+        ));
+    }
     if layout.family == Family::CornerRing {
         let at = layout
             .corners
@@ -973,7 +1086,17 @@ fn laid_out_on(rim: &FillRim<'_>, face: Option<u32>) -> Result<Laid> {
     }
     cancelled()?;
     // 4. the atlas
-    let plan = fill_plan(layout, rim.spans, rim.degree).map_err(|e| cage_err(&e))?;
+    // a thin band's lines stay clear of every star point's rings (module notes, step 4)
+    let thin = order_of
+        .iter()
+        .any(|&o| o > 0 && matches!(Band::by_order(o), Band::Thin(_)));
+    let stars = layout.inner.iter().any(|&v| v != 4);
+    let spans = if thin && stars {
+        rim.spans.max(BAND_CLEAR_SPANS)
+    } else {
+        rim.spans
+    };
+    let plan = fill_plan(layout, spans, rim.degree).map_err(|e| cage_err(&e))?;
     let mut place = |pos: LoopPos| -> std::result::Result<PlainVec3, SplineError> {
         let l = links
             .get(pos.edge)
@@ -1030,6 +1153,7 @@ fn laid_out_on(rim: &FillRim<'_>, face: Option<u32>) -> Result<Laid> {
                 bisect.push((index_of(v), [b.x, b.y, b.z]));
             }
         }
+
         let orders: Vec<usize> = (0..count)
             .map(|i| order_of.get(link_at(i)).copied().unwrap_or(rim.order))
             .collect();
@@ -1120,9 +1244,21 @@ fn pass_one(cage: &TSpline, laid: &Laid) -> Result<(TSpline, Vec<Role>)> {
     let roles = fitted
         .start_roles(&runs, &laid.kinks)
         .map_err(|e| cage_err(&e))?;
+
     cancelled()?;
     let start = fitted.start_solve(&roles).map_err(|e| cage_err(&e))?;
     Ok((start, roles))
+}
+
+/// The attachment as a fill makes it (module notes, step 7): each side with [`Band::by_order`] of
+/// its order (a Tangent side thin, half its first cell; a Curvature side Spread).
+fn banded_sheet(
+    cage: &TSpline,
+    ties: &[(usize, Tied<'_>)],
+    layouts: &[TieLayout],
+    orders: &[EdgeOrders],
+) -> Result<AttachedSheet> {
+    attached_sheet_banded(cage, ties, layouts, orders, &[])
 }
 
 /// Pass 2 of the start (module notes, step 7) from pass 1's `start`: the attachment at the asked
@@ -1134,7 +1270,7 @@ fn pass_two(
     layouts: &[TieLayout],
     orders: &[EdgeOrders],
 ) -> Result<(TSpline, Vec<Role>, AttachedSheet)> {
-    let first = attached_sheet_ordered(start, ties, layouts, orders)?;
+    let first = banded_sheet(start, ties, layouts, orders)?;
     cancelled()?;
     let roles = first
         .cage
@@ -1178,12 +1314,9 @@ fn start_pass_two(
     sides: &[FillSide],
 ) -> Result<(TSpline, Vec<Role>)> {
     let layouts: Vec<TieLayout> = sides.iter().map(|s| s.layout.clone()).collect();
-    let ordered = |list: &[FillSide]| -> Vec<(usize, Side, usize)> {
-        list.iter().map(|s| (s.chart, s.side, s.order)).collect()
-    };
     let raised = start_sides(sides);
     if raised.as_slice() != sides {
-        let ruled = |list: &[FillSide]| start.attach_rule_report(&ordered(list)).map(|r| r.0);
+        let ruled = |list: &[FillSide]| rule_of(start, list).map(|r| r.0);
         if matches!((ruled(&raised), ruled(sides)), (Ok(a), Ok(b)) if a == b) {
             let ties = ties_of(record, &raised);
             let orders: Vec<EdgeOrders> = raised.iter().map(|s| s.orders.clone()).collect();
@@ -1279,17 +1412,23 @@ fn rim_jets(
 /// [`fill_start`]'s, and `attached_sheet_ordered`'s (among them a run meeting itself, refused by
 /// name until its corner is wired there).
 pub fn filled_sheet(rim: &FillRim<'_>) -> Result<Filled> {
-    let start = fill_start(rim)?;
+    let marked = marks::marked(rim)?;
+    sheet_of(&marked.rim(rim))
+}
+
+/// [`filled_sheet`] on a rim whose marks are cut in (no mark left).
+fn sheet_of(rim: &FillRim<'_>) -> Result<Filled> {
+    let start = start_of(rim)?;
     let layouts = start.tie_layouts();
     let orders = start.edge_orders();
     let above_g0 = start.sides.iter().any(|s| s.order > 0);
     let ties = start.ties();
     let (cage, sheet) = if above_g0 {
         let (cage, _) = start_pass_two(&start.cage, &start.record, &start.sides)?;
-        let sheet = attached_sheet_ordered(&cage, &ties, &layouts, &orders)?;
+        let sheet = banded_sheet(&cage, &ties, &layouts, &orders)?;
         (cage, sheet)
     } else {
-        let sheet = attached_sheet_ordered(&start.cage, &ties, &layouts, &orders)?;
+        let sheet = banded_sheet(&start.cage, &ties, &layouts, &orders)?;
         (start.cage.clone(), sheet)
     };
     drop(ties);
@@ -1301,15 +1440,17 @@ pub fn filled_sheet(rim: &FillRim<'_>) -> Result<Filled> {
 /// [`filled_sheet`]'s, for its ties, and the attachment is made on `cage` with them, so its locked
 /// points are fitted to the rim again (step 1) and its free points kept. Deterministic.
 ///
+/// `rim`'s marks are cut in (no mark left).
+///
 /// # Errors
 /// [`fill_start`]'s; [`Error::Refused`] for a cage not of the rim's layout (as
 /// [`fill_start_on`]); `attached_sheet_ordered`'s.
 fn filled_sheet_on(rim: &FillRim<'_>, cage: &TSpline) -> Result<Filled> {
-    let start = fill_start(rim)?;
+    let start = start_of(rim)?;
     same_atlas(&start.cage, &start.sides, cage)?;
     let sheet = {
         let ties = start.ties();
-        attached_sheet_ordered(cage, &ties, &start.tie_layouts(), &start.edge_orders())?
+        banded_sheet(cage, &ties, &start.tie_layouts(), &start.edge_orders())?
     };
     Ok(Filled {
         start,

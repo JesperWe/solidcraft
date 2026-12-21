@@ -19,3 +19,9 @@
 //! `face` (`{"name": name, "at": [x, y, z]}`): the face replaced, found by its persistent name and
 //! looked for first at the point, removed and the sheet sewn into `body` in its place. Written
 //! only for a replacement; the last release keeps it as above.
+//!
+//! A fill's `rim` may save `corners` (`[{"edge_name": name, "at": [x, y, z], "as": "corner" |
+//! "straight"}, ...]`): marks on the opening's edges, each found on every rebuild by its edge's
+//! persistent name, the point where it is looked for first and where the mark goes, made a vertex
+//! of the layout (a corner, or where the rim runs on smoothly a turn of the grid; or a corner made
+//! straight). Written only when there is a mark.

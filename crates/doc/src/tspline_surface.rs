@@ -214,7 +214,56 @@ pub struct Attachment {
     /// curves, and none saved (no key) where every edge takes the side's order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub edge_orders: Vec<EdgeOrder>,
+    /// How far the side's change of tangent reaches into the sheet ([`Band`], the thin continuity
+    /// band design); none saved (no key) for the band its order takes ([`Band::by_order`]: thin, half
+    /// the first cell, at Tangent; Spread at Curvature; none at Touch).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub band: Option<Band>,
 }
+
+/// How far an attached side's change of tangent (and curvature) reaches into the sheet: saved as a
+/// thin band's fraction of the first cell (a number, [`kt::BAND_LEAST`] to [`kt::BAND_MOST`]) or
+/// `"spread"`. A thin band's lines are derived on every rebuild, never saved in the cage: outside
+/// the band the sheet is the saved cage's shape.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Band {
+    /// A thin band of this fraction of the first cell.
+    Thin(f64),
+    /// The cage's own reach: about two cells in from the side at G1, three at G2.
+    Spread(SpreadWord),
+}
+
+/// The word a Spread band is saved as: `"spread"`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SpreadWord {
+    Spread,
+}
+
+impl Band {
+    /// The Spread band.
+    pub const SPREAD: Band = Band::Spread(SpreadWord::Spread);
+
+    /// The band a side at `order` takes when none is saved (the owner's decision, 2026-12-21): thin,
+    /// half the first cell, at Tangent; Spread at Curvature; none applies at Touch.
+    pub fn by_order(order: Continuity) -> Band {
+        match kt::TBand::by_order(order) {
+            kt::TBand::Thin(f) => Band::Thin(f),
+            kt::TBand::Spread => Band::SPREAD,
+        }
+    }
+
+    /// The band as the kernel takes it.
+    pub fn kernel(self) -> kt::TBand {
+        match self {
+            Band::Thin(f) => kt::TBand::Thin(f),
+            Band::Spread(_) => kt::TBand::Spread,
+        }
+    }
+}
+
+impl crate::walk::Walk for Band {}
 
 /// What an attached side runs along: a chain of a body's edges, or sketch curves. Saved without a
 /// tag, by its keys; read by them ([`AttachTo`]'s `Deserialize`), so a saved attachment with both
@@ -312,13 +361,56 @@ pub struct Rim {
     /// ([`EdgeOrder`]); none saved where every edge takes `order`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub edge_orders: Vec<EdgeOrder>,
+    /// Marks on the opening's edges ([`RimCorner`], design §9.1's `corners`), each made a vertex of
+    /// the layout; none saved where there is none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub corners: Vec<RimCorner>,
+}
+
+/// A mark on an edge of a fill's opening ([`Rim::corners`]): the edge found on every rebuild by its
+/// persistent name, the mark at its point nearest `at` (in the feature's frame), made a vertex of
+/// the layout of its class.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, solidcraft_derive::Walk)]
+#[serde(deny_unknown_fields)]
+pub struct RimCorner {
+    /// The persistent name of the edge it is on.
+    #[serde(default)]
+    pub edge_name: String,
+    pub at: Position,
+    /// What it makes of its place.
+    #[serde(rename = "as")]
+    pub class: MarkClass,
+}
+
+/// What a rim mark makes of its place ([`RimCorner::class`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MarkClass {
+    /// A corner of the layout where the rim turns; where it runs on smoothly, a turn of the grid (a
+    /// split point there).
+    Corner,
+    /// A corner made straight.
+    Straight,
+}
+
+impl crate::walk::Walk for MarkClass {}
+
+impl MarkClass {
+    /// The class as the kernel takes it.
+    pub fn kernel(self) -> kt::TMarkClass {
+        match self {
+            MarkClass::Corner => kt::TMarkClass::Corner,
+            MarkClass::Straight => kt::TMarkClass::Straight,
+        }
+    }
 }
 
 impl Rim {
     /// Its names with features renumbered by `features` and bodies renamed by `bodies`, as a copy
     /// renames the names it holds.
     pub fn remap_names(&mut self, features: &std::collections::BTreeMap<u64, u64>, bodies: &std::collections::BTreeMap<String, String>) {
-        for n in self.edge_names.iter_mut().chain(self.edge_orders.iter_mut().map(|e| &mut e.edge_name)) {
+        let marks = self.corners.iter_mut().map(|c| &mut c.edge_name);
+        for n in self.edge_names.iter_mut().chain(self.edge_orders.iter_mut().map(|e| &mut e.edge_name)).chain(marks) {
             if !n.is_empty() {
                 *n = crate::remap_topology(n, features, bodies);
             }
@@ -683,6 +775,14 @@ pub fn sides(attached: &[Attachment]) -> Vec<(usize, TSide, Continuity)> {
     attached.iter().map(|a| (a.chart, a.side.kernel(), a.top_order())).collect()
 }
 
+/// The bands `attached` ties with, one per side as [`sides`] gives them: the saved one, else its
+/// order's ([`Band::by_order`] of [`Attachment::top_order`]), as the attachment builds it. The
+/// attach rule takes them, so the cage it saves has the star points' ring splits a thin band's lines
+/// need.
+pub fn bands(attached: &[Attachment]) -> Vec<kt::TBand> {
+    attached.iter().map(|a| a.band.unwrap_or_else(|| Band::by_order(a.top_order())).kernel()).collect()
+}
+
 /// How a side is named in a message: `side t0` on chart 0, as before charts, and `side t1 of chart
 /// 2` on another.
 pub fn side_name(chart: usize, side: Side) -> String {
@@ -770,6 +870,11 @@ fn check_attached(attached: &[Attachment], definition: &Definition) -> Result<()
                     return Err(invalid(format!("{side} names curve `{}` of sketch {} twice: pick each curve once", c.curve, c.sketch.0)));
                 }
             }
+        }
+        if let Some(Band::Thin(f)) = a.band
+            && !(f.is_finite() && (kt::BAND_LEAST..=kt::BAND_MOST).contains(&f))
+        {
+            return Err(invalid(format!("{side}: a thin band is {} to {} of the first cell, not {f}", kt::BAND_LEAST, kt::BAND_MOST)));
         }
         if a.top_order() > Continuity::G0 && a.side.degree_across(definition.degree) == 1 {
             return Err(invalid(format!(
@@ -911,6 +1016,9 @@ fn check_start(feature: &str, definition: &Definition, start: &Start, sewn: Opti
                 return Err(invalid(format!("{feature}: {RIM} has more names or orders than picks")));
             }
             check_orders(feature, RIM, &rim.edge_orders)?;
+            if rim.corners.len() > MAX_CHAIN_PICKS || rim.corners.iter().any(|c| !c.at.is_finite()) {
+                return Err(invalid(format!("{feature}: {RIM}'s marks must be at most {MAX_CHAIN_PICKS} finite points")));
+            }
             let top = rim.edge_orders.iter().map(|e| e.order).fold(rim.order, Continuity::max);
             if top > Continuity::G0 && linear {
                 return Err(invalid(format!("{feature}: a linear fill meets its rim at Touch (g0) only; a cubic one also at Tangent and Curvature")));
@@ -974,6 +1082,15 @@ fn named_rim(shown: &crate::ModelState, rim: &Rim) -> Result<Rim> {
         kept.push(EdgeOrder { edge_name: name.clone(), ..own.clone() });
     }
     out.edge_orders = kept;
+    // Each mark named by the edge at its point, as the picks are.
+    for c in &mut out.corners {
+        if c.edge_name.is_empty() {
+            c.edge_name = crate::edge_names_for(shown, &Some(rim.body.clone()), &[c.at.0]).into_iter().next().unwrap_or_default();
+        }
+        if c.edge_name.is_empty() {
+            return Err(invalid(format!("a mark of {RIM} is on no edge of body `{}`", rim.body)));
+        }
+    }
     Ok(out)
 }
 
@@ -1005,7 +1122,17 @@ fn rim_fill<'a>(
         let Some(k) = rim.edge_names.iter().position(|n| *n == own.edge_name) else { continue };
         orders.push((k, own.order));
     }
-    Ok(kt::TFill { target: &b.body, edges, order: rim.order, orders, spans, degree, join, saved })
+    // Each mark on its named edge, at the edge's point nearest where it was put.
+    let mut marks: Vec<kt::TRimMark> = Vec::with_capacity(rim.corners.len());
+    for c in &rim.corners {
+        if c.edge_name.is_empty() {
+            return Err(invalid(format!("{RIM}'s marks have no names: mark them again")));
+        }
+        let hit =
+            crate::naming::locate_edge(b, &c.edge_name, c.at.0).map_err(|_| DocError::reselect(format!("{RIM}'s marked edge {}", c.edge_name)))?;
+        marks.push(kt::TRimMark { at: hit.point, class: c.class.kernel() });
+    }
+    Ok(kt::TFill { target: &b.body, edges, order: rim.order, orders, spans, degree, join, saved, marks })
 }
 
 /// The kernel's fill of `rim` in `shown` (the model as the feature's component sees it), as
@@ -1830,7 +1957,7 @@ impl Definition {
     pub fn merge_ruled(&self, squares: &[(usize, [f64; 2])], attached: &[Attachment]) -> Result<Edited> {
         check_picks(squares)?;
         check_attached(attached, self)?;
-        let ruled = kt::merge_ruled(&self.local_spline()?, squares, &sides(attached)).map_err(spline_err)?;
+        let ruled = kt::merge_ruled(&self.local_spline()?, squares, &sides(attached), &bands(attached)).map_err(spline_err)?;
         let definition = Definition::from_local(self.placement.clone(), ruled.cage)?;
         Ok(Edited { definition, round_star: ruled.round_star, closed: ruled.closed })
     }
@@ -1950,7 +2077,7 @@ impl Definition {
         if attached.is_empty() {
             return Ok(Edited { definition: self.clone(), round_star: Vec::new(), closed: Vec::new() });
         }
-        let ruled = kt::attach_rule(&self.local_spline()?, &sides(attached)).map_err(spline_err)?;
+        let ruled = kt::attach_rule(&self.local_spline()?, &sides(attached), &bands(attached)).map_err(spline_err)?;
         let definition = Definition::from_local(self.placement.clone(), ruled.cage)?;
         Ok(Edited { definition, round_star: ruled.round_star, closed: ruled.closed })
     }
@@ -1997,7 +2124,7 @@ impl Definition {
                 (AttachTo::Curves { .. }, Chain::Curves(curves)) => kt::TChain::Curves(curves),
                 _ => return Err(invalid(format!("{}'s chain is not of the kind it saves", side_name(a.chart, a.side)))),
             };
-            ties.push(kt::TTie { side: a.side.kernel(), chart: a.chart, order: a.order, chain });
+            ties.push(kt::TTie { side: a.side.kernel(), chart: a.chart, order: a.order, chain, band: a.band.map(Band::kernel) });
         }
         Ok(kt::attached_sheet(&ts, &ties)?)
     }
@@ -2214,6 +2341,7 @@ mod tests {
                 face_name: String::new(),
             }],
             edge_orders: Vec::new(),
+            band: None,
         };
         let json = serde_json::to_value(&a).unwrap();
         assert_eq!(json["side"], "t0", "{json}");
@@ -2230,6 +2358,16 @@ mod tests {
         let bare = Attachment { pins: Vec::new(), ..a.clone() };
         assert!(serde_json::to_value(&bare).unwrap().get("pins").is_none(), "no pins, no key");
         assert!(serde_json::to_value(&a).unwrap().get("edge_orders").is_none(), "no edge of its own order (step 3 §5.3), no key: saved as before");
+        // A band is saved only when given: a fraction, or "spread"; none is the order's own.
+        assert!(serde_json::to_value(&a).unwrap().get("band").is_none(), "no band, no key: the order's own");
+        for (band, word) in [(Band::Thin(0.25), serde_json::json!(0.25)), (Band::SPREAD, serde_json::json!("spread"))] {
+            let banded = Attachment { band: Some(band), ..a.clone() };
+            let json = serde_json::to_value(&banded).unwrap();
+            assert_eq!(json["band"], word, "{json}");
+            assert_eq!(serde_json::from_value::<Attachment>(json).unwrap(), banded, "the band reads back as written");
+        }
+        assert_eq!(Band::by_order(Continuity::G1), Band::Thin(kt::BAND_DEFAULT));
+        assert_eq!((Band::by_order(Continuity::G2), Band::by_order(Continuity::G0)), (Band::SPREAD, Band::SPREAD));
         // A copy renumbers the features its names hold.
         let mut copied = a.clone();
         copied.remap_names(&[(1, 7)].into_iter().collect(), &Default::default());
@@ -2258,6 +2396,7 @@ mod tests {
             order: Continuity::G0,
             pins: Vec::new(),
             edge_orders: Vec::new(),
+            band: None,
         };
         assert_eq!(serde_json::to_string(&along).unwrap(), r#"{"side":"t1","curves":[{"sketch":3,"curve":"w1"}],"order":"g0"}"#);
         assert_eq!(serde_json::from_str::<Attachment>(r#"{"side":"t1","curves":[{"sketch":3,"curve":"w1"}],"order":"g0"}"#).unwrap(), along);
@@ -2335,6 +2474,7 @@ mod tests {
             order: Continuity::G0,
             pins: Vec::new(),
             edge_orders: Vec::new(),
+            band: None,
         };
         let own = EdgeOrder { edge: front, edge_name: "F1:side:y0|F1:top".into(), order: Continuity::G1 };
         let tangent = Attachment { edge_orders: vec![own.clone()], ..a.clone() };
@@ -2391,6 +2531,7 @@ mod tests {
             order: Continuity::G1,
             pins: Vec::new(),
             edge_orders: Vec::new(),
+            band: None,
         };
         let named = d.named_by_run(std::slice::from_ref(&a)).unwrap();
         assert_eq!((named[0].chart, named[0].side), (1, Side::T1), "named by the run's lowest chart");
@@ -2429,6 +2570,7 @@ mod tests {
             join_mismatch: 0.0,
             ease_angle: 0.0,
             ease_curvature: 0.0,
+            band: None,
         };
         let note = seam_note(&[seam(1)]).unwrap_or_default();
         assert!(note.starts_with("side t1 of chart 1 meets"), "{note}");
@@ -2469,6 +2611,7 @@ mod tests {
             order: Continuity::G0,
             pins: Vec::new(),
             edge_orders: Vec::new(),
+            band: None,
         };
         let json = serde_json::to_value(&a).unwrap();
         assert_eq!(json["chart"], 1, "{json}");
