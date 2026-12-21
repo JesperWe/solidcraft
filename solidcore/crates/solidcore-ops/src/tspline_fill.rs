@@ -102,7 +102,12 @@
 //!    had (the G2 attachment refused or failed, or its attach rule would refine the cage past
 //!    the asked orders' rule, so the cage's points would not be the start's) the start is pass 2
 //!    at the asked orders, as before: the G2 rows only seed the shape, so they never turn a fill
-//!    into a refusal. **The band does not replace them**: a thin side's attachment holds only its
+//!    into a refusal. **The start's roles are the asked orders'** on either path: the points the
+//!    attachment at the asked orders locks are held, the rest free, never the G2 rows' locks (a
+//!    thin Tangent side's first inner row is free, as an attachment leaves it). Taking the G2
+//!    rows' locks held every column of a cage two spans across once a split gave each side its own
+//!    first inner column: no free point, no offset kept, and the shape lost at the split.
+//!    **The band does not replace them**: a thin side's attachment holds only its
 //!    G0 rows, so a start solved round those (pass 2 at the asked orders) spans the window as a
 //!    membrane: measured on the curved windows at G1, it sank 0.50, 1.11, 0.52, 1.00 and 0.63
 //!    sagittas inside the face (round, long, pointed, cap, torus), its band bending to radii of
@@ -636,7 +641,7 @@ pub fn fill_start_on(rim: &FillRim<'_>, cage: &TSpline) -> Result<(TSpline, Vec<
     if laid.sides.iter().all(|s| s.order == 0) {
         return Ok((start, roles));
     }
-    let (solved, roles) = start_pass_two(&start, &laid.record, &laid.sides)?;
+    let (solved, roles, _) = start_pass_two(&start, &laid.record, &laid.sides)?;
     if solved.points().len() != cage.points().len() {
         return Err(Error::Internal(
             "tspline_fill: the attachment refined a cage its rule had closed".into(),
@@ -1307,31 +1312,41 @@ fn start_sides(sides: &[FillSide]) -> Vec<FillSide> {
 /// Pass 2 of the start on `start`, pass 1's (module notes, step 7): its rows at G2 where G1 is
 /// asked ([`start_sides`]), where the attach rule of those orders leaves the cage as the asked
 /// orders' rule does and the G2 attachment and solve succeed; else at the asked orders. The solved
-/// cage and its roles. A cancel is passed on, never taken for a failure of the G2 rows.
+/// cage, its roles at the **asked** orders (each point the asked orders' attachment locks held,
+/// every frame point held, the rest free: the points the saved offsets are kept for, module notes,
+/// step 7), and, on the G2 rows, that attachment made on the solved cage (the fill's own, which
+/// [`sheet_of`] keeps). A cancel is passed on, never taken for a failure of the G2 rows.
 fn start_pass_two(
     start: &TSpline,
     record: &Brep,
     sides: &[FillSide],
-) -> Result<(TSpline, Vec<Role>)> {
+) -> Result<(TSpline, Vec<Role>, Option<AttachedSheet>)> {
     let layouts: Vec<TieLayout> = sides.iter().map(|s| s.layout.clone()).collect();
+    let ties = ties_of(record, sides);
+    let orders: Vec<EdgeOrders> = sides.iter().map(|s| s.orders.clone()).collect();
     let raised = start_sides(sides);
     if raised.as_slice() != sides {
         let ruled = |list: &[FillSide]| rule_of(start, list).map(|r| r.0);
         if matches!((ruled(&raised), ruled(sides)), (Ok(a), Ok(b)) if a == b) {
-            let ties = ties_of(record, &raised);
-            let orders: Vec<EdgeOrders> = raised.iter().map(|s| s.orders.clone()).collect();
-            match pass_two(start, &ties, &layouts, &orders) {
-                Ok((cage, roles, _)) => return Ok((cage, roles)),
+            let up = ties_of(record, &raised);
+            let up_orders: Vec<EdgeOrders> = raised.iter().map(|s| s.orders.clone()).collect();
+            // the G2 rows' start, then the attachment at the asked orders on it: its locks are
+            // the roles (a G2 row's first inner row is a thin G1 side's free row)
+            let seeded = pass_two(start, &up, &layouts, &up_orders).and_then(|(cage, _, _)| {
+                let sheet = banded_sheet(&cage, &ties, &layouts, &orders)?;
+                let roles = cage.locked_roles(&sheet.locked).map_err(|e| cage_err(&e))?;
+                Ok((cage, roles, sheet))
+            });
+            match seeded {
+                Ok((cage, roles, sheet)) => return Ok((cage, roles, Some(sheet))),
                 Err(Error::Cancelled) => return Err(Error::Cancelled),
                 // the G2 rows only seed the start: the asked orders' pass 2 below
                 Err(_) => {}
             }
         }
     }
-    let ties = ties_of(record, sides);
-    let orders: Vec<EdgeOrders> = sides.iter().map(|s| s.orders.clone()).collect();
     let (cage, roles, _) = pass_two(start, &ties, &layouts, &orders)?;
-    Ok((cage, roles))
+    Ok((cage, roles, None))
 }
 
 /// The rim's points at a side's stations (module notes, step 6), as G0 jets: the chain's vertices
@@ -1424,8 +1439,11 @@ fn sheet_of(rim: &FillRim<'_>) -> Result<Filled> {
     let above_g0 = start.sides.iter().any(|s| s.order > 0);
     let ties = start.ties();
     let (cage, sheet) = if above_g0 {
-        let (cage, _) = start_pass_two(&start.cage, &start.record, &start.sides)?;
-        let sheet = banded_sheet(&cage, &ties, &layouts, &orders)?;
+        let (cage, _, made) = start_pass_two(&start.cage, &start.record, &start.sides)?;
+        let sheet = match made {
+            Some(sheet) => sheet,
+            None => banded_sheet(&cage, &ties, &layouts, &orders)?,
+        };
         (cage, sheet)
     } else {
         let sheet = banded_sheet(&start.cage, &ties, &layouts, &orders)?;
