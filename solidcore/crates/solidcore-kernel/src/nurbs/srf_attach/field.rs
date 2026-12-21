@@ -46,7 +46,17 @@
 //! - [`sampled`] (F): the face's own derivatives at stations, made homogeneous as
 //!   `N^h = (w N, w)` (so `N^h_u = (w N_u, 0)`, `N^h_uu = (w N_uu, 0)`,
 //!   `N^h_us = (w' N_u + w N_us, 0)`) and interpolated ([`interp_given_params`]); exact only at
-//!   the stations.
+//!   the stations. The stations lie at the knots' Greville abscissae ([`sample_sites`]), the
+//!   averages of `p` consecutive knots, where interpolation on the given knots is well posed (de
+//!   Boor, *A Practical Guide to Splines*, 1978, ch. XIII; on uniform interior knots each row of
+//!   a cubic's system is `(1/6, 2/3, 1/6)`, diagonally dominant). Stations even in the parameter
+//!   under clamped uniform knots were not: spaced `1/(n-1)` of the range against the knots'
+//!   `1/(n-p)` (`n` the stations), they fall out of step with the Greville abscissae towards the
+//!   ends, and there the system was so poorly conditioned that the interpolant rang between the
+//!   stations with the field's slope at the end: a window's closed rim on a cylinder, its field
+//!   read so from its one vertex, had control points alternating up to 59 times the data and
+//!   `N_u` 28 times its length near the vertex, along the curve (64 stations; 16 rang less), and
+//!   the filled sheet folded back along the rim there.
 //!
 //! **The neighbour's quantities the caller decides with** ([`plane_normal`], [`into_face`],
 //! [`cone_apex`], [`station`]): a plane's natural normal from its axes, the direction into a
@@ -1098,14 +1108,43 @@ pub fn revolution(
     field(FieldKind::Revolution, eh, &nu, nuu, sense, order)
 }
 
+/// Where a [`sampled`] field on `knots` of degree `degree` is read: the knots' Greville
+/// abscissae, `(t_{i+1} + ... + t_{i+p}) / p` for each of the `knots.len() - p - 1` control
+/// points, in increasing order; on clamped knots the first is the range's start and the last its
+/// end exactly (module notes).
+///
+/// Refused: a degree of 0 and fewer knots than `2 (p + 1)`.
+pub fn sample_sites(knots: &[f64], degree: usize) -> Result<Vec<f64>> {
+    let count = knots
+        .len()
+        .checked_sub(degree + 1)
+        .filter(|&n| degree >= 1 && n > degree)
+        .ok_or_else(|| invalid("too few knots for a sampled field of this degree"))?;
+    let p = degree as f64;
+    let mut out = Vec::new();
+    for i in 0..count {
+        let window = knots
+            .get(i + 1..=i + degree)
+            .ok_or_else(|| invalid("too few knots for a sampled field of this degree"))?;
+        // the clamped ends are the range's ends exactly, not a rounded mean of equal knots
+        let site = match (window.first(), window.last()) {
+            (Some(&f), Some(&l)) if f == l => f,
+            _ => window.iter().sum::<f64>() / p,
+        };
+        out.push(site);
+    }
+    Ok(out)
+}
+
 /// The field sampled from the neighbour's derivatives at stations (F): `N^h_u = (w N_u, 0)`,
 /// `N^h_uu = (w N_uu, 0)` and `N^h_us = (w' N_u + w N_us, 0)` at each station (`w, w'` the
 /// curve's weight and its derivative there), each interpolated on `knots` with degree `degree`
-/// ([`interp_given_params`]; one station per control point, Schoenberg-Whitney). The stations'
-/// derivatives are the caller's, already signed into the face. Exact at the stations only.
+/// ([`interp_given_params`]; one station per control point, each at its Greville abscissa,
+/// [`sample_sites`]; module notes). The stations' derivatives are the caller's, already signed
+/// into the face. Exact at the stations only.
 ///
-/// Refused: knots that do not span the curve's parameter range exactly, a station outside it,
-/// and the interpolation's own refusals.
+/// Refused: knots that do not span the curve's parameter range exactly, stations that are not at
+/// the knots' [`sample_sites`] one for one, and the interpolation's own refusals.
 pub fn sampled(
     e: &Curve,
     stations: &[Station],
@@ -1127,6 +1166,12 @@ pub fn sampled(
     let (a, b) = eh.param_bounds();
     if knots.first() != Some(&a) || knots.last() != Some(&b) {
         return Err(invalid("the stations' knots must span the curve's range"));
+    }
+    let sites = sample_sites(knots, degree)?;
+    if sites.len() != stations.len() || sites.iter().zip(stations).any(|(&x, st)| x != st.param) {
+        return Err(invalid(
+            "the stations must lie at the knots' Greville abscissae, one per control point",
+        ));
     }
     let mut params = Vec::new();
     let (mut nu, mut nuu, mut nus) = (Vec::new(), Vec::new(), Vec::new());

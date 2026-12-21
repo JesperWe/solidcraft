@@ -725,6 +725,21 @@ fn a_lid_on_a_pocket_rim_fills_the_pocket_solid() {
 /// record (§6.1, §10). Join on: the hole is open below, so the lid bounds no space with the plate
 /// and the stitch glues nothing to the solid's edges: refused, naming the rim's edge, with the tip
 /// to set Join off (R9, D3); the target is not changed.
+///
+/// Tangent (G1) on a curved neighbour (the owner's handle, reduced): a cylinder of radius
+/// `R = 25` about z, 220 tall, with a window cut through its side by a round bar across it (axis
+/// x, radius 25, centre y = 30, z = 110, its seams at z = 110 ± 25, y = 30, off the cylinder, so
+/// the window's rim is one closed edge with one vertex, on a traced curve read as its spline),
+/// the side copied out as a sheet of its own (offset 0, as the owner's Body4) and the window
+/// filled at G1, joined to it. The rim is an O-grid; its neighbour is no plane, cylinder ruling or
+/// parallel along the whole rim, so its field is sampled. The seam's normals agree within the
+/// kernel's angle floor (`ANG_TOL_DEG`, 0.5°) at every station: a sampled field read at stations
+/// even in the parameter under clamped uniform knots rang near the rim's one vertex, and the
+/// sheet folded back along the rim there (13.2° on this window; the owner's handle reported
+/// 140.7°). The fill
+/// stays within the window's sagitta of the cylinder: no point of its cage's hull (which holds
+/// the faces, positive weights) is farther from the axis than `R + s`, `s = R − 5 = 20` the
+/// depth of the window (the bar reaches down to y = 30 − 25 = 5, the chord across the cylinder).
 #[test]
 fn a_round_hole_fills_as_an_o_grid_beside_its_rim_and_is_refused_joined() {
     crate::test_corpus::rig_fixes();
@@ -791,6 +806,64 @@ fn a_round_hole_fills_as_an_o_grid_beside_its_rim_and_is_refused_joined() {
         rec,
         "a refused join does not change the target"
     );
+    // G1 on a curved neighbour: the window in a cylinder's side, filled and joined to the side
+    let r = 25.0;
+    let bar: Vec<Profile> = [0.0, PI]
+        .map(|a| Profile::Arc {
+            center: [-40.0, 30.0, 110.0],
+            axis: [1.0, 0.0, 0.0],
+            reference: [0.0, 0.0, 1.0],
+            radius: 25.0,
+            start: a,
+            end: a + PI,
+        })
+        .to_vec();
+    let bar = extrude(&bar, [1.0, 0.0, 0.0], 80.0, 0.0, DraftCorner::Round, true).unwrap();
+    let tube = make_cylinder([0.0; 3], r, 220.0).unwrap();
+    let cut = boolean(tube, bar, BooleanOp::Subtract).unwrap().unwrap();
+    let (cut_rec, cut_order) = cut.to_record().unwrap();
+    let in_window = |p: [f64; 3]| p[1] > 0.0 && p[2] > 60.0 && p[2] < 160.0;
+    let side = (0..cut_rec.faces.len())
+        .find(|&f| {
+            matches!(cut_rec.faces[f].surface, Surface::Cylinder { .. })
+                && face_vertices(&cut_rec, f)
+                    .iter()
+                    .any(|&v| in_window(cut_rec.vertices[v as usize].point))
+        })
+        .unwrap();
+    let tolerance = cut.tolerance().unwrap();
+    let (sheet, _) =
+        crate::offset::offset_surface(&cut, &cut_order, &[side], 0.0, tolerance).unwrap();
+    let sheet_rec = sheet.to_record().unwrap().0;
+    let window = edges_where(&sheet_rec, in_window);
+    assert_eq!(window.len(), 1, "one closed edge round the window");
+    let chain = rim_loops(&sheet_rec, &window).unwrap().rim;
+    let tangent = FillRim {
+        order: 1,
+        ..rim(&sheet, &chain)
+    };
+    let made = fill(&tangent, true).unwrap();
+    assert!(made.join && !made.glued.is_empty());
+    assert_eq!(made.filled.start.layout().family, Family::OGrid);
+    let [seam] = made.filled.sheet.seams.as_slice() else {
+        panic!("one side: {:?}", made.filled.sheet.seams)
+    };
+    assert!(
+        seam.angle <= solidcore::geom::tol::ANG_TOL_RAD,
+        "the fill meets the cylinder at {}°",
+        seam.angle.to_degrees()
+    );
+    let reach = r + (r - 5.0);
+    for f in &made.filled.sheet.faces {
+        for h in f.surface.homogeneous() {
+            let (x, y) = (h.x / h.w, h.y / h.w);
+            assert!(
+                (x * x + y * y).sqrt() <= reach,
+                "the fill reaches {} from the axis, past R + s = {reach}",
+                (x * x + y * y).sqrt()
+            );
+        }
+    }
 }
 
 /// F1 (c = 3), joined onto a sheet and then closed (F35's second case, D16): the tube of an

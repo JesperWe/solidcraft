@@ -83,8 +83,9 @@
 //!
 //! Ops computes no geometric quantity (docs/layers.md §4): every point, direction, length and
 //! derivative comes from a kernel call. The parameter bookkeeping that is left (affine maps of
-//! intervals, the middle of an interval, negated knots, the length of a knot span, the stations
-//! and knots of a sampled field) is in `params`.
+//! intervals, the middle of an interval, negated knots, the length of a knot span, the knots of a
+//! sampled field) is in `params`; its stations are the kernel's sites on those knots
+//! (`field::sample_sites`).
 //!
 //! **Closed chains and filled sheets** ([`attached_sheet_with`]; T-spline Surface, step 3 design
 //! §5). A tie whose run is closed (`SheetRun::closed`, a sheet side with no corner round a ring of
@@ -166,6 +167,7 @@
 //! interval. An edge on a traced intersection curve is refused: it has no exact spline form.
 
 use solidcore::geom::extent1d::Extent1d;
+use solidcore::geom::tol::ANG_TOL_DEG;
 use solidcore::kernel::CancelToken;
 use solidcore::nurbs::b_spline_curve::BSplineCurve;
 use solidcore::nurbs::b_spline_surface::BSplineSurface;
@@ -404,10 +406,15 @@ pub struct OnEdge {
 const OP: &str = "tspline_attach::attached_sheet";
 /// The kind a refusal of the cage's maths is declined with.
 const KIND: &str = "tspline_attach";
-/// The stations a sampled field is interpolated at (one per control point).
+/// The stations a sampled field is first interpolated at (one per control point, each at its
+/// knots' Greville abscissa: `field::sample_sites`; more where the face needs them,
+/// [`sampled_field`]).
 const SAMPLED_STATIONS: usize = 16;
 /// The degree of a sampled field's splines.
 const SAMPLED_DEGREE: usize = 3;
+/// How many times a sampled field's spans may be halved to bring it within the angle floor
+/// ([`sampled_field`]): 13 spans to 208.
+const SAMPLED_HALVINGS: usize = 4;
 /// The stations each face's seam is measured at, its ends included.
 const MEASURE_STATIONS: usize = 9;
 /// The stations a corner face's seam is measured at, its ends included: twelfths, so its thirds
@@ -2365,15 +2372,27 @@ fn field_of(
 }
 
 /// The field sampled at stations from the face's exact partials along the pcurve, `u` along
-/// the direction into the face across the pcurve (F). The stations are even in the curve's
-/// parameter; a converted conic's pcurve is read at the record's angle there, with its
-/// derivatives (`chain::conic_angle`), so each station's derivatives are along the curve's own
-/// parameter.
+/// the direction into the face across the pcurve (F). The knots are even in the curve's
+/// parameter and the stations at their Greville abscissae (`field::sample_sites`, where the
+/// interpolation is well posed); a converted conic's pcurve is read at the record's angle there,
+/// with its derivatives (`chain::conic_angle`), so each station's derivatives are along the
+/// curve's own parameter.
+///
+/// **As many stations as the face needs.** The field is exact only at its stations; between them
+/// its `N_u` is the interpolant's, and the seam's normals there differ by about the angle between
+/// it and the face's own `N_u` (the strip's cross derivative is `−α N_u + β E'`, `E'` exact). So
+/// the field is checked where a cubic interpolant strays most, the middle between two stations,
+/// against a station computed there: where some `N_u` lies farther than the kernel's angle floor
+/// (`ANG_TOL_DEG`) from the face's, every span is halved and the field sampled again, up to
+/// `SAMPLED_HALVINGS` times (the interpolation error falls as the fourth power of the span, so
+/// each halving divides it by about 16). A field still past the floor then is used as it is: the
+/// seam measures and reports what holds, as for any sampled field. The first sampling is
+/// `SAMPLED_STATIONS`' (a 50 mm side of a pocket needs no more); a window's whole closed rim on a
+/// cylinder, one edge 191 mm round, strayed 1.4° there and 0.05° after one halving.
 fn sampled_field(face: &Face, ew: &EdgeWork, n: &Neighbour, order: usize) -> Result<CrossField> {
     let exact = ExactSurface::new(face.parameters()).map_err(record)?;
     let [a, b] = ew.interval;
-    let mut stations = Vec::new();
-    for s in params::uniform(a, b, SAMPLED_STATIONS) {
+    let station_at = |s: f64| -> Result<field::Station> {
         let [t, dt, ddt] = if ew.conic {
             chain::conic_angle(&ew.curve, s).map_err(status)?
         } else {
@@ -2386,17 +2405,59 @@ fn sampled_field(face: &Face, ew: &EdgeWork, n: &Neighbour, order: usize) -> Res
         };
         let (_, su, sv) = exact.derivs(p.x, p.y).ok_or(Error::Degenerate)?;
         let (suu, suv, svv) = exact.second(p.x, p.y).ok_or(Error::Degenerate)?;
-        stations.push(field::station(
+        Ok(field::station(
             s,
             [su, sv, suu, suv, svv].map(Vec3::from),
             [c1.x, c1.y],
             [c2.x, c2.y],
             [dt, ddt],
             n.forward,
-        ));
+        ))
+    };
+    let mut spans = SAMPLED_STATIONS - SAMPLED_DEGREE;
+    for halving in 0..=SAMPLED_HALVINGS {
+        cancelled()?;
+        let knots = params::clamped_uniform(a, b, spans + SAMPLED_DEGREE, SAMPLED_DEGREE);
+        let sites = field::sample_sites(&knots, SAMPLED_DEGREE).map_err(status)?;
+        let stations = sites
+            .iter()
+            .map(|&s| station_at(s))
+            .collect::<Result<Vec<_>>>()?;
+        let made =
+            field::sampled(&ew.curve, &stations, &knots, SAMPLED_DEGREE, order).map_err(status)?;
+        if halving == SAMPLED_HALVINGS || within_floor(&made, &sites, &station_at)? {
+            return Ok(made);
+        }
+        spans *= 2;
     }
-    let knots = params::clamped_uniform(a, b, SAMPLED_STATIONS, SAMPLED_DEGREE);
-    field::sampled(&ew.curve, &stations, &knots, SAMPLED_DEGREE, order).map_err(status)
+    Err(Error::Internal(format!(
+        "{OP}: a sampled field past its last halving"
+    )))
+}
+
+/// Whether `made`'s `N_u` lies within the kernel's angle floor of the face's own (`station_at`)
+/// at the middle between every two of its stations `sites` ([`sampled_field`]); a field with no
+/// `N_u` (G0) is.
+fn within_floor(
+    made: &CrossField,
+    sites: &[f64],
+    station_at: &dyn Fn(f64) -> Result<field::Station>,
+) -> Result<bool> {
+    let Some(nu) = made.n_u.as_ref() else {
+        return Ok(true);
+    };
+    for pair in sites.windows(2) {
+        let [x0, x1] = [pair.first(), pair.get(1)].map(|x| x.copied().unwrap_or(f64::NAN));
+        let m = params::mid(x0, x1);
+        // `N^h_u = (w N_u, 0)`, `w > 0`: its first three coordinates point along `N_u`
+        let h = nu.eval_pt(m, Span::Left).map_err(status)?;
+        let face = station_at(m)?.n_u;
+        let angle = angle_between_deg(Vec3::new(h.x, h.y, h.z), face);
+        if angle.is_nan() || angle > ANG_TOL_DEG {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 // ---- step 4: the targets ------------------------------------------------------------------
@@ -3546,8 +3607,8 @@ fn measure_curves(
 
 /// Parameter bookkeeping: affine maps between intervals (a fraction of an interval and back,
 /// `1 - f`, the middle, knots turned round), the length of a knot span (a fade
-/// length, in parameter units), and the stations and knots of a sampled field (affine images of
-/// `j / n`). No geometric quantity of a body: those are the kernel's (`srf_attach`).
+/// length, in parameter units), and the knots of a sampled field (affine images of `j / n`). No
+/// geometric quantity of a body: those are the kernel's (`srf_attach`).
 mod params {
     #![allow(
         clippy::float_arithmetic,
@@ -3630,22 +3691,6 @@ mod params {
                 _ => None,
             })
             .reduce(f64::min)
-    }
-
-    /// `n` parameters evenly over `[a, b]`, its ends exactly.
-    pub(super) fn uniform(a: f64, b: f64, n: usize) -> Vec<f64> {
-        let last = n.saturating_sub(1);
-        (0..n)
-            .map(|j| {
-                if j == 0 {
-                    a
-                } else if j == last {
-                    b
-                } else {
-                    a + (b - a) * (j as f64 / last as f64)
-                }
-            })
-            .collect()
     }
 
     /// The clamped knots of `n` degree-`p` functions on `[a, b]`, the inner knots even.

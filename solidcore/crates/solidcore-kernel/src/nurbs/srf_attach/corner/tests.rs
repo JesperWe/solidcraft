@@ -11,7 +11,7 @@
 use super::*;
 use crate::math::Vec3;
 use crate::nurbs::math::CPoint;
-use crate::nurbs::srf_attach::field::{iso, plane, sampled, Sense, Station};
+use crate::nurbs::srf_attach::field::{iso, plane, sample_sites, sampled, Sense, Station};
 use crate::nurbs::srf_attach::targets::{
     euclidean_jet, side_plan, side_rows, Piece, SideInput, Vertex,
 };
@@ -357,17 +357,19 @@ fn a_sampled_field_at_a_corner_builds_and_holds_g0() {
     let ea = line(Vec3::ZERO, Vec3::new(2.0, 0.0, 0.0));
     let eb = line(Vec3::ZERO, Vec3::new(0.0, 2.0, 0.0));
     let fa = plane(&ea, Vec3::Z, Sense::Reversed, 1).unwrap();
-    let stations: Vec<Station> = (0..16)
-        .map(|i| Station {
-            param: f64::from(i) / 15.0,
+    let mut knots = vec![0.0; 4];
+    knots.extend((1..13).map(|j| f64::from(j) / 13.0));
+    knots.extend([1.0; 4]);
+    let stations: Vec<Station> = sample_sites(&knots, 3)
+        .unwrap()
+        .into_iter()
+        .map(|param| Station {
+            param,
             n_u: Vec3::new(-1.0, 0.0, 0.0),
             n_uu: Vec3::ZERO,
             n_us: Vec3::ZERO,
         })
         .collect();
-    let mut knots = vec![0.0; 4];
-    knots.extend((1..13).map(|j| f64::from(j) / 13.0));
-    knots.extend([1.0; 4]);
     let fb = sampled(&eb, &stations, &knots, 3, 1).unwrap();
     let pa = plan_of(&fa, 1, Vec3::new(0.3, 1.0, 0.0), false);
     let pb = plan_of(&fb, 1, Vec3::new(1.0, 0.4, 0.0), false);
