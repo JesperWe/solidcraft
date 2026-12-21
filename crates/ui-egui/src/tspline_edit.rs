@@ -279,7 +279,7 @@ pub struct Net {
 }
 
 /// An attached side's continuity band as the net lists it (the thin band design).
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct NetBand {
     side: SheetSide,
     /// A thin band's fraction of the first cell; `None` for Spread.
