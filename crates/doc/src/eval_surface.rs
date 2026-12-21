@@ -688,7 +688,9 @@ pub(super) fn eval(doc: &Document, vals: &BTreeMap<String, Value>, f: &Feature, 
             // through the fill's history (the body's kept, the fill's made by this feature). It was
             // built where the body is shown from the feature's component, so that must be where
             // the body is.
-            let target = &start.rim.body;
+            let target = start
+                .target(sewn.as_ref())
+                .ok_or_else(|| DocError::Invalid(format!("{}: the saved start names no body: it is malformed", f.name)))?;
             let i = st.bodies.iter().position(|b| &b.name == target).ok_or_else(|| DocError::Unknown(format!("body `{target}`")))?;
             let Some(mb) = st.bodies.get(i).cloned() else { return Err(DocError::Invalid("body".into())) };
             let frame = doc.component_transform(f.component);

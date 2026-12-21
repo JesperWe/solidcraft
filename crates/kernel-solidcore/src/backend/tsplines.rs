@@ -43,12 +43,13 @@ use solidcore_nurbs::tspline::attach::Side;
 use solidcore_nurbs::tspline::start::{self as fill_start, Role};
 use solidcore_nurbs::tspline::{AddedLine, ChartDef, Dir, Join, RowCut, Segment, SplineError, TMesh, TSpline, WeightChange, weighted_points};
 use solidcore_ops::tspline_attach::{self as attach, AttachedSheet, ChainBreak, CurveTie, EdgeOrders, SideSeam, Tie, Tied};
-use solidcore_ops::tspline_fill::{self as fill_ops, FillBody, FillRim, FillStart};
+use solidcore_ops::tspline_fill::{self as fill_ops, FillBody, FillRim, FillStart, ReplaceBody, ReplaceFace};
 use solidcraft_kernel_api::tspline::{
     CageSquare, FILL_SPANS, TAddedLine, TAttached, TChain, TChart, TCurve, TDir, TFill, TFillFamily, TFillLayout, TFillRebased, TFilled, TFlip,
     TJoin, TNet, TReweighted, TRowCut, TRuled, TRun, TSeam, TSheetSide, TSide, TSplineDef, TSplineError, TSplit, TStar, TTie, TWeightChange,
     TWeightRange, sentence,
 };
+use solidcraft_kernel_api::tspline::{TReplace, TReplaceFit, TReplaced};
 use solidcraft_kernel_api::{Construction, Continuity, TSplines, Vec3};
 
 use super::Solidcore;
@@ -517,15 +518,86 @@ fn rim_picks(fill: &TFill<'_, Body>) -> Result<RimPicks> {
 /// their roles. The start is solved at unit weights: a cage point's weight is the user's shaping,
 /// as its offset is, and the start's points are read from the grid alone.
 fn start_on(rim: &FillRim<'_>, cage: &TSpline) -> Result<(Vec<Vec3>, Vec<Role>)> {
+    start_by(cage, |unit| fill_ops::fill_start_on(rim, unit))
+}
+
+/// The start `solve` gives on `cage`'s grid at unit weights ([`start_on`]), its points with their
+/// roles, checked to be one per cage point.
+fn start_by(cage: &TSpline, solve: impl FnOnce(&TSpline) -> solidcore_ops::Result<(TSpline, Vec<Role>)>) -> Result<(Vec<Vec3>, Vec<Role>)> {
     let mut def = plain(cage);
     def.weights = vec![1.0; def.weights.len()];
     let unit = spline(&def).map_err(fill_defect)?;
-    let (start, roles) = fill_ops::fill_start_on(rim, &unit).map_err(fill_err)?;
+    let (start, roles) = solve(&unit).map_err(fill_err)?;
     let start = start.points();
     if start.len() != roles.len() || start.len() != def.points.len() {
         return Err(fill_defect("the start and the cage have different grids"));
     }
     Ok((start, roles))
+}
+
+/// A replacement's face read and checked (step 3 design §7): the target's kernel form, the face,
+/// and each own order by its link's number in Replace's numbering (the face's loops as the record
+/// lists them, the outer first, each run as the record runs it).
+struct FacePicks {
+    form: crate::body::OpsForm,
+    face: usize,
+    order: Option<usize>,
+    orders: Vec<(usize, usize)>,
+}
+
+impl FacePicks {
+    /// The face in solidcore's terms, with `replace`'s spans and degree.
+    fn face(&self, replace: &TReplace<'_, Body>) -> ReplaceFace<'_> {
+        ReplaceFace {
+            body: &self.form.0,
+            face: self.face,
+            order: self.order,
+            orders: self.orders.clone(),
+            spans: replace.spans,
+            degree: replace.degree,
+        }
+    }
+}
+
+/// `replace`'s face read and checked ([`FacePicks`]).
+fn face_picks(replace: &TReplace<'_, Body>) -> Result<FacePicks> {
+    let target: &Body = replace.target;
+    target.require_brep("replacing a face")?;
+    if !FILL_SPANS.contains(&replace.spans) {
+        return Err(KernelError::Invalid(format!("a replacement takes {} to {} spans, not {}", FILL_SPANS.start(), FILL_SPANS.end(), replace.spans)));
+    }
+    if !matches!(replace.degree, 1 | 3) {
+        return Err(KernelError::Invalid(format!("a replacement's cage is cubic (3) or linear (1), not degree {}", replace.degree)));
+    }
+    let form = target.ops_body_result("replacing a face", || KernelError::Invalid("a mesh body has no exact faces to replace".into()))?;
+    // The ops record is the body's own, in canonical order: the face's and edges' indices are its.
+    let (record, _) = form.0.to_record().map_err(fill_err)?;
+    if record.edges.len() != target.record().edges.len() || record.faces.len() != target.record().faces.len() {
+        return Err(fill_defect("the body's record and its kernel form number their faces and edges differently"));
+    }
+    let face = record.faces.get(replace.face).ok_or_else(|| KernelError::Invalid(format!("the body has no face {}", replace.face)))?;
+    // The face's links, as Replace numbers them: its loops in the record's order, each as it runs.
+    let links: Vec<usize> = face
+        .loops
+        .iter()
+        .flat_map(|l| match l {
+            solidcore_record::brep::Loop::Edges { edges } => edges.iter().map(|u| u.edge as usize).collect::<Vec<usize>>(),
+            solidcore_record::brep::Loop::Vertex { .. } => Vec::new(),
+        })
+        .collect();
+    let mut orders: Vec<(usize, usize)> = Vec::with_capacity(replace.orders.len());
+    for &(edge, g) in &replace.orders {
+        let place = links
+            .iter()
+            .position(|&e| e == edge)
+            .ok_or_else(|| KernelError::Invalid(format!("an edge's own order is on edge {edge}, which is not one of the face's edges")))?;
+        if orders.iter().any(|&(p, _)| p == place) {
+            return Err(KernelError::Invalid(format!("two orders on one edge of the face (edge {edge})")));
+        }
+        orders.push((place, derivatives_of(g)?));
+    }
+    let order = replace.order.map(derivatives_of).transpose()?;
+    Ok(FacePicks { form, face: replace.face, order, orders })
 }
 
 impl TSplines for Solidcore {
@@ -761,6 +833,86 @@ impl TSplines for Solidcore {
         let edited = spline(cage).map_err(|e| KernelError::Invalid(format!("T-spline: {e}")))?;
         let (ruled, report) = edited.attach_rule_report(&sides).map_err(|e| KernelError::Invalid(e.to_string()))?;
         let (start, roles) = start_on(&rim, &ruled)?;
+        let absolute = ruled.points();
+        let offsets = fill_start::offsets(&start, &absolute, &roles).map_err(fill_defect)?;
+        Ok(TFillRebased {
+            cage: plain(&ruled),
+            free: roles.iter().map(|r| *r == Role::Free).collect(),
+            start,
+            offsets,
+            closed: report.closed.iter().map(added).collect(),
+            round_star: report.round_star,
+        })
+    }
+
+    fn tspline_replace(&self, replace: &TReplace<'_, Body>) -> Result<TReplaced<Body>> {
+        let target: &Body = replace.target;
+        let picks = face_picks(replace)?;
+        let rf = picks.face(replace);
+        // A saved replacement: the start and fit on its own grid, each free point the start plus
+        // its offset, every other point and every weight as saved; ops refits the locked rows and
+        // sews it, with no fit of its own. A new one is fitted on the layout's own cage.
+        let mut known: Option<(Vec<Vec3>, Vec<Role>)> = None;
+        let shaped = match replace.saved {
+            None => None,
+            Some(saved) => {
+                let given = spline(saved.cage).map_err(|e| KernelError::Invalid(format!("the saved replacement's cage: {e}")))?;
+                let (start, roles) = start_by(&given, |unit| fill_ops::replace_start_on(&rf, unit))?;
+                let free_count = roles.iter().filter(|r| **r == Role::Free).count();
+                if saved.offsets.len() != free_count || saved.offsets.iter().any(|o| !o.is_finite()) {
+                    return Err(KernelError::Invalid(format!(
+                        "the saved fill is malformed: it has {} offsets for the {free_count} free points of its start",
+                        saved.offsets.len()
+                    )));
+                }
+                let mut def = saved.cage.clone();
+                def.points = fill_start::rebuilt(&start, saved.offsets, &roles).map_err(fill_defect)?;
+                known = Some((start, roles));
+                Some(spline(&def).map_err(fill_defect)?)
+            }
+        };
+        let ReplaceBody { fill, loops, fit, .. } = fill_ops::replace_on(&rf, shaped.as_ref()).map_err(fill_err)?;
+        let FillBody { filled, join: joined, body, history, closed, pieces, .. } = fill;
+        let sheet = &filled.sheet;
+        let absolute = sheet.cage.points();
+        let (start, roles) = match known.filter(|(start, _)| start.len() == absolute.len()) {
+            Some(known) => known,
+            None => start_by(&sheet.cage, |unit| fill_ops::replace_start_on(&rf, unit))?,
+        };
+        if sheet.locked.len() != absolute.len() || start.len() != absolute.len() {
+            return Err(fill_defect("the fitted cage and its start have different grids"));
+        }
+        let offsets = fill_start::offsets(&start, &absolute, &roles).map_err(fill_defect)?;
+        let links: Vec<(usize, bool)> = loops.rim.iter().chain(loops.holes.iter().flatten()).copied().collect();
+        Ok(TReplaced {
+            filled: TFilled {
+                form: fill_form(&body, history, joined, target)?,
+                joined,
+                closed,
+                cage: plain(&sheet.cage),
+                free: roles.iter().map(|r| *r == Role::Free).collect(),
+                start,
+                offsets,
+                locked: sheet.locked.clone(),
+                seams: sheet.seams.iter().cloned().map(seam).collect(),
+                pieces,
+                layout: fill_layout(&filled.start, &links, sheet),
+            },
+            fit: TReplaceFit { worst: fit.worst, mean: fit.mean, stations: fit.stations, left_out: fit.left_out },
+        })
+    }
+
+    fn tspline_replace_rebase(&self, replace: &TReplace<'_, Body>, cage: &TSplineDef) -> Result<TFillRebased> {
+        let picks = face_picks(replace)?;
+        let rf = picks.face(replace);
+        // The sides at their orders, as the face's layout ties them (read from a replacement on the
+        // layout's own cage): the edited cage is closed under their rule first, as an attachment
+        // closes its cage, then the start and fit are solved on it.
+        let laid = fill_ops::replace_on(&rf, None).map_err(fill_err)?;
+        let sides: Vec<(usize, Side, usize)> = laid.fill.filled.start.sides.iter().map(|s| (s.chart, s.side, s.order)).collect();
+        let edited = spline(cage).map_err(|e| KernelError::Invalid(format!("T-spline: {e}")))?;
+        let (ruled, report) = edited.attach_rule_report(&sides).map_err(|e| KernelError::Invalid(e.to_string()))?;
+        let (start, roles) = start_by(&ruled, |unit| fill_ops::replace_start_on(&rf, unit))?;
         let absolute = ruled.points();
         let offsets = fill_start::offsets(&start, &absolute, &roles).map_err(fill_defect)?;
         Ok(TFillRebased {

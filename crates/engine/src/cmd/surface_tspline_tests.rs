@@ -900,7 +900,9 @@ fn an_edge_of_a_chain_takes_its_own_order_and_the_side_eases_between() {
 /// and Join on sews the shaped lid in again. Saved offsets that are not one per free point are
 /// refused as malformed, naming the fill. A pocket round an island, its rim and the island's top
 /// edges picked together, fills as a ring round the island (F2), joined into a closed block of
-/// 32000 mm³. Two openings picked together are refused; each refusal
+/// 32000 mm³. A block's top face replaced (F3) stays closed at its volume, fitted to rounding, the
+/// old face gone and the saved form read back as written. Two openings picked together are
+/// refused; each refusal
 /// leaves the design as it was. Touch (g0), as solidcore's own pocket case, so the lid starts flat
 /// at the block's top.
 #[test]
@@ -1079,6 +1081,42 @@ fn a_fill_lids_a_pocket_keeps_its_offsets_through_a_split_and_refuses_two_openin
     let b = isle(&mut s);
     assert_eq!(b["closed"], json!(true), "{b}");
     assert!((f(&b["volume_mm3"]) - 32000.0).abs() < 32e-3, "the pocket filled round its island: {b}");
+
+    // Replace (F3): a block's top face replaced by a T-spline Surface laid out on its loop, fitted
+    // to it and sewn back in its place. Its edges meet the sides at right angles, so as the old face
+    // did is Touch (g0) on all four, and a plane with G0 edges is fitted to rounding (design §10):
+    // the cage is the flat start in z = 20, so each fit distance is the rounding of points of size
+    // at most 360 mm through some thousand operations, under 360 · 1e3 · 2.2e-16 ≈ 8e-11 mm, so
+    // 1e-9 mm holds it. The block stays closed at 40 · 40 · 20 = 32000 mm³, and the top face's name
+    // is gone from it.
+    run(&mut s, "solid.box", json!({"corner": [300, 0, 0], "length": 40, "width": 40, "height": 20, "body_name": "Slab"}));
+    let slab_faces = |s: &mut Session| -> Vec<(String, f64)> {
+        let r = run(s, "model.faces", json!({"body": "Slab"}));
+        r["faces"].as_array().into_iter().flatten().map(|x| (x["name"].as_str().unwrap_or_default().to_string(), f(&x["centroid"][2]))).collect()
+    };
+    let top = slab_faces(&mut s).into_iter().find(|(_, z)| (z - 20.0).abs() < 1e-9).map(|(n, _)| n).unwrap_or_else(|| panic!("the slab's top"));
+    let r = run(&mut s, "surface.tspline.replace", json!({"face": [320, 20, 20], "name": "New top"}));
+    assert_eq!(r["changed_bodies"], json!(["Slab"]), "{r}");
+    assert!(f(&r["fit"]["worst"]) < 1e-9 && r["fit"]["stations"].as_u64().is_some_and(|n| n > 0), "{r}");
+    assert!(r["fit"]["text"].as_str().is_some_and(|t| !t.is_empty()), "{r}");
+    let slab = |s: &mut Session| {
+        let m = run(s, "inspect.measure", json!({}));
+        m["bodies"].as_array().into_iter().flatten().find(|b| b["name"] == json!("Slab")).cloned().unwrap_or_else(|| panic!("no Slab: {m}"))
+    };
+    let b = slab(&mut s);
+    assert_eq!(b["closed"], json!(true), "{b}");
+    assert!((f(&b["volume_mm3"]) - 32000.0).abs() < 32e-3, "the volume is unchanged: {b}");
+    assert!(!slab_faces(&mut s).iter().any(|(n, _)| *n == top), "the old top face is gone");
+    let kind = s.doc.features.iter().find(|x| x.name == "New top").map(|x| x.kind.clone()).unwrap_or_else(|| panic!("no replacement"));
+    let saved = serde_json::to_value(&kind).unwrap();
+    assert_eq!(
+        (&saved["start"]["kind"], &saved["start"]["spans"], &saved["sewn"]["body"]),
+        (&json!("replace"), &json!(4), &json!("Slab")),
+        "{saved}"
+    );
+    assert_eq!(saved["sewn"]["face"]["name"], json!(top), "{saved}");
+    assert!(saved["start"].get("rim").is_none() && saved["start"].get("order").is_none(), "as the old face, no rim: {saved}");
+    assert_eq!(serde_json::from_value::<solidcraft_doc::FeatureKind>(saved).unwrap(), kind, "the saved form reads back as written");
 
     // Two openings picked together (R10).
     run(&mut s, "solid.box", json!({"corner": [100, 0, 0], "length": 60, "width": 30, "height": 20, "body_name": "Plate"}));

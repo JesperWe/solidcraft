@@ -23,7 +23,9 @@
 //! closed loop of a body's edges, started smooth inside it and met at each edge, by default sewn
 //! into the body. It returns `add_feature`'s reply with the layout and how each side meets the rim
 //! ([`TsplineFillResult`]). `surface.tspline.join` sews a fill into its body or takes it out
-//! again, and returns a [`TsplineEdited`].
+//! again, and returns a [`TsplineEdited`]. `surface.tspline.replace` replaces a face with a
+//! T-spline Surface fitted to it and sewn in its place, and returns Fill's reply plus the fit
+//! ([`TsplineReplaceResult`]).
 
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::{Deserialize, Serialize};
@@ -637,4 +639,61 @@ pub struct TsplineFillResult {
     pub layout: TsplineFillLayout,
     /// How each side of the fill meets the rim.
     pub seams: Vec<TsplineFillSeam>,
+}
+
+/// Replace a face with a T-spline Surface.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct ReplaceParams {
+    /// A world point on the face to replace (mm): the face it lies on, kept by its persistent name.
+    pub face: Point3,
+    /// The body whose face it is (default: the body with a face at the point).
+    #[serde(default)]
+    pub body: Option<String>,
+    /// How the new surface meets the faces beside every edge (default: as the old face did,
+    /// tangent where it met its neighbour smoothly, touching elsewhere; g0 for a linear cage).
+    #[serde(default)]
+    #[schemars(schema_with = "order_schema")]
+    pub order: Option<String>,
+    /// Edges of the face with their own continuity.
+    #[serde(default)]
+    #[schemars(length(max = MAX_CHAIN_PICKS))]
+    pub orders: Option<Vec<FillEdgeOrder>>,
+    /// The cage squares along each side of a region, 2 to 16 (default 4): more follow the old face
+    /// more closely.
+    #[serde(default)]
+    #[schemars(range(min = 2, max = 16))]
+    pub spans: Option<usize>,
+    /// The cage's degree: 3 (default, smooth) or 1 (flat squares, touch only).
+    #[serde(default)]
+    pub degree: Option<usize>,
+    #[serde(flatten, deserialize_with = "feature_common")]
+    pub common: FeatureCommon,
+}
+
+/// How closely a replacing surface follows the old face: the distance from the new surface to its
+/// foot on the old face, measured at stations.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct TsplineReplaceFit {
+    /// The largest distance measured (mm).
+    pub worst: f64,
+    /// The mean distance measured (mm).
+    pub mean: f64,
+    /// The stations measured.
+    pub stations: usize,
+    /// The stations left out: where the face's parameters fold, or the foot is not settled or off
+    /// the face.
+    pub left_out: usize,
+    /// The worst distance in the design's unit, as the panel shows it.
+    pub text: String,
+}
+
+/// What `surface.tspline.replace` returns: `surface.tspline.fill`'s reply ([`TsplineFillResult`]),
+/// plus the fit.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct TsplineReplaceResult {
+    #[serde(flatten)]
+    pub fill: TsplineFillResult,
+    /// How closely the new surface follows the old face.
+    pub fit: TsplineReplaceFit,
 }

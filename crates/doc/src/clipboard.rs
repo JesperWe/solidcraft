@@ -714,13 +714,19 @@ impl crate::Feature {
         }
         match &mut self.kind {
             // An attached side keeps its chain's edges, and its pins, by name.
-            K::SurfaceTspline { attached, start, .. } => {
+            K::SurfaceTspline { attached, start, sewn, .. } => {
                 for a in attached {
                     a.remap_names(ids, bodies);
                 }
-                // A fill keeps its rim's edges by name, as an attached chain does.
+                // A fill keeps its rim's edges by name, and a replacement its edges and its face,
+                // as an attached chain does.
                 if let Some(start) = start {
-                    start.rim.remap_names(ids, bodies);
+                    start.remap_names(ids, bodies);
+                }
+                if let Some(face) = sewn.as_mut().and_then(|s| s.face.as_mut())
+                    && !face.name.is_empty()
+                {
+                    face.name = crate::remap_topology(&face.name, ids, bodies);
                 }
             }
             K::Form { definition, .. } => {

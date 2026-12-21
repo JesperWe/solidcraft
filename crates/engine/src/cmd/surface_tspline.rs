@@ -50,12 +50,17 @@
 //! the start solved again on the new grid, the offsets taken from it), so the shape does not move
 //! at the edit. `surface.tspline.join` sews the fill in or takes it out. A fill's sides follow its
 //! rim, so attach, detach, continue and edge_order refuse it.
+//!
+//! `surface.tspline.replace` replaces a face (design §7, §9.1): the kernel lays a cage out on the
+//! face's loops, fits it to the face and sews it back in its place; the reply adds how closely it
+//! follows the old face (`fit`). It is saved and edited as a fill is, always sewn in (its face kept
+//! by name in `sewn.face`), so `surface.tspline.join` refuses it.
 
 use serde_json::{Value, json};
 use solidcraft_doc::forms::Placement;
 use solidcraft_doc::tspline_surface::{
     self as ts, AttachTo, AttachedCurve, Attachment, DEGREES, Definition, EdgeOrder, Edited, MAX_CHAIN_PICKS, MAX_POINTS, MAX_SIZE, MAX_SPANS, Rim,
-    SIDES, Sewn, Side, Start, WeightChange,
+    SIDES, Sewn, Side, Start, StartKind, WeightChange,
 };
 use solidcraft_doc::{BodyName, FeatureKind, PlaneRef, Position, SketchId};
 use solidcraft_geom::prelude::*;
@@ -69,10 +74,10 @@ use super::features::{add_feature, add_feature_local, plane_param};
 use crate::params::bad;
 use crate::schema::features::FeatureResult;
 use crate::schema::surface_tspline::{
-    AttachCurve, AttachParams, ContinueParams, DetachParams, EdgeOrderParams, FillParams, JoinParams, MovePointsParams, NetParams, SplitCut,
-    SplitParams, SquarePick, SquaresParams, TsplineAttached, TsplineChainEdge, TsplineClosedLine, TsplineEdited, TsplineFillHold, TsplineFillLayout,
-    TsplineFillResult, TsplineFillSeam, TsplineFillStar, TsplineFlip, TsplineNet, TsplineParams, TsplineSheetSide, TsplineSide, TsplineSquare,
-    TsplineStar, TsplineWeightRange, WeightParams, WeightRangeParams,
+    AttachCurve, AttachParams, ContinueParams, DetachParams, EdgeOrderParams, FillParams, JoinParams, MovePointsParams, NetParams, ReplaceParams,
+    SplitCut, SplitParams, SquarePick, SquaresParams, TsplineAttached, TsplineChainEdge, TsplineClosedLine, TsplineEdited, TsplineFillHold,
+    TsplineFillLayout, TsplineFillResult, TsplineFillSeam, TsplineFillStar, TsplineFlip, TsplineNet, TsplineParams, TsplineReplaceFit,
+    TsplineReplaceResult, TsplineSheetSide, TsplineSide, TsplineSquare, TsplineStar, TsplineWeightRange, WeightParams, WeightRangeParams,
 };
 use crate::schema::types::Point3;
 use crate::schema::{TypedContract, output_schema_for};
@@ -91,6 +96,7 @@ const WEIGHT: TypedContract<WeightParams> = TypedContract::new();
 const WEIGHT_RANGE: TypedContract<WeightRangeParams> = TypedContract::new();
 const FILL: TypedContract<FillParams> = TypedContract::new();
 const JOIN: TypedContract<JoinParams> = TypedContract::new();
+const REPLACE: TypedContract<ReplaceParams> = TypedContract::new();
 
 /// What a move of a locked point is told.
 const LOCKED: &str = "a locked point follows its attachment: detach the side to move it";
@@ -194,6 +200,14 @@ pub static COMMANDS: &[CommandSpec] = &[
         .params(
             "edges: [[x,y,z]] world points on the edges round one opening of one body, one or more per edge, in any order (open edges of a sheet, or a solid's edges round a pocket or a hole), each kept by its persistent name; the loops they make are the opening's rim and, inside it, its holes (an island in a pocket), told apart by how they nest; body?: the body whose edges they are (default: the body with an edge at the points), in the model before the feature; order?: g0|g1|g2 (default g1, tangent to the faces beside the rim; g0 for a linear cage); orders?: [{edge: [x,y,z], order}] rim edges with their own continuity, eased from one to the next over about one cage square; spans?: 2 to 16 cage squares along each side of a region (default 2; the layout may raise it, an O-grid or a lens to 3); degree?: 1|3 (default 3; 1: flat squares, g0 only); join?: bool (default true: the fill is sewn into the body, which keeps its name, and a lid on a solid's pocket fills the pocket; false: a sheet of its own). The kernel lays the cage out for the loop's corners (one region for four corners, a fan round a star point for more, an O-grid for none, a ring round one hole, pieces round more), starts it smooth inside and meets the rim exactly at each edge's order. Refused, in the kernel's words with a way out: edges that do not close loops, separate openings at once (fill each on its own), a hole touching the rim or loops whose outlines meet, a rim over several bodies, a cusp or slit, a rim with one corner, a corner the fill can't leave smoothly, a rim edge it can't be sewn along with join. Returns the feature, layout {family (o_grid, corner_ring, lens, fan, one_chart, cut, ring, pieces), charts, stars: [{at, valence}], corners, splits, split_vertices, passed_reflex, degenerate_corners: [{at, holds}]} and seams: [{chart, side, exact, gap, angle_deg}]. name?, body_name?",
         ),
+    CommandSpec::new("surface.tspline.replace", "Replace Face with T-spline", crate::checked!("surface.tspline.replace", replace))
+        .begins_edit()
+        .icon("surface_tspline")
+        .contract(&REPLACE)
+        .output(output_schema_for::<TsplineReplaceResult>)
+        .params(
+            "face: [x,y,z] a world point on the face to replace, kept by its persistent name; body?: the body whose face it is (default: the body with a face at the point), in the model before the feature; order?: g0|g1|g2, how the new surface meets the faces beside every edge (default: as the old face did, g1 where it met its neighbour smoothly, g0 elsewhere; g0 for a linear cage); orders?: [{edge: [x,y,z], order}] edges of the face with their own continuity; spans?: 2 to 16 cage squares along each side of a region (default 4: more follow the old face more closely); degree?: 1|3 (default 3). The kernel lays a cage out on the face's loops (its outer loop and its holes), starts it smooth, fits it to the face, meets the neighbours at each edge's order and sews it back in the face's place, so a solid stays closed; the old face is gone and the new surface is a T-spline whose cage can be shaped. Refused, in the kernel's words with a way out: a face that wraps round its surface's seam (a whole cylinder side: split it first), a pole or a cone's tip, an open edge (use surface.tspline.fill), loops that touch, a corner the surface can't leave smoothly. Returns the feature, layout and seams as surface.tspline.fill, and fit {worst, mean, stations, left_out, text}: the distance from the new surface to the old face, measured at stations, in mm, and the worst in the design's unit. name?, body_name?",
+        ),
     CommandSpec::new("surface.tspline.join", "Join T-spline Fill", crate::checked!("surface.tspline.join", join))
         .icon("surface_tspline")
         .contract(&JOIN)
@@ -241,11 +255,23 @@ fn create(s: &mut Session, p: &Value) -> Result<Value> {
     add_feature(s, p, FeatureKind::SurfaceTspline { definition: Box::new(definition), attached: Vec::new(), sewn: None, start: None })
 }
 
-/// A fill's saved start and its sewing, as the edits read them.
+/// A fill's or replacement's saved start and its sewing, as the edits read them.
 #[derive(Clone)]
 struct Fill {
     start: Start,
     sewn: Option<Sewn>,
+}
+
+impl Fill {
+    /// The sewing a query or an edit's check builds with: none for a fill (its cage, locked and free
+    /// points do not depend on Join, and a build without it does no split, sewing or solid proof);
+    /// a replacement's own, which names its face and is always sewn.
+    fn query_sewn(&self) -> Option<&Sewn> {
+        match self.start.kind {
+            StartKind::Fill => None,
+            StartKind::Replace => self.sewn.as_ref(),
+        }
+    }
 }
 
 /// A T-spline Surface feature as the edits read it.
@@ -304,7 +330,7 @@ fn not_for_fill(f: &Found, cmd: &str, why: &str) -> Result<()> {
 fn build_fill(s: &mut Session, cmd: &str, f: &Found, definition: &Definition, fill: &Fill) -> Result<TFilled<solidcraft_kernel::Body>> {
     s.flush_deferred_edits();
     let st = s.model.state_before(f.id);
-    ts::build_fill(&s.doc, &st, f.component, &f.name, definition, &fill.start, None).map_err(|e| bad(cmd, e.to_string()))
+    ts::build_fill(&s.doc, &st, f.component, &f.name, definition, &fill.start, fill.query_sewn()).map_err(|e| bad(cmd, e.to_string()))
 }
 
 /// Write a fill's `definition` and `start` into feature `f` through `timeline.edit`, and its
@@ -526,7 +552,7 @@ fn shown(s: &Session, f: &Found) -> (Definition, Vec<bool>, Vec<TFlip>) {
         // A fill as built, its rim rows fitted and locked (with Join off: the cage does not depend
         // on it, and the net is read on the window thread); it has no flip widgets.
         let before = s.model.state_before(f.id);
-        let built = ts::build_fill(&s.doc, &before, f.component, &f.name, &f.definition, &fill.start, None).ok().and_then(|made| {
+        let built = ts::build_fill(&s.doc, &before, f.component, &f.name, &f.definition, &fill.start, fill.query_sewn()).ok().and_then(|made| {
             let TFilled { cage, locked, .. } = made;
             let fitted = f.definition.fitted(cage).ok()?;
             (locked.len() == fitted.points.len()).then_some((fitted, locked, Vec::new()))
@@ -1219,12 +1245,19 @@ fn fill(s: &mut Session, p: &Value) -> Result<Value> {
     let rim =
         Rim { body: BodyName::from(body.clone()), edges: edges.into_iter().map(Position).collect(), edge_names: Vec::new(), order, edge_orders };
     let (definition, start, made) = ts::fill_new(&s.doc, &st, s.active_component, &rim, spans, degree, join).map_err(|e| bad(cmd, e.to_string()))?;
-    let sewn = join.then(|| Sewn { body: BodyName::from(body) });
+    let sewn = join.then(|| Sewn { body: BodyName::from(body), face: None });
     let kind = FeatureKind::SurfaceTspline { definition: Box::new(definition), attached: Vec::new(), sewn, start: Some(start) };
     // Built in the active component's frame already: added as it is.
-    let v = add_feature_local(s, p, kind)?;
+    let mut v = add_feature_local(s, p, kind)?;
+    with_layout(&mut v, &made, &frame, cmd)?;
+    Ok(v)
+}
+
+/// A fill's or replacement's feature reply `v` (as `add_feature` gave it) with its layout and how
+/// each side meets its edges (`TsplineFillResult`), points placed in the world by `frame`.
+fn with_layout(v: &mut Value, made: &TFilled<solidcraft_kernel::Body>, frame: &solidcraft_doc::Mat, cmd: &str) -> Result<()> {
     let world = |at: Vec3| -> [f64; 3] {
-        let w = solidcraft_doc::apply_point(&frame, at);
+        let w = solidcraft_doc::apply_point(frame, at);
         [w.x, w.y, w.z]
     };
     let layout = TsplineFillLayout {
@@ -1253,12 +1286,88 @@ fn fill(s: &mut Session, p: &Value) -> Result<Value> {
             angle_deg: m.angle.to_degrees(),
         })
         .collect::<Vec<TsplineFillSeam>>();
-    // The feature's reply as add_feature gave it, with the layout and the seams
-    // (`TsplineFillResult`).
-    let mut v = v;
     if let Some(o) = v.as_object_mut() {
         o.insert("layout".into(), serde_json::to_value(layout).map_err(|e| bad(cmd, e.to_string()))?);
         o.insert("seams".into(), serde_json::to_value(seams).map_err(|e| bad(cmd, e.to_string()))?);
+    }
+    Ok(())
+}
+
+/// The body with a face at `at` (in the active component's frame) as that component sees the
+/// model `shown`: the one body that has one. None, or several, are refused.
+fn face_body(shown: &solidcraft_doc::ModelState, at: Vec3, cmd: &str) -> Result<String> {
+    let owners: Vec<&str> = shown
+        .bodies
+        .iter()
+        .filter(|b| !b.body.is_mesh() && b.body.face_at(at, (b.body.size() * 1e-3).max(1e-3)).is_some())
+        .map(|b| b.name.as_str())
+        .collect();
+    match owners.as_slice() {
+        [one] => Ok((*one).to_string()),
+        [] => Err(bad(cmd, "`face` is on no face of a body in the model: pick the face to replace")),
+        many => Err(bad(cmd, format!("`face` lies on faces of {} bodies ({}): name the one to replace with `body`", many.len(), many.join(", ")))),
+    }
+}
+
+/// `surface.tspline.replace`: replace the face at `face` with a T-spline Surface (design §7),
+/// laid out on its loops, fitted to it, met at its edges and sewn back in its place. Every
+/// parameter is checked, and the replacement built, before the feature is added: a refusal leaves
+/// the design as it was.
+fn replace(s: &mut Session, p: &Value) -> Result<Value> {
+    let cmd = "surface.tspline.replace";
+    let q: ReplaceParams = serde_json::from_value(p.clone()).map_err(|e| bad(cmd, e.to_string()))?;
+    let spans = q.spans.unwrap_or(4);
+    if !FILL_SPANS.contains(&spans) {
+        return Err(bad(cmd, format!("`spans` must be a whole number from {} to {}", FILL_SPANS.start(), FILL_SPANS.end())));
+    }
+    let degree = q.degree.unwrap_or(3);
+    if !DEGREES.contains(&degree) {
+        return Err(bad(cmd, "`degree` must be 1 or 3"));
+    }
+    // As the old face met its neighbours by default (design D7); a linear cage at Touch only.
+    let order = match p.get("order") {
+        None | Some(Value::Null) => (degree == 1).then_some(Continuity::G0),
+        v => Some(crate::params::continuity(cmd, v, "`order`", Construction::TsplineAttach)?),
+    };
+    let frame = s.active_component_frame();
+    let to_frame = solidcraft_doc::mat_inverse(&frame).ok_or_else(|| bad(cmd, "the active component is placed by a transform with no inverse"))?;
+    let local = |at: &Point3| solidcraft_doc::apply_point(&to_frame, at.0);
+    let at = local(&q.face);
+    let mut edge_orders: Vec<EdgeOrder> = Vec::new();
+    for (k, own) in q.orders.iter().flatten().enumerate() {
+        let raw = p.get("orders").and_then(|v| v.get(k)).and_then(|v| v.get("order"));
+        let g = crate::params::continuity(cmd, raw, "an edge's `order`", Construction::TsplineAttach)?;
+        edge_orders.push(EdgeOrder { edge: Position(local(&own.edge)), edge_name: String::new(), order: g });
+    }
+    if !at.is_finite() || edge_orders.iter().any(|e| !e.edge.is_finite()) {
+        return Err(bad(cmd, "`face` and `orders` must be finite points"));
+    }
+    if degree == 1 && edge_orders.iter().map(|e| e.order).chain(order).any(|g| g > Continuity::G0) {
+        return Err(bad(cmd, "A linear replacement meets the face's neighbours at Touch (g0) only. Tip: use degree 3 for Tangent or Curvature."));
+    }
+    s.flush_deferred_edits();
+    let st = s.model.state();
+    let shown = solidcraft_doc::state_in_frame(&s.doc, &st, s.active_component)?;
+    let body = match q.body.as_deref().map(str::trim).filter(|b| !b.is_empty()) {
+        Some(b) if shown.body(b).is_some() => b.to_string(),
+        Some(b) => return Err(bad(cmd, format!("no body named `{b}` in the model"))),
+        None => face_body(&shown, at, cmd)?,
+    };
+    let (definition, start, sewn, made) =
+        ts::replace_new(&s.doc, &st, s.active_component, &BodyName::from(body), at, order, edge_orders, spans, degree)
+            .map_err(|e| bad(cmd, e.to_string()))?;
+    let kind = FeatureKind::SurfaceTspline { definition: Box::new(definition), attached: Vec::new(), sewn: Some(sewn), start: Some(start) };
+    let mut v = add_feature_local(s, p, kind)?;
+    with_layout(&mut v, &made.filled, &frame, cmd)?;
+    let fit = TsplineReplaceFit {
+        worst: made.fit.worst,
+        mean: made.fit.mean,
+        stations: made.fit.stations,
+        left_out: made.fit.left_out,
+        text: solidcraft_doc::display_units::format_length(made.fit.worst, &s.doc.units, 6),
+    };
+    if let Some(o) = v.as_object_mut() {
+        o.insert("fit".into(), serde_json::to_value(fit).map_err(|e| bad(cmd, e.to_string()))?);
     }
     Ok(v)
 }
@@ -1270,16 +1379,20 @@ fn join(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "surface.tspline.join";
     let q: JoinParams = serde_json::from_value(p.clone()).map_err(|e| bad(cmd, e.to_string()))?;
     let f = tspline_feature(s, p, cmd)?;
-    let Some(fill) = f.fill.clone() else {
+    let Some(fill) = f.fill.clone().filter(|x| x.start.kind == StartKind::Fill) else {
         return Err(bad(
             cmd,
-            format!("{} is not a fill: only a fill of an opening is joined to its body. Tip: make one with surface.tspline.fill.", f.name),
+            format!(
+                "{} is not a fill: only a fill of an opening is joined to its body (a replacement is always sewn in its face's place). Tip: make one with surface.tspline.fill.",
+                f.name
+            ),
         ));
     };
     if q.join == fill.sewn.is_some() {
         return reply(cmd, &f, &f.definition, &Besides::default());
     }
-    let sewn = q.join.then(|| Sewn { body: fill.start.rim.body.clone() });
+    let Some(body) = fill.start.target(None) else { return Err(bad(cmd, format!("{}: the saved fill has no rim: it is malformed", f.name))) };
+    let sewn = q.join.then(|| Sewn { body: body.clone(), face: None });
     write_fill(s, cmd, &f, &f.definition, &fill.start, Some(sewn.as_ref()), &Besides::default())
 }
 

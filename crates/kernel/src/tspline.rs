@@ -14,8 +14,8 @@ use solidcraft_kernel_api::record::Vec3;
 
 pub use solidcraft_kernel_api::tspline::{
     CageSquare, FILL_SPANS, MAX_CHARTS, MAX_POINTS, MAX_VALENCE, MAX_WEIGHT, MIN_WEIGHT, TAddedLine, TAttached, TChain, TChart, TCurve, TDir, TFill,
-    TFillFamily, TFillLayout, TFillRebased, TFillSaved, TFilled, TFlip, TJoin, TNet, TReweighted, TRowCut, TRuled, TRun, TSeam, TSheetSide, TSide,
-    TSplineDef, TSplineError, TSplit, TStar, TTie, TWeightChange, TWeightRange, sentence,
+    TFillFamily, TFillLayout, TFillRebased, TFillSaved, TFilled, TFlip, TJoin, TNet, TReplace, TReplaceFit, TReplaced, TReweighted, TRowCut, TRuled,
+    TRun, TSeam, TSheetSide, TSide, TSplineDef, TSplineError, TSplit, TStar, TTie, TWeightChange, TWeightRange, sentence,
 };
 
 #[cfg(not(feature = "solidcore"))]
@@ -380,5 +380,34 @@ pub fn fill_rebase(fill: &TFill<'_, Body>, cage: &TSplineDef) -> Result<TFillReb
         Which::Solidcore => Solidcore.tspline_fill_rebase(fill, cage),
         #[cfg(not(feature = "solidcore"))]
         Which::Stub => Err(crate::KernelError::Failed(format!("rebasing a T-spline fill: {NO_KERNEL}"))),
+    }
+}
+
+/// The face `replace` names replaced by a T-spline sheet sewn into its body ([`TReplaced`]); a saved
+/// replacement built again from the start and fit on its grid plus its offsets. Marks the Loft
+/// operation's family used, as [`sheet`] does.
+///
+/// # Errors
+/// The kernel's refusal, naming its cause and a way out; always in the stub build.
+pub fn replace(replace: &TReplace<'_, Body>) -> Result<TReplaced<Body>> {
+    let _ = which(OpKind::Loft);
+    match which(OpKind::TSplines) {
+        #[cfg(feature = "solidcore")]
+        Which::Solidcore => Solidcore.tspline_replace(replace),
+        #[cfg(not(feature = "solidcore"))]
+        Which::Stub => Err(crate::KernelError::Failed(format!("a T-spline replacement: {NO_KERNEL}"))),
+    }
+}
+
+/// [`fill_rebase`] for a replacement ([`TReplace`]).
+///
+/// # Errors
+/// The kernel's refusal, naming its cause; always in the stub build.
+pub fn replace_rebase(replace: &TReplace<'_, Body>, cage: &TSplineDef) -> Result<TFillRebased> {
+    match which(OpKind::TSplines) {
+        #[cfg(feature = "solidcore")]
+        Which::Solidcore => Solidcore.tspline_replace_rebase(replace, cage),
+        #[cfg(not(feature = "solidcore"))]
+        Which::Stub => Err(crate::KernelError::Failed(format!("rebasing a T-spline replacement: {NO_KERNEL}"))),
     }
 }

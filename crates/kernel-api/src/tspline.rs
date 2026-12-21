@@ -524,6 +524,55 @@ pub struct TFilled<F> {
     pub layout: TFillLayout,
 }
 
+/// A face to replace with a T-spline sheet ([`TSplines::tspline_replace`], T-spline Surface step 3
+/// design §7): laid out on the face's loops, fitted to the face, met at its edges and sewn back
+/// into the body in the face's place.
+#[derive(Clone, Debug)]
+pub struct TReplace<'a, F> {
+    /// The body.
+    pub target: &'a F,
+    /// The face, by its index among the body's faces.
+    pub face: usize,
+    /// How the sheet meets the faces beside every edge not in `orders`; `None` as the old face met
+    /// them (design D7: G1 where it met its neighbour smoothly, G0 elsewhere).
+    pub order: Option<Continuity>,
+    /// Edges of the face with their own order: each by its index among the body's edges. An edge
+    /// the face's loops do not hold, and two orders on one edge, are refused.
+    pub orders: Vec<(usize, Continuity)>,
+    /// The spans per region side, in [`FILL_SPANS`].
+    pub spans: usize,
+    /// The cage's degree: 3, or 1.
+    pub degree: usize,
+    /// A saved replacement to build again: its cage and its offsets from the start (the start and
+    /// fit on that cage's grid). `None` for a new one.
+    pub saved: Option<TFillSaved<'a>>,
+}
+
+/// How closely a replacing sheet follows the old face (design §7.3), in the targets' units (mm):
+/// the distance from the sheet to its foot on the old face's surface, measured at stations.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TReplaceFit {
+    /// The largest distance measured.
+    pub worst: f64,
+    /// The mean of the distances measured.
+    pub mean: f64,
+    /// The stations measured.
+    pub stations: usize,
+    /// The stations left out: where the face's parameters fold, or the foot is not settled or off
+    /// the face.
+    pub left_out: usize,
+}
+
+/// A face replaced ([`TSplines::tspline_replace`]): the sheet sewn in as a fill joined
+/// ([`TFilled`], its history the face gone and the sheet's faces generated), and the fit.
+#[derive(Clone, Debug)]
+pub struct TReplaced<F> {
+    /// The body with the sheet sewn in, its cage, start, offsets and layout.
+    pub filled: TFilled<F>,
+    /// How closely the sheet follows the old face.
+    pub fit: TReplaceFit,
+}
+
 /// A fill's cage after an edit of its grid, rebased ([`TSplines::tspline_fill_rebase`], design
 /// §4.3): the absolute points kept, the start solved on the new grid, the offsets taken from it.
 #[derive(Clone, Debug, PartialEq)]
@@ -771,4 +820,23 @@ pub trait TSplines: Backend {
     /// As [`TSplines::tspline_fill`]'s rim; a cage not of the rim's layout (another degree, other
     /// charts, a side of the layout it has not), in the kernel's words.
     fn tspline_fill_rebase(&self, fill: &TFill<'_, Self::Form>, cage: &TSplineDef) -> Result<TFillRebased, Self::Error>;
+    /// The face `replace` names replaced by a T-spline sheet (step 3 design §7): laid out on its
+    /// loops, started, fitted to the face, met at its edges at their orders and sewn back into the
+    /// body in its place, with the fit's report. A saved replacement ([`TReplace::saved`]) is built
+    /// again from the start and fit on its grid plus its offsets, with no fit of its own.
+    ///
+    /// # Errors
+    ///
+    /// The kernel's refusal, in its words, naming its cause and a way out: a face round its
+    /// surface's seam, a pole or a cone's tip, an open or shared edge, loops that touch, what Fill
+    /// refuses, a sewing that does not glue or close; for a saved one a cage not of the face's
+    /// layout and an offset count other than the free points'.
+    fn tspline_replace(&self, replace: &TReplace<'_, Self::Form>) -> Result<TReplaced<Self::Form>, Self::Error>;
+    /// [`TSplines::tspline_fill_rebase`] for a replacement: `cage` closed under its sides' rule, the
+    /// start and fit solved on it, each free point's offset its absolute point less the start's.
+    ///
+    /// # Errors
+    ///
+    /// As [`TSplines::tspline_replace`].
+    fn tspline_replace_rebase(&self, replace: &TReplace<'_, Self::Form>, cage: &TSplineDef) -> Result<TFillRebased, Self::Error>;
 }

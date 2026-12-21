@@ -1,6 +1,6 @@
 use super::{
-    AttachParams, ContinueParams, DetachParams, EdgeOrderParams, FillParams, JoinParams, MovePointsParams, NetParams, SquaresParams, TsplineEdited,
-    TsplineParams, TsplineSheetSide,
+    AttachParams, ContinueParams, DetachParams, EdgeOrderParams, FillParams, JoinParams, MovePointsParams, NetParams, ReplaceParams, SquaresParams,
+    TsplineEdited, TsplineParams, TsplineSheetSide,
 };
 use crate::schema::input_schema_for;
 use crate::schema::tests::assert_keys;
@@ -23,6 +23,10 @@ fn schemas_and_the_key_check_agree() {
         &["body", "body_name", "body_names", "degree", "edges", "join", "name", "order", "orders", "participants", "spans"],
     );
     assert_keys(input_schema_for::<JoinParams>(), &["feature", "join"]);
+    assert_keys(
+        input_schema_for::<ReplaceParams>(),
+        &["body", "body_name", "body_names", "degree", "face", "name", "order", "orders", "participants", "spans"],
+    );
 }
 
 /// A fill's `spans` offer 2 to 16, the kernel's own range (the schema's attribute is a literal, so

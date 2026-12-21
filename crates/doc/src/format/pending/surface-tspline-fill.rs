@@ -11,3 +11,11 @@
 //! sides: its sides follow the rim. Written only when used, so other designs save exactly as before
 //! and are not rewritten. The last release does not know these fields: it warns about the newer
 //! format number, cannot build the feature and keeps it when saving.
+//!
+//! A `SurfaceTspline` may instead save `start` with `"kind": "replace"` (a face replaced by the
+//! sheet): no `rim`; `order` (`"g0"|"g1"|"g2"`, left out for as the old face met its neighbours)
+//! and `edge_orders` (as an attachment's) where given, `spans` and `offsets` as a fill's, each free
+//! point rebuilt as the start the feature fits to the face plus its offset. Its `sewn` then saves
+//! `face` (`{"name": name, "at": [x, y, z]}`): the face replaced, found by its persistent name and
+//! looked for first at the point, removed and the sheet sewn into `body` in its place. Written
+//! only for a replacement; the last release keeps it as above.

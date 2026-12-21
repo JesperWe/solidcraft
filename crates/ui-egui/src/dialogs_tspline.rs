@@ -11,11 +11,13 @@
 //! it closes; Smoothness is how the fill meets the faces beside the rim (Tangent by default, D4),
 //! Spans the cage squares along each side of a region, and Join sews it into the body. Enter
 //! applies and Esc backs out, as in every tool; the kernel's refusal shows as the tool's message.
-//! Replacing a face (Face) comes later.
+//! Face replaces a picked face (`surface.tspline.replace`, design §7, §9.2): Smoothness is as the
+//! old face met its neighbours unless chosen, and once the preview has built, the panel says how
+//! closely the new surface follows the old face, in the design's unit.
 use crate::{
     SolveApp,
     dialogs::{Kind, tool_body::ToolBody},
-    selection::{EDGES, PLANAR_FACES, PLANES, SelInput, SelectionExt as _, items, point_value as pt},
+    selection::{EDGES, FACES, PLANAR_FACES, PLANES, SelInput, SelectionExt as _, items, point_value as pt},
     tool_form::Field,
 };
 use serde_json::{Value, json};
@@ -32,9 +34,19 @@ const SIDE_COUNTS: std::ops::RangeInclusive<usize> = solidcraft_engine::doc::tsp
 const SIDES: std::ops::RangeInclusive<i64> = (*SIDE_COUNTS.start() as i64)..=(*SIDE_COUNTS.end() as i64);
 /// The starts the form offers, in its order: (message id of its name). Flat is a grid on a plane,
 /// Opening a fill of the opening picked edges close round.
-const STARTS: [&str; 2] = ["ui.tspline.start_flat", "ui.tspline.start_opening"];
+const STARTS: [&str; 3] = ["ui.tspline.start_flat", "ui.tspline.start_opening", "ui.tspline.start_face"];
 /// [`STARTS`]' Opening.
 const OPENING: usize = 1;
+/// [`STARTS`]' Face: a face replaced (step 3 design §7).
+const FACE: usize = 2;
+/// How a replacement meets the face's neighbours, in the form's order: as the old face did (design
+/// D7), then each order.
+const REPLACE_ORDERS: [(Option<Continuity>, &str); 4] = [
+    (None, "ui.tspline.replace_as_face"),
+    (Some(Continuity::G0), "ui.continuity_position"),
+    (Some(Continuity::G1), "ui.continuity_tangent"),
+    (Some(Continuity::G2), "ui.continuity_curvature"),
+];
 /// The spans a fill takes, as the kit's count field takes them (the kernel's own range).
 const FILL_SPANS: std::ops::RangeInclusive<i64> =
     (*solidcraft_engine::kernel::tspline::FILL_SPANS.start() as i64)..=(*solidcraft_engine::kernel::tspline::FILL_SPANS.end() as i64);
@@ -58,6 +70,10 @@ pub struct Tspline {
     pub fill_spans: String,
     /// Sew an Opening's fill into its body.
     pub join: bool,
+    /// An index into `REPLACE_ORDERS`: how a replacement meets the face's neighbours.
+    pub replace_order: usize,
+    /// A replacement's spans along each side of a region.
+    pub replace_spans: String,
 }
 
 impl Default for Tspline {
@@ -74,6 +90,8 @@ impl Default for Tspline {
             order: Continuity::G1,
             fill_spans: "2".into(),
             join: true,
+            replace_order: 0,
+            replace_spans: "4".into(),
         }
     }
 }
@@ -84,6 +102,8 @@ impl Default for Tspline {
 fn inputs(start: usize) -> Vec<SelInput> {
     if start == OPENING {
         vec![SelInput::new("ui.tspline.rim", EDGES, true).chains().open_loops().tip("ui.tspline.rim_tip")]
+    } else if start == FACE {
+        vec![SelInput::new("ui.tspline.face", FACES, false).tip("ui.tspline.face_tip")]
     } else {
         vec![SelInput::new("Plane", PLANES | PLANAR_FACES, false)]
     }
@@ -105,6 +125,9 @@ pub fn rows(app: &SolveApp, host: &mut impl ToolBody, k: &mut Tspline, picks: &m
     }
     if k.start == OPENING {
         return opening_rows(app, host, k);
+    }
+    if k.start == FACE {
+        return face_rows(app, host, k);
     }
     let mut enter = host.show([
         Field::positive("tspline_width", tr!(app, "ui.tspline.width"), &mut k.width, ""),
@@ -161,6 +184,41 @@ fn opening_rows(app: &SolveApp, host: &mut impl ToolBody, k: &mut Tspline) -> bo
     enter
 }
 
+/// A Face's rows: Degree, Smoothness (as the old face by default), Spans, and once the preview has
+/// built, how closely the new surface follows the old face, in the design's unit; true when Enter
+/// was pressed in a field.
+fn face_rows(app: &SolveApp, host: &mut impl ToolBody, k: &mut Tspline) -> bool {
+    let doc = &app.session.doc;
+    let eval = |text: &str| doc.eval(text.trim(), ValueKind::Unitless).ok();
+    let names: Vec<&str> = DEGREES.iter().map(|(_, id)| app.tr_by_id(id)).collect();
+    host.show([Field::choice("tspline_degree", tr!(app, "ui.tspline.degree"), &mut k.degree, &names)]);
+    // A linear cage meets the neighbours at Touch only, shown so; the user's choice is kept for
+    // when it is cubic again.
+    if linear(k) {
+        let mut touch = 0;
+        host.show([Field::choice("tspline_replace_order", "ui.tspline.fill_smoothness", &mut touch, &["ui.continuity_position"])]);
+    } else {
+        let orders: Vec<&str> = REPLACE_ORDERS.iter().map(|(_, id)| *id).collect();
+        host.show([Field::choice("tspline_replace_order", "ui.tspline.fill_smoothness", &mut k.replace_order, &orders)]);
+    }
+    let enter = host.show([Field::control(
+        "tspline_replace_spans",
+        crate::tool_form::Control::Count {
+            label: tr!(app, "ui.tspline.fill_spans"),
+            value: &mut k.replace_spans,
+            range: FILL_SPANS,
+            evaluate: &eval,
+        },
+    )]);
+    // The preview's reply: how closely the new surface follows the old face.
+    if let Some(worst) = app.preview.report.as_ref().and_then(|r| r.get("fit")).and_then(|f| f.get("worst")).and_then(Value::as_f64) {
+        let within = crate::length_input::shown(doc, worst);
+        let line = tr!(app, "ui.tspline.fit_within", worst = &within).to_string();
+        host.show([Field::status("tspline_fit", &line)]);
+    }
+    enter
+}
+
 /// A field's value in mm (or a plain number), as the document evaluates it.
 fn value(app: &SolveApp, text: &str, kind: ValueKind, label: &str) -> Result<f64, String> {
     crate::length_input::eval(&app.session.doc, text, kind).map_err(|e| format!("{}: {e}", app.tr_by_id(label)))
@@ -211,9 +269,34 @@ fn fill_command(app: &SolveApp, k: &Tspline, picks: &[SelInput]) -> Result<Vec<(
     Ok(vec![("surface.tspline.fill".into(), params)])
 }
 
+/// A Face's replacement: the face picked, with the form's choices.
+fn replace_command(app: &SolveApp, k: &Tspline, picks: &[SelInput]) -> Result<Vec<(String, Value)>, String> {
+    let degree = DEGREES.get(k.degree).map_or(3, |d| d.0);
+    let Some((body, point)) =
+        items(picks, 0).iter().find_map(|x| if let Sel::Face { body, point, .. } = x { Some((body.clone(), *point)) } else { None })
+    else {
+        return Err(tr!(app, "ui.tspline.pick_face").to_string());
+    };
+    let label = "ui.tspline.fill_spans";
+    let n = value(app, &k.replace_spans, ValueKind::Unitless, label)?.round();
+    if !(*FILL_SPANS.start() as f64..=*FILL_SPANS.end() as f64).contains(&n) {
+        return Err(format!("{}: {n}", app.tr_by_id(label)));
+    }
+    let mut params = json!({"face": pt(point), "body": body, "spans": n as usize, "degree": degree});
+    // As the old face by default (left out); a linear cage at Touch.
+    let order = if linear(k) { Some(Continuity::G0) } else { REPLACE_ORDERS.get(k.replace_order).and_then(|(g, _)| *g) };
+    if let Some(order) = order {
+        params["order"] = json!(order.as_str());
+    }
+    Ok(vec![("surface.tspline.replace".into(), params)])
+}
+
 pub fn commands(app: &SolveApp, k: &Tspline, inputs: &[SelInput]) -> Result<Vec<(String, Value)>, String> {
     if k.start == OPENING {
         return fill_command(app, k, inputs);
+    }
+    if k.start == FACE {
+        return replace_command(app, k, inputs);
     }
     let degree = DEGREES.get(k.degree).map_or(3, |d| d.0);
     let n = sides(app, &k.sides)?;
@@ -247,7 +330,7 @@ const LAYOUT_MARK: f32 = 4.0;
 /// place them. Nothing shows until a preview of the fill has built.
 pub(crate) fn overlay(app: &SolveApp, ui: &egui::Ui, painter: &egui::Painter, proj: &crate::viewport::Proj, d: &crate::dialogs::Dialog) {
     let Kind::Tspline(k) = &d.kind else { return };
-    if k.start != OPENING || !app.preview.active || app.preview.rolled_back {
+    if !(k.start == OPENING || k.start == FACE) || !app.preview.active || app.preview.rolled_back {
         return;
     }
     let Some(layout) = app.preview.report.as_ref().and_then(|r| r.get("layout")) else { return };
