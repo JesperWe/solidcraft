@@ -10,8 +10,8 @@
 //! every face and edge made by the fill. The target is not touched, nor split.
 //!
 //! **Join on** (design §6.2–§6.5):
-//! 1. **Split.** The attachment says which tied edge each face side along the rim lies on
-//!    (`AttachedSheet::on_edges`). Every break of such a side (its pieces' ends, each the corner of
+//! 1. **Split.** The attachment says which tied edge (of the rim or of a hole) each face side
+//!    along them lies on (`AttachedSheet::on_edges`). Every break of such a side (its pieces' ends, each the corner of
 //!    its piece's curve) is a point cut on that edge, made by `trim::split_edges` in the order of
 //!    the faces: a point within the larger of the edge's and the body's tolerance of a vertex
 //!    already there (a rim vertex, or an earlier cut's) is that vertex (`OnVertex`, no edit), the
@@ -63,15 +63,22 @@ use solidcore_nurbs::tspline::TSpline;
 use solidcore_record::brep::part::Part;
 use solidcore_record::brep::{Brep, Loop, OrientedFace, Region, Shell, VERSION};
 
-use super::{cancelled, declined, filled_sheet, filled_sheet_on, FillRim, Filled};
+use super::{
+    cancelled, declined, filled_sheet, filled_sheet_on, not_one_opening, vertex_of_link, FillRim,
+    Filled,
+};
 use crate::body::{finish_proved, Body, Expect};
+use crate::error::status;
 use crate::history::{self, Change, FaceHistory, FaceOrigin, History, Made};
 use crate::session::{read_body, run_taking};
 use crate::stitch::stitch;
 use crate::trim::{split_edges, CutAt, CutMade, EdgeCut};
+use crate::tspline_attach::edge_curve;
 use crate::tspline_attach::{OnEdge, SheetFace};
 use crate::tspline_sheet::sheet_record;
 use crate::{Error, Result};
+use solidcore::nurbs::crv_basic::Curve as NurbsCurve;
+use solidcore::query::loop_nesting::{loop_nesting, Nesting};
 
 /// What [`fill`] made.
 #[derive(Debug)]
@@ -237,17 +244,94 @@ fn point_of(record: &Brep, v: u32) -> [f64; 3] {
         .map_or([f64::NAN; 3], |x| x.point)
 }
 
+/// An opening's loops as picked ([`rim_loops`]): its rim and its holes, each a closed chain of
+/// record edges with whether the loop runs along each, as [`super::FillRim::chain`] and
+/// [`super::FillRim::holes`] take them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RimLoops {
+    /// The rim's loop.
+    pub rim: Vec<(usize, bool)>,
+    /// The holes' loops, each running the other way round the opening, in the order their lowest
+    /// edges come.
+    pub holes: Vec<Vec<(usize, bool)>>,
+}
+
 /// The picked edges `edges` (indices into `record.edges`, in any order and either way round; a
-/// repeat taken once) as one closed loop round one opening: each with whether the loop runs along
-/// it, from the lowest edge along its own direction (as [`super::FillRim::chain`] takes it).
+/// repeat taken once) as the loops of one opening: its rim and its holes (design §2.1). Each loop
+/// is walked from its lowest edge along that edge's own direction. One loop is the rim. Several
+/// are read by the kernel's `loop_nesting`: the rim is the loop of the largest vector area, and
+/// the others are its holes when, seen along the rim's area, their outlines are shown clear of
+/// each other and held by the rim's and by no other's; each hole is then turned, where it must
+/// be, to run the other way round from the rim.
 ///
 /// # Errors
 /// [`Error::Argument`] for no edge or an index past the edges; declined, naming the point: a
 /// chain that does not close (a vertex where an odd number of picked edges end), a vertex where
-/// more than two picked edges meet (a branch, or a loop touching itself, not filled yet); declined,
-/// naming a point of each: picked edges that make several loops (several openings, design R10:
-/// fill each on its own).
-pub fn rim_loop(record: &Brep, edges: &[usize]) -> Result<Vec<(usize, bool)>> {
+/// more than two picked edges meet (a branch, a loop touching itself, or a hole touching the rim,
+/// not filled yet); declined, naming a point of each loop concerned: loops that are separate
+/// openings (design R10: fill each on its own), a loop inside a hole, and loops whose outlines
+/// meet or overlap, which the nesting cannot place (fill each on its own, or pick loops that lie
+/// clear of each other); declined for an edge on a traced intersection curve; the kernel's.
+pub fn rim_loops(record: &Brep, edges: &[usize]) -> Result<RimLoops> {
+    let mut loops = walk_loops(record, edges)?;
+    if loops.len() == 1 {
+        return Ok(RimLoops {
+            rim: loops.pop().ok_or(Error::Argument)?,
+            holes: Vec::new(),
+        });
+    }
+    let mut curves: Vec<Vec<(NurbsCurve, bool)>> = Vec::new();
+    for l in &loops {
+        let mut c = Vec::new();
+        for &(e, along) in l {
+            let edge = record.edges.get(e).ok_or(Error::Argument)?;
+            let (curve, _) = edge_curve(edge).map_err(|e| match e {
+                Error::Unsupported(_) => declined(
+                    "a picked edge lies on a traced intersection curve, which has no exact form to fill to: pick edges with an exact curve".into(),
+                ),
+                other => other,
+            })?;
+            c.push((curve, along));
+        }
+        curves.push(c);
+    }
+    let pairs: Vec<Vec<(&NurbsCurve, bool)>> = curves
+        .iter()
+        .map(|l| l.iter().map(|(c, a)| (c, *a)).collect())
+        .collect();
+    let nesting = loop_nesting(&pairs).map_err(status)?;
+    let at = |l: usize| {
+        loops
+            .get(l)
+            .and_then(|x| x.first())
+            .map_or([f64::NAN; 3], |&(e, along)| {
+                vertex_of_link(record, e, along)
+            })
+    };
+    if let Some(refused) = not_one_opening(&nesting, &at) {
+        return Err(refused);
+    }
+    let Nesting::Holes { outer, reversed } = nesting else {
+        return Err(Error::Internal(
+            "tspline_fill: a nesting neither refused nor a rim with holes".into(),
+        ));
+    };
+    let mut rim = Vec::new();
+    let mut holes = Vec::new();
+    for (i, l) in loops.into_iter().enumerate() {
+        if i == outer {
+            rim = l;
+        } else if reversed.get(i).copied().unwrap_or(false) {
+            holes.push(l.iter().rev().map(|&(e, along)| (e, !along)).collect());
+        } else {
+            holes.push(l);
+        }
+    }
+    Ok(RimLoops { rim, holes })
+}
+
+/// The picked edges' loops (as [`rim_loops`] walks them), refusing what is no set of closed loops.
+fn walk_loops(record: &Brep, edges: &[usize]) -> Result<Vec<Vec<(usize, bool)>>> {
     let mut picked = edges.to_vec();
     picked.sort_unstable();
     picked.dedup();
@@ -271,7 +355,7 @@ pub fn rim_loop(record: &Brep, edges: &[usize]) -> Result<Vec<(usize, bool)>> {
         }
         if at.len() > 2 {
             return Err(declined(format!(
-                "{} picked edges meet at {:?}, so they are not one loop round one opening (a branch, or a rim touching itself, which Fill does not take yet): pick the edges round one opening, each once",
+                "{} picked edges meet at {:?}, so they are not loops round one opening (a branch, a rim touching itself, or a hole touching the rim, which Fill does not take yet): pick the edges round one opening, each once",
                 at.len(),
                 point_of(record, v)
             )));
@@ -311,27 +395,10 @@ pub fn rim_loop(record: &Brep, edges: &[usize]) -> Result<Vec<(usize, bool)>> {
         }
         loops.push(chain);
     }
-    if loops.len() > 1 {
-        let starts: Vec<String> = loops
-            .iter()
-            .filter_map(|l| l.first())
-            .filter_map(|&(e, along)| {
-                let edge = record.edges.get(e)?;
-                let v = if along {
-                    edge.vertices[0]
-                } else {
-                    edge.vertices[1]
-                };
-                Some(format!("{:?}", point_of(record, v)))
-            })
-            .collect();
-        return Err(declined(format!(
-            "the picked edges make {} separate openings (one through each of {}): Fill fills one opening at a time: fill each on its own",
-            loops.len(),
-            starts.join(", ")
-        )));
+    if loops.is_empty() {
+        return Err(Error::Argument);
     }
-    loops.pop().ok_or(Error::Argument)
+    Ok(loops)
 }
 
 /// The one body every picked edge is on (`bodies`: each picked edge's body, as the caller numbers
@@ -471,9 +538,9 @@ fn rim_cuts(faces: &[SheetFace], on_edges: &[OnEdge]) -> Result<Vec<EdgeCut>> {
 fn joined(rim: &FillRim<'_>, filled: Filled, sheet: &Brep, tolerance: f64) -> Result<FillBody> {
     let (target, order) = rim.body.to_record()?;
     let solid = read_body("tspline_fill", rim.body, |_, b| is_manifold_solid(b))?;
-    // 1. split the rim at the breaks of the sheet's sides along it
+    // 1. split the rim and the holes at the breaks of the sheet's sides along them
     let mut rim_edges: Vec<usize> = Vec::new();
-    for &(e, _) in &rim.chain {
+    for &(e, _) in rim.chain.iter().chain(rim.holes.iter().flatten()) {
         if !rim_edges.contains(&e) {
             rim_edges.push(e);
         }

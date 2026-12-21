@@ -51,8 +51,12 @@
 //! **G0** ([`kink_bisector`]): the unit bisector of the interior angle in the plane of the two
 //! tangents, `b = n_s × (t_- + t_+)` normalised, with `n_s = sign(A · n_c) n_c`, `n_c` the unit
 //! normal `t_- × t_+` of the corner plane and `A` the loop's vector area (the opening on the loop's
-//! left about `A`); where the tangents are parallel (a smooth point), `n_s` is `Â` made orthogonal
-//! to the tangent. Checks: the square corner `t_- = x`, `t_+ = y` with `A = z` gives
+//! left about `A`); at a smooth point, the tangents within the face check's `ANG_TOL_DEG` of
+//! running on (the turn `query::rim_turn` reads as exactly straight), `n_s` is `Â` made orthogonal
+//! to the incoming tangent. There the corner plane's normal is rounding's, not the loop's: two
+//! arcs of one circle whose end tangents differ in their last bits (edges a boolean made) gave a
+//! normal in any direction, and a bisector out of the loop's plane (F2's pocket rim: the start's
+//! kink points held up to 6.5 off the plane). Checks: the square corner `t_- = x`, `t_+ = y` with `A = z` gives
 //! `(−1, 1)/√2`; the L's inner corner `t_- = x`, `t_+ = −y` gives `(1, 1)/√2`. A planar loop's
 //! bisectors lie in its plane, so its start stays planar (design §4.1). The fill's start fixes
 //! `S_t(v) = λ_v b` with `λ_v` the mean arc length per knot unit (design §4.2).
@@ -71,8 +75,9 @@
 #![allow(clippy::neg_cmp_op_on_partial_ord)] // NaN-refusing tests
 
 use crate::error::{Result, SolidError};
+use crate::geom::tol::ANG_TOL_RAD;
 use crate::kernel::CancelToken;
-use crate::math::Vec3;
+use crate::math::{det, Vec3};
 use crate::nurbs::math::CPoint;
 
 use super::targets::{
@@ -257,6 +262,9 @@ pub fn meet_at_wrap(pieces: &mut [PieceTargets], k: f64) -> Result<()> {
 /// (module notes, G0): `t_in` and `t_out` the incoming and outgoing edges' tangents at the vertex,
 /// running the loop's way, and `area` the loop's vector area (the opening on its left about it).
 ///
+/// Where the tangents run on within the face check's angle (`ANG_TOL_DEG`), a smooth point (as
+/// `query::rim_turn` reads it), the corner plane is not used: its normal there is rounding's.
+///
 /// Refused: a tangent or the area that is zero or not finite, tangents that turn straight back (a
 /// cusp or a slit, which the layout refuses first), and an area along a smooth point's tangent.
 pub fn kink_bisector(t_in: Vec3, t_out: Vec3, area: Vec3) -> Result<Vec3> {
@@ -271,18 +279,20 @@ pub fn kink_bisector(t_in: Vec3, t_out: Vec3, area: Vec3) -> Result<Vec3> {
     let n_area = unit(area, "a loop with no vector area")?;
     let sum = a + b;
     let cross = a.cross(b);
-    let n_s = if cross.length_squared() > 0.0 {
+    // a smooth point: the tangents within the check's angle of running on (module notes, G0)
+    let smooth = a.dot(b) > 0.0 && !(cross.length() >= det::sin(ANG_TOL_RAD));
+    let n_s = if smooth {
+        unit(
+            n_area - a * n_area.dot(a),
+            "a loop's vector area along its tangent at a smooth point",
+        )?
+    } else {
         let n_c = unit(cross, "a kink's corner plane has no normal")?;
         if n_area.dot(n_c) < 0.0 {
             -n_c
         } else {
             n_c
         }
-    } else {
-        unit(
-            n_area - a * n_area.dot(a),
-            "a loop's vector area along its tangent at a smooth point",
-        )?
     };
     unit(
         n_s.cross(sum),

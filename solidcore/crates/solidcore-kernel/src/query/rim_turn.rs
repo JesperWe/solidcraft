@@ -203,6 +203,15 @@ pub fn rim_turn_on_face(
     rim_turn(flat(t_in), flat(t_out), n, corner_band)
 }
 
+/// Whether a hole's vertex of turn `theta` about the opening (degrees, [`rim_turn`]'s `θ`) is a
+/// corner of the hole (design §3.3): the hole's own turn there, `360° − θ`, below `corner_band`
+/// (a corner of the island the hole is round, where the opening's turn is reflex), or `θ` itself
+/// below it (where the island's outline turns inward, a corner of the opening).
+#[must_use]
+pub fn hole_corner(theta: f64, corner_band: f64) -> bool {
+    theta < corner_band || 360.0 - theta < corner_band
+}
+
 /// A link's derivative `d` along its own parameter as the rim's tangent along the loop: `d` where
 /// the loop runs along the link, `−d` where it runs against it.
 #[must_use]

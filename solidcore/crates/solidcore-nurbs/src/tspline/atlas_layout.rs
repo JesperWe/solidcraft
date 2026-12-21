@@ -7,8 +7,9 @@
 //! A [`Layout`], the spans `n` and the degree (1 or 3). Out ([`fill_plan`]): a [`FillPlan`]: the
 //! charts as [`TSpline::from_charts`] takes them, chart `k` the layout's region `k`, each `n × n`
 //! unit squares (knot values `0 … n`, one spacing `d = 1`), its frame lines (`(p − 1)/2`, at `−1`
-//! and `n + 1`) on the sides that lie on the loop; a join for every interior region side; and for
-//! each run of the loop:
+//! and `n + 1`) on the sides that lie on a loop; a join for every interior region side; and for
+//! each run of each loop (an opening's rim and its holes, design §3.3; arc lengths and places
+//! measured on the run's own loop):
 //! - a part of it (a chart and its side), from which [`TSpline::sheet_run`] reads the whole run;
 //! - its **stops** (design §5.4): each split point on a loop vertex as the corner of the chart
 //!   whose part starts there (`StopPin::Corner`), each passed reflex vertex pinned to the nearest
@@ -36,6 +37,40 @@
 //! that is not a stop lies at the place that map gives it, which the plan records
 //! ([`FillPlan::boundary_at`]): the attachment's join is there.
 //!
+//! **λ across to another loop** (milestone F2). The cross speed `λ` is the along speed, a square
+//! cell at the kink. In one loop's layouts a kink's column runs to a star point, with free points
+//! between. With holes, a column may run straight across to another loop point: a ring's seam
+//! (`c` = 1 region), or the pieces' seams and cuts through their regular middles (`c` = 2). When
+//! that point is a kink too, both inner points of the column are fixed, one `λ` from each end, on
+//! a column of `c n` knot units whose chord is `L` ([`FillPlan::seated`], once the loop points are
+//! measured). Two things can go wrong there, and they ask for different cures:
+//! - **At a smooth kink** (inside an edge, or a vertex whose turn is straight), a long `λ`
+//!   crowds the column: F21's rim, `λ` 6.5 along a seam of 10 in 6 spans, leaves its free points
+//!   2 mm and folds them. The ratio of `λ` to the column's mean speed `L/(c n)` is the along
+//!   spacing over the across spacing, the same at every `n`, so more spans do not cure it. A smooth
+//!   kink does not need a square cell (the run is smooth through it, so its rows follow the loop
+//!   whatever the speed), so its `λ` is taken down to the column's mean speed where above it.
+//! - **At a corner** (a turn other than 180°), the run is still C2 across the kink, so its cage
+//!   rows round the corner, and only an inner point about one along span deep holds the strip's
+//!   second row inside the loop (F4's square corners: at `λ` 3.0 or 5.5 against the along 6.7
+//!   that row came out past the side, a net turning back; at 6.7 it did not). So a corner keeps its
+//!   `λ`, and the room comes from the spans instead: `λ n` is the same at every `n` (each `ℓ` is
+//!   a stretch over its span count), the chord is not, so `n` is raised until every column fits.
+//!
+//! **The room** (one rule for both ends). Along the chord each inner point lies within its `λ` of
+//! its end, so the column's middle (from one inner point to the other) spans at least
+//! `L − λ_a − λ_b` of it. The rule asks it to keep at least one mean span, `L/(c n)`:
+//! `λ_a + λ_b ≤ L (1 − 1/(c n))`. Then the column's control polygon runs one way along the chord
+//! (variation diminishing: so does its curve, with no cusp), with room for its free points. With
+//! `U = λ n` (a smooth end's taken at most `L / c`) this is `n ≥ (U_a + U_b + L/c) / L`, and the
+//! least such `n` is the plan's spans, made again by [`fill_plan`] at those spans (its loop points
+//! are placed by count, so they do not move). Two smooth ends always fit at `c n ≥ 3`
+//! (`2 L/(c n) ≤ L (1 − 1/(c n))`): only corners raise `n`. Past [`MAX_SPANS`] the fill is
+//! refused naming the point and the way out. F4: a corner's `U` 20, the circle's 7.85, `L` 9.14
+//! give `n ≥ 4.05`, so 5. F22: the extra ends' `U` 4 (smooth, `L` 4) and the hexagon corner's 6
+//! give `n ≥ 3.5`, so 4. F21: every end smooth, so 3 stays. Columns with one kink, or ending at a
+//! star point, keep their `λ`: every one-loop layout's is unchanged.
+//!
 //! **Spans for the ring rule** (step 2 §2.2: no blending function may read one line of the sheet
 //! twice along its knots, so every closed line round a region needs at least `p + 2` squares
 //! across it). In the O-grid a line one square in from the centre's side, in the ring charts, goes
@@ -48,8 +83,27 @@
 //! `n + 2 ≤ p + 1`: the rule asks `n ≥ p`. So the O-grid's and the lens's spans are raised to `p`
 //! (3 for a cubic, which the default of 2 would break), and the corner ring's and a cut's too,
 //! there conservatively: neither is derived here (the corner ring's charts turn round its centre,
-//! which step 2 does not build yet; a cut's pieces meet along seams). Fans and one chart keep the
-//! spans asked: their lines all end on the loop. The spans used are [`FillPlan::spans`].
+//! which step 2 does not build yet; a cut's pieces meet along seams), nor for the two pieces of an
+//! opening with holes, raised as a cut is (their fans meet along seams too). Fans and one chart
+//! keep the spans asked: their lines all end on the loop. The ring round one hole (design §3.3)
+//! needs no raise for the ring rule (its lines across end on its two loops, and a line round the
+//! hole crosses `k n ≥ 8` squares, `k ≥ 4` regions, so no function's `p + 1 = 4` knot intervals
+//! read it twice), but it is raised to 3 for its kinks, at either degree: every seam column of a
+//! ring chart runs from a split point of the rim (row 0) to one of the hole (row `n`), each a kink
+//! whose first inner point is fixed at `e + λ b` (design §4.2), on rows 1 and `n − 1`. At `n = 2`
+//! those are one point with two different places to be, and the start can hold only one (two
+//! claims on a point leave it where the plan put it, `start_roles`); `n ≥ 3` keeps them apart.
+//! The spans used are [`FillPlan::spans`].
+//!
+//! **Known limit: small islands cut in the pieces** (milestone F2). A piece of the two-piece layout
+//! with more sides than the largest fan is cut, and its cut lands on an island (a piece has one rim
+//! side, so two loop sides about half apart pair it with an island). On a small island its first
+//! cells there are about 1:10 (`λ` about 0.8 along against kites about 10 long), and the start
+//! shears them: four islands of radius 3 in a pocket of radius 25 overlap the sheet by 0.26% of the
+//! opening, though the result passes the solid proof and the B-rep check. More spans do not cure
+//! it (the ratio is the same at every `n`). Under discussion with the owner: fans up to 10 for the
+//! pieces, so none is cut (against D5's 8), or `λ` at the fans' middles from the column's speed on
+//! the plan's cage (which changes the one-loop layouts too).
 //!
 //! # Certificates
 //!
@@ -83,6 +137,7 @@ use super::{
 };
 use crate::layout::{Family, Layout, LoopPos, Point};
 use crate::ordered_solve::{MAX_COORDINATES, MAX_SHARED_UNKNOWNS};
+use crate::plan::vec::VecExt as _;
 use cad_geom::bezier::HPoint;
 use cad_values::Vec3;
 
@@ -165,6 +220,10 @@ pub struct Kink {
     pub along: f64,
     /// `λ` (module notes): the cross speed asked at the kink, model units per knot unit.
     pub lambda: f64,
+    /// Where the kink's column runs straight across to another loop point (module notes, λ across
+    /// to another loop): the kink's loop point and that point, by their places in [`Layout::boundary`], and
+    /// the regions the column crosses; none where it ends at a star point or inside a side.
+    pub across: Option<(usize, usize, usize)>,
 }
 
 /// A layout's atlas, before its points (module notes).
@@ -315,7 +374,11 @@ pub fn fill_plan(layout: Layout, spans: usize, degree: usize) -> SplineResult<Fi
     // the passed reflex vertices' knots, `n` raised until each has its own
     // the ring rule's spans (module notes, Spans for the ring rule)
     let mut n = match layout.family {
-        Family::OGrid | Family::Lens | Family::CornerRing | Family::Cut(_) => spans.max(degree),
+        Family::OGrid | Family::Lens | Family::CornerRing | Family::Cut(_) | Family::Pieces(_) => {
+            spans.max(degree)
+        }
+        // the ring's two runs need their own first inner rows (module notes)
+        Family::Ring => spans.max(3),
         Family::Fan(_) | Family::OneChart => spans,
     };
     let knots = loop {
@@ -329,15 +392,8 @@ pub fn fill_plan(layout: Layout, spans: usize, degree: usize) -> SplineResult<Fi
         }
         n += 1;
     };
-    // the loop's sides, and each region side's owner
-    let nb = layout.boundary.len();
-    let mut loop_sides = BTreeSet::new();
-    for i in 0..nb {
-        let next = if i + 1 == nb { 0 } else { i + 1 };
-        if let (Some(&a), Some(&b)) = (layout.boundary.get(i), layout.boundary.get(next)) {
-            loop_sides.insert((a, b));
-        }
-    }
+    // the loops' sides, and each region side's owner
+    let loop_sides = layout.loop_sides();
     let mut owner: BTreeMap<(Point, Point), (usize, usize)> = BTreeMap::new();
     for (r, q) in layout.regions.iter().enumerate() {
         for e in 0..4 {
@@ -392,7 +448,7 @@ pub fn fill_plan(layout: Layout, spans: usize, degree: usize) -> SplineResult<Fi
         ));
     }
     // runs, stops and kinks
-    let (pos, total) = layout.arcs();
+    let (pos, totals) = layout.arcs();
     let mut runs = Vec::new();
     let mut kinks = Vec::new();
     let mut at_of: BTreeMap<Point, LoopPos> = BTreeMap::new();
@@ -411,6 +467,8 @@ pub fn fill_plan(layout: Layout, spans: usize, degree: usize) -> SplineResult<Fi
         let (Some(from), Some(to)) = (vertex_of(first), vertex_of(last)) else {
             return invalid("a run whose ends are on no vertex: a defect of the layout");
         };
+        let l = layout.loop_of(from);
+        let total = totals.get(l).copied().unwrap_or(0.0);
         let start = pos.get(from).copied().unwrap_or(0.0);
         let rel = |abs: f64| -> f64 {
             let r = abs - start;
@@ -567,7 +625,7 @@ pub fn fill_plan(layout: Layout, spans: usize, degree: usize) -> SplineResult<Fi
             let vertex = layout.splits.get(*k).and_then(|s| s.vertex);
             let at = match vertex {
                 Some(v) => LoopPos { edge: v, at: 0.0 },
-                None => layout.place(abs_of(arc_at(u))),
+                None => layout.place(l, abs_of(arc_at(u))),
             };
             at_of.insert(*p, at);
             let (before, after) = if run.closed && i == 0 {
@@ -578,6 +636,17 @@ pub fn fill_plan(layout: Layout, spans: usize, degree: usize) -> SplineResult<Fi
             let Some(&(r, e)) = parts.get(i) else {
                 continue;
             };
+            // the column at the kink: the region's side before its corner `q_e`, across the loop
+            let first = layout
+                .regions
+                .get(r)
+                .and_then(|q| q.get((e + 3) & 3))
+                .copied();
+            let across = first.and_then(|f| {
+                let (far, count) = straight_to_loop(&layout, *p, f)?;
+                let at_boundary = |x: Point| layout.boundary.iter().position(|&b| b == x);
+                Some((at_boundary(*p)?, at_boundary(far)?, count))
+            });
             kinks.push(Kink {
                 run: ri,
                 at,
@@ -586,6 +655,7 @@ pub fn fill_plan(layout: Layout, spans: usize, degree: usize) -> SplineResult<Fi
                 side: side_of(e),
                 along: value_at_corner(e, n),
                 lambda: 0.5 * (before + after),
+                across,
             });
         }
         for (u, v, r, e, value) in passed_here {
@@ -597,6 +667,7 @@ pub fn fill_plan(layout: Layout, spans: usize, degree: usize) -> SplineResult<Fi
                 side: side_of(e),
                 along: value,
                 lambda: 0.5 * (stretch(u, false) + stretch(u, true)),
+                across: None,
             });
         }
         runs.push(FillRun {
@@ -639,7 +710,208 @@ pub fn fill_plan(layout: Layout, spans: usize, degree: usize) -> SplineResult<Fi
     })
 }
 
+/// The loop point a column reaches going straight from the loop point `near` through `first`
+/// (module notes, λ at a kink), and the regions it crosses: on through every regular inner point
+/// (valence 4), where the straight way on is the one neighbour of the point that shares no region
+/// side with the way in; `None` where it reaches a star point first.
+fn straight_to_loop(layout: &Layout, near: Point, first: Point) -> Option<(Point, usize)> {
+    let (mut from, mut at, mut count) = (near, first, 1usize);
+    for _ in 0..layout.regions.len() {
+        let Point::Inner(k) = at else {
+            return Some((at, count));
+        };
+        if layout.inner.get(k).copied() != Some(4) {
+            return None;
+        }
+        // the inner point's neighbours, and those beside the way in
+        let mut around: Vec<Point> = Vec::new();
+        let mut beside: Vec<Point> = Vec::new();
+        for q in &layout.regions {
+            for c in 0..4 {
+                let (Some(&x), Some(&y)) = (q.get(c), q.get((c + 1) & 3)) else {
+                    continue;
+                };
+                if x == at && !around.contains(&y) {
+                    around.push(y);
+                }
+                if y == at && !around.contains(&x) {
+                    around.push(x);
+                }
+            }
+            if let Some(c) = q.iter().position(|&x| x == at) {
+                let (before, after) = (q.get((c + 3) & 3).copied(), q.get((c + 1) & 3).copied());
+                if before == Some(from) {
+                    beside.extend(after);
+                }
+                if after == Some(from) {
+                    beside.extend(before);
+                }
+            }
+        }
+        let on: Vec<Point> = around
+            .iter()
+            .copied()
+            .filter(|&x| x != from && !beside.contains(&x))
+            .collect();
+        let [next] = on.as_slice() else {
+            return None;
+        };
+        (from, at, count) = (at, *next, count + 1);
+    }
+    None
+}
+
 impl FillPlan {
+    /// The plan with its kinks seated on the loop's points `at` ([`Layout::boundary`]'s order, as
+    /// [`FillPlan::cage`] takes them; module notes, λ across to another loop): its spans raised
+    /// until every column joining two kinks has room for their inner points, then each smooth
+    /// kink's `λ` taken down to its column's mean speed where above it.
+    ///
+    /// # Errors
+    /// `Unsupported` where the room needs more than [`MAX_SPANS`] spans, naming the point and the
+    /// way out; `Invalid` for a count of `at` other than the loop points', two loop points a column
+    /// joins that coincide, or a raised plan whose loop points move (defects); [`fill_plan`]'s.
+    pub fn seated(self, at: &[Vec3]) -> SplineResult<FillPlan> {
+        if at.len() != self.layout.boundary.len() {
+            return invalid(format!(
+                "{} places for a loop of {} points",
+                at.len(),
+                self.layout.boundary.len()
+            ));
+        }
+        let mut plan = self;
+        for _ in 0..=MAX_SPANS {
+            let need = plan.spans_for_room(at)?;
+            if need <= plan.spans {
+                break;
+            }
+            if need > MAX_SPANS {
+                let near = plan.tightest(at)?;
+                return Err(SplineError::Unsupported(format!(
+                    "the opening's loops come too close at {near:?} for the corner there: its cells need {need} spans a side, the most is {MAX_SPANS}: move the hole away from the rim there, or make that corner straight"
+                )));
+            }
+            let raised = fill_plan(plan.layout.clone(), need, plan.degree)?;
+            if raised.boundary_at != plan.boundary_at {
+                return invalid("a raised plan moved its loop points: a defect");
+            }
+            plan = raised;
+        }
+        let n = small(plan.spans);
+        let caps: Vec<Option<f64>> = plan
+            .kinks
+            .iter()
+            .map(|k| {
+                let (near, far, count) = k.across?;
+                if !plan.smooth(k) {
+                    return None;
+                }
+                let chord = at.get(near)?.dist(*at.get(far)?);
+                Some(chord / (small(count) * n))
+            })
+            .collect();
+        for (k, cap) in plan.kinks.iter_mut().zip(caps) {
+            if let Some(cap) = cap {
+                k.lambda = k.lambda.min(cap);
+            }
+        }
+        if plan
+            .kinks
+            .iter()
+            .any(|k| !(k.lambda.is_finite() && k.lambda > 0.0))
+        {
+            return invalid("a kink's cross speed is not positive: a defect of the plan");
+        }
+        Ok(plan)
+    }
+
+    /// Whether kink `k` is smooth (module notes): inside an edge, or on a vertex whose turn is
+    /// straight, 180° exactly (the kernel's `rim_turn` snaps a turn within the check's angle).
+    fn smooth(&self, k: &Kink) -> bool {
+        k.vertex
+            .is_none_or(|v| self.layout.vertices.get(v).is_some_and(|x| x.turn == 180.0))
+    }
+
+    /// The columns joining two kinks: each with its two kinks, its chord and its regions.
+    fn kink_columns(&self, at: &[Vec3]) -> SplineResult<Vec<(usize, usize, f64, usize)>> {
+        let mut out = Vec::new();
+        for (a, k) in self.kinks.iter().enumerate() {
+            let Some((near, far, count)) = k.across else {
+                continue;
+            };
+            let Some(b) = self
+                .kinks
+                .iter()
+                .position(|o| o.across == Some((far, near, count)))
+            else {
+                continue;
+            };
+            if b < a {
+                continue;
+            }
+            let (Some(&p), Some(&q)) = (at.get(near), at.get(far)) else {
+                return invalid("a kink's column off the loop's points: a defect of the plan");
+            };
+            let chord = p.dist(q);
+            if !(chord.is_finite() && chord > 0.0) {
+                return invalid("a kink's column joins two loop points that coincide: a defect");
+            }
+            out.push((a, b, chord, count));
+        }
+        Ok(out)
+    }
+
+    /// A kink's speed on a column of `chord` over `count` regions, times the spans (module notes):
+    /// a corner's `λ n` (its along speed, the same at any `n`); a smooth kink's at most the
+    /// column's, `chord / count`.
+    fn unit_speed(&self, k: &Kink, chord: f64, count: usize) -> f64 {
+        let along = k.lambda * small(self.spans);
+        if self.smooth(k) {
+            along.min(chord / small(count))
+        } else {
+            along
+        }
+    }
+
+    /// The spans every column joining two kinks needs (module notes): the least `n` with
+    /// `(U_a + U_b) / n ≤ chord (1 − 1/(c n))`, that is `n ≥ (U_a + U_b + chord / c) / chord`.
+    fn spans_for_room(&self, at: &[Vec3]) -> SplineResult<usize> {
+        let mut need = self.spans;
+        for (a, b, chord, count) in self.kink_columns(at)? {
+            let (Some(ka), Some(kb)) = (self.kinks.get(a), self.kinks.get(b)) else {
+                continue;
+            };
+            let units = self.unit_speed(ka, chord, count) + self.unit_speed(kb, chord, count);
+            let least = (units + chord / small(count)) / chord;
+            if !least.is_finite() {
+                return invalid("a kink's column of no length: a defect of the plan");
+            }
+            let n = (1..=MAX_SPANS + 1)
+                .find(|&n| small(n) >= least)
+                .unwrap_or(MAX_SPANS + 1);
+            need = need.max(n);
+        }
+        Ok(need)
+    }
+
+    /// The loop point of the column that needs the most spans, for the refusal.
+    fn tightest(&self, at: &[Vec3]) -> SplineResult<Vec3> {
+        let mut best: Option<(f64, Vec3)> = None;
+        for (a, b, chord, count) in self.kink_columns(at)? {
+            let (Some(ka), Some(kb)) = (self.kinks.get(a), self.kinks.get(b)) else {
+                continue;
+            };
+            let units = self.unit_speed(ka, chord, count) + self.unit_speed(kb, chord, count);
+            let least = (units + chord / small(count)) / chord;
+            let near = ka.across.and_then(|x| at.get(x.0).copied());
+            if let Some(p) = near.filter(|_| best.is_none_or(|(l, _)| least > l)) {
+                best = Some((least, p));
+            }
+        }
+        best.map(|(_, p)| p)
+            .ok_or_else(|| SplineError::Invalid("no column needs spans: a defect".into()))
+    }
+
     /// The plan's cage with its points placed for a start (module notes): `at` the loop's points
     /// in [`Layout::boundary`]'s order, at [`FillPlan::boundary_at`]. Each inner point goes halfway
     /// from the loop points' centroid to the mean of the loop points of its regions, and every cage

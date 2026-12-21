@@ -754,6 +754,10 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui, painter: &egui::Painter, proj
         app.dialog = Some(d);
         return;
     }
+    // An Opening's layout, from its preview's reply: over the canvas, as the other picks show.
+    if matches!(d.kind, Kind::Tspline(_)) {
+        crate::dialogs_tspline::overlay(app, ui, painter, proj, &d);
+    }
     if crate::dialogs_sheet::overlay(app, painter, proj.rect, &d) {
         app.dialog = Some(d);
         return;

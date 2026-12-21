@@ -20,8 +20,8 @@
 //! names no edge of the chain is refused. With no such edge every side is built as before.
 //!
 //! A fill (`tspline_fill`, step 3 design §2–§6) is solidcore-ops' `tspline_fill::fill_on` once:
-//! the picks' edges made one loop there (`rim_loop`), laid out, started, attached and, with Join,
-//! sewn with its history. Its refusals keep solidcore's words. The offsets a design saves are taken
+//! the picks' edges made the opening's loops there (`rim_loops`: the rim and its holes), laid out,
+//! started, attached and, with Join, sewn with its history. Its refusals keep solidcore's words. The offsets a design saves are taken
 //! from the start on the cage's own grid (`fill_start_on`, at unit weights: a weight is the user's
 //! shaping), per free point. A saved fill rebuilds as that start plus its offsets, given to
 //! `fill_on`, which refits the locked rows and sews it in as a new fill; a cage split, merged or
@@ -380,16 +380,18 @@ fn family(f: Family) -> TFillFamily {
         Family::Fan(n) => TFillFamily::Fan(n),
         Family::OneChart => TFillFamily::OneChart,
         Family::Cut(n) => TFillFamily::Cut(n),
+        Family::Ring => TFillFamily::Ring,
+        Family::Pieces(n) => TFillFamily::Pieces(n),
     }
 }
 
-/// The layout of a fill whose loop is `chain` (record edges of `start.record`, loop vertex `k` the
-/// start of link `k`), with the star points of `sheet`'s cage and the corners its seams report in
+/// The layout of a fill whose loops are `links` (the rim's links, then each hole's: record edges of
+/// `start.record`, loop vertex `k` the start of link `k`), with the star points of `sheet`'s cage and the corners its seams report in
 /// the degenerate band. Points are read from the record and the cage, never computed.
-fn fill_layout(start: &FillStart, chain: &[(usize, bool)], sheet: &AttachedSheet) -> TFillLayout {
+fn fill_layout(start: &FillStart, links: &[(usize, bool)], sheet: &AttachedSheet) -> TFillLayout {
     let record = &start.record;
     let at = |k: usize| -> Option<Vec3> {
-        let &(e, along) = chain.get(k)?;
+        let &(e, along) = links.get(k)?;
         let [first, last] = record.edges.get(e)?.vertices;
         let v = if along { first } else { last };
         record.vertices.get(v as usize).map(|x| Vec3::new(x.point[0], x.point[1], x.point[2]))
@@ -431,22 +433,31 @@ fn fill_form(body: &solidcore_ops::Body, history: solidcore_ops::history::Histor
     }
 }
 
-/// A fill's rim as its call names it, read once: the target's kernel form, the picks' edges made one
-/// loop (ops' `rim_loop`, which refuses an open chain, a branch and several openings in its own
-/// words), each own order by its place in the loop, and the rim's order.
+/// A fill's opening as its call names it, read once: the target's kernel form, the picks' edges
+/// made the opening's loops (ops' `rim_loops`: the rim and its holes, ordered and turned by the
+/// kernel's nesting query, refusing an open chain, a branch and separate openings in its own
+/// words), each own order by its link's number (the rim's links first, then each hole's), and the
+/// rim's order.
 struct RimPicks {
     form: crate::body::OpsForm,
     chain: Vec<(usize, bool)>,
+    holes: Vec<Vec<(usize, bool)>>,
     orders: Vec<(usize, usize)>,
     order: usize,
 }
 
 impl RimPicks {
+    /// The opening's links in their numbering: the rim's, then each hole's in turn.
+    fn links(&self) -> Vec<(usize, bool)> {
+        self.chain.iter().chain(self.holes.iter().flatten()).copied().collect()
+    }
+
     /// The rim in solidcore's terms, with `fill`'s spans and degree.
     fn rim(&self, fill: &TFill<'_, Body>) -> FillRim<'_> {
         FillRim {
             body: &self.form.0,
             chain: self.chain.clone(),
+            holes: self.holes.clone(),
             order: self.order,
             orders: self.orders.clone(),
             pins: Vec::new(),
@@ -484,20 +495,22 @@ fn rim_picks(fill: &TFill<'_, Body>) -> Result<RimPicks> {
     if record.edges.len() != target.record().edges.len() {
         return Err(fill_defect("the body's record and its kernel form number their edges differently"));
     }
-    let chain = fill_ops::rim_loop(&record, &picked).map_err(fill_err)?;
+    let fill_ops::RimLoops { rim: chain, holes } = fill_ops::rim_loops(&record, &picked).map_err(fill_err)?;
     let mut orders: Vec<(usize, usize)> = Vec::with_capacity(fill.orders.len());
     for &(k, g) in &fill.orders {
         let edge = picked.get(k).ok_or_else(|| KernelError::Invalid(format!("an edge's own order names pick {k} of {} picks", picked.len())))?;
+        // The opening's links: the rim's first, then each hole's in turn.
         let place = chain
             .iter()
+            .chain(holes.iter().flatten())
             .position(|&(c, _)| c == *edge)
-            .ok_or_else(|| KernelError::Invalid(format!("an edge's own order (pick {k}) is on no edge of the rim")))?;
+            .ok_or_else(|| KernelError::Invalid(format!("an edge's own order (pick {k}) is on no edge of the opening")))?;
         if orders.iter().any(|&(p, _)| p == place) {
             return Err(KernelError::Invalid(format!("two orders on one edge of the rim (pick {k})")));
         }
         orders.push((place, derivatives_of(g)?));
     }
-    Ok(RimPicks { form, chain, orders, order: derivatives_of(fill.order)? })
+    Ok(RimPicks { form, chain, holes, orders, order: derivatives_of(fill.order)? })
 }
 
 /// The start on `cage`'s grid (ops' `fill_start_on`, design §4.3): one point per cage point, with
@@ -734,7 +747,7 @@ impl TSplines for Solidcore {
             locked: sheet.locked.clone(),
             seams: sheet.seams.iter().cloned().map(seam).collect(),
             pieces,
-            layout: fill_layout(&filled.start, &picks.chain, sheet),
+            layout: fill_layout(&filled.start, &picks.links(), sheet),
         })
     }
 

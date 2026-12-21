@@ -409,15 +409,16 @@ pub enum TRowCut {
 /// layout needs more (an O-grid or a lens takes 3 for a cubic).
 pub const FILL_SPANS: std::ops::RangeInclusive<usize> = 2..=16;
 
-/// An opening to fill ([`TSplines::tspline_fill`], T-spline Surface step 3 design §2–§6): one closed
-/// loop of a body's edges, picked by points on them, laid out as a cage, started smooth inside and
-/// met at its edges.
+/// An opening to fill ([`TSplines::tspline_fill`], T-spline Surface step 3 design §2–§6): the closed
+/// loops of a body's edges round it, its rim and any holes in it, picked by points on them, laid
+/// out as a cage, started smooth inside and met at its edges.
 #[derive(Clone, Debug)]
 pub struct TFill<'a, F> {
     /// The body the rim's edges are on.
     pub target: &'a F,
-    /// Points on the rim's edges, one or more per edge, in any order: each picks the edge nearest it.
-    /// The edges must make one closed loop round one opening.
+    /// Points on the opening's edges, one or more per edge, in any order: each picks the edge
+    /// nearest it. The edges must make closed loops round one opening: its rim, and any holes in
+    /// it, which the kernel tells apart by how the loops nest.
     pub edges: Vec<Vec3>,
     /// How the fill meets the faces beside every edge not in `orders`: G0, G1 or G2.
     pub order: Continuity,
@@ -462,6 +463,10 @@ pub enum TFillFamily {
     OneChart,
     /// Cut into so many pieces, each a fan.
     Cut(usize),
+    /// One hole: a ring of regions round it.
+    Ring,
+    /// More holes: two pieces round them, laid out as so many fans.
+    Pieces(usize),
 }
 
 /// How a Fill laid its cage out ([`TFilled::layout`]), for its reply and the canvas's markers.

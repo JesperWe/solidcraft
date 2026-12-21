@@ -13,8 +13,13 @@
 //! filled beside its rim (Join off) and refused joined (R9: the lid bounds no space with the
 //! plate); the triangle joined onto its tube (the rim split at the fill's breaks, left open below)
 //! and the tube then closed by filling its bottom rim (a solid, its volume derived); a lid joined
-//! onto a solid's pocket rim (the pocket filled, the volume and history derived); and two openings
-//! picked together, refused (R10).
+//! onto a solid's pocket rim (the pocket filled, the volume and history derived).
+//!
+//! Holes (design §2.1, §3.3, milestone F2): a pocket round an island, round and hexagonal (the
+//! ring, F4 and F22), and a round pocket round four islands (two pieces, F21), each joined into a
+//! closed solid of the whole box's volume; and loops picked together read as a rim with holes only
+//! where the kernel's nesting shows it (F20, F37: two holes far apart and a tube's two rims
+//! refused, a saddle rim with a hole read as one).
 
 // Every test runs under the app's fix set on its own thread (`test_corpus::rig_fixes`, SolidCraft's
 // preset, as the app's kernel runs): what the app runs is what is tested, and a test that sets
@@ -31,7 +36,8 @@ use crate::history::{Change, FaceOrigin, History};
 use crate::sweep::{extrude, Curve as Profile, DraftCorner};
 use crate::tspline_sheet::sheet_record;
 use solidcore::math::det;
-use solidcore_nurbs::layout::{Family, Point};
+use solidcore::nurbs::math::CPoint;
+use solidcore_nurbs::layout::{quad_layout, Family, Point};
 use solidcore_nurbs::tspline::attach::Side;
 use solidcore_nurbs::tspline::start::Role;
 use solidcore_record::brep::{Curve, Edge, Loop};
@@ -39,8 +45,8 @@ use std::collections::BTreeSet;
 use std::f64::consts::PI;
 
 /// The uncapped prism of `profile` (at z = 0) 10 deep below it, and its rim at z = 0 as a closed
-/// chain from its lowest edge ([`rim_loop`]). The rim's edges are those whose vertices lie above
-/// the prism's middle, z = −5: its top and bottom vertices lie at 0 and −10 to the kernel's
+/// chain from its lowest edge (the rim [`rim_loops`] gives). The rim's edges are those whose
+/// vertices lie above the prism's middle, z = −5: its top and bottom vertices lie at 0 and −10 to the kernel's
 /// rounding, which may leave a top vertex a rounding off z = 0 (an arc's end under the app's
 /// fixes), so no vertex is picked by an exact height.
 fn rim_of(profile: &[Profile]) -> (Body, Vec<(usize, bool)>) {
@@ -58,21 +64,66 @@ fn rim_of(profile: &[Profile]) -> (Body, Vec<(usize, bool)>) {
     let on_top: Vec<usize> = (0..rec.edges.len())
         .filter(|&e| rec.edges[e].vertices.iter().all(|&v| top(v)))
         .collect();
-    let chain = rim_loop(&rec, &on_top).unwrap();
+    let chain = rim_loops(&rec, &on_top).unwrap().rim;
     (body, chain)
 }
 
 /// The closed polygon through `points` (at z = 0) as lines.
 fn polygon(points: &[[f64; 2]]) -> Vec<Profile> {
+    polygon_at(points, 0.0)
+}
+
+/// The closed polygon through `points` at height `z` as lines.
+fn polygon_at(points: &[[f64; 2]], z: f64) -> Vec<Profile> {
     let k = points.len();
     (0..k)
         .map(|i| {
             let [x0, y0] = points[i];
             let [x1, y1] = points[(i + 1) % k];
             Profile::Line {
-                start: [x0, y0, 0.0],
-                end: [x1, y1, 0.0],
+                start: [x0, y0, z],
+                end: [x1, y1, z],
             }
+        })
+        .collect()
+}
+
+/// The circle about `centre` at height `z` of radius `r` as two half circles from the angle
+/// `from`: its two vertices at `from` and `from + π`.
+fn circle(centre: [f64; 2], z: f64, r: f64, from: f64) -> Vec<Profile> {
+    [from, from + PI]
+        .map(|a| Profile::Arc {
+            center: [centre[0], centre[1], z],
+            axis: [0.0, 0.0, 1.0],
+            reference: [1.0, 0.0, 0.0],
+            radius: r,
+            start: a,
+            end: a + PI,
+        })
+        .to_vec()
+}
+
+/// The solid prism of `profile` (at its height) `depth` deep below it, capped.
+fn prism(profile: &[Profile], depth: f64) -> Body {
+    extrude(
+        profile,
+        [0.0, 0.0, -1.0],
+        depth,
+        0.0,
+        DraftCorner::Round,
+        true,
+    )
+    .unwrap()
+}
+
+/// The edges of `rec` whose two vertices both pass `keep`.
+fn edges_where(rec: &Brep, keep: impl Fn([f64; 3]) -> bool) -> Vec<usize> {
+    (0..rec.edges.len())
+        .filter(|&e| {
+            rec.edges[e]
+                .vertices
+                .iter()
+                .all(|&v| keep(rec.vertices[v as usize].point))
         })
         .collect()
 }
@@ -93,6 +144,7 @@ fn rim<'a>(body: &'a Body, chain: &[(usize, bool)]) -> FillRim<'a> {
     FillRim {
         body,
         chain: chain.to_vec(),
+        holes: Vec::new(),
         order: 0,
         orders: Vec::new(),
         pins: Vec::new(),
@@ -536,7 +588,7 @@ fn a_lid_on_a_pocket_rim_fills_the_pocket_solid() {
         })
         .collect();
     assert_eq!(picked.len(), 4, "the pocket's rim");
-    let chain = rim_loop(&rec, &picked).unwrap();
+    let chain = rim_loops(&rec, &picked).unwrap().rim;
     let made = fill(&rim(&body, &chain), true).unwrap();
     assert!(made.join && made.closed);
     made.body.check_solid().unwrap();
@@ -687,7 +739,7 @@ fn a_round_hole_fills_as_an_o_grid_beside_its_rim_and_is_refused_joined() {
     let picked: Vec<usize> = (0..rec.edges.len())
         .filter(|&e| rec.edges[e].vertices.iter().all(|&v| on_rim(v)))
         .collect();
-    let chain = rim_loop(&rec, &picked).unwrap();
+    let chain = rim_loops(&rec, &picked).unwrap().rim;
     let made = fill(&rim(&body, &chain), false).unwrap();
     let s = &made.filled.start;
     assert_eq!(s.layout().family, Family::OGrid);
@@ -802,7 +854,7 @@ fn a_triangle_fills_as_a_fan_of_three_joined_onto_its_tube_and_closes_it() {
     let bottom: Vec<usize> = (0..rec.edges.len())
         .filter(|&e| rec.edges[e].vertices.iter().all(|&v| low(v)))
         .collect();
-    let chain = rim_loop(&rec, &bottom).unwrap();
+    let chain = rim_loops(&rec, &bottom).unwrap().rim;
     let shut = fill(&rim(&made.body, &chain), true).unwrap();
     assert!(shut.closed);
     shut.body.check_solid().unwrap();
@@ -819,18 +871,298 @@ fn a_triangle_fills_as_a_fan_of_three_joined_onto_its_tube_and_closes_it() {
     );
 }
 
-/// R10: a tube's top and bottom rims picked together are two separate openings, refused naming a
-/// point of each, with the tip to fill each on its own.
+/// A fill joined into a closed solid of volume `want` (to a millionth): valid, the fill's faces
+/// generated and every other face one face of the target kept (each once), every picked edge
+/// glued (each glued result edge from its rim edge alone), one glued rim piece per boundary edge
+/// of the fill.
+fn assert_closes(made: &FillBody, body: &Body, picked: &[usize], want: f64) {
+    assert!(made.join && made.closed);
+    made.body.check_solid().unwrap();
+    let volume = made.body.volume(1e-9).unwrap();
+    assert!(
+        (volume - want).abs() <= 1e-6 * want,
+        "volume {volume}, want {want}"
+    );
+    let faces = &made.history.faces;
+    let generated = faces
+        .iter()
+        .filter(|f| f.change == Change::Generated)
+        .count();
+    assert_eq!(generated, made.filled.sheet.faces.len());
+    let mut kept = BTreeSet::new();
+    for f in faces.iter().filter(|f| f.change != Change::Generated) {
+        assert_eq!(f.change, Change::Kept, "{f:?}");
+        let [FaceOrigin::Face(i)] = f.origins[..] else {
+            panic!("{f:?}")
+        };
+        assert!(kept.insert(i), "face {i} kept twice");
+    }
+    let tolerance = body.tolerance().unwrap();
+    assert_eq!(made.glued.len(), sheet_boundary(made, tolerance));
+    let glued: BTreeSet<usize> = made.glued.iter().map(|g| g.target).collect();
+    assert_eq!(glued, picked.iter().copied().collect());
+    for g in &made.glued {
+        assert_eq!(made.history.edges[g.edge], [g.target], "{g:?}");
+    }
+}
+
+/// The fill's sheet covers its planar opening once: its area is the opening's. A sheet that folds
+/// over itself in the plane covers some of it twice and has more (check #5 reads only the nets,
+/// and a fold can stay below it). Its faces meet the rims exactly (G0, design §10), so in exact
+/// arithmetic the two areas are equal; the kernel's area is asked to a relative accuracy of 1e-9,
+/// and the bound allows ten times that for the sum over the faces.
+fn assert_covers(made: &FillBody, tolerance: f64, opening: f64) {
+    let record = sheet_record(&made.filled.sheet.faces, tolerance).unwrap();
+    let (sheet, _) = Body::from_record(&record, true).unwrap();
+    let area = sheet.area(1e-9).unwrap();
+    assert!(
+        (area - opening).abs() <= 1e-8 * opening,
+        "the sheet's area {area}, the opening's {opening}: it folds over itself"
+    );
+}
+
+/// A box 40 × 40 × 20 with a square pocket 20 × 20 × 10 from its top (as the lid's test), an
+/// island `island` (a profile at the top, z = 20) standing in it up to the top, from 5 below the
+/// pocket's floor; and the pocket's rim and the island's outline, picked.
+fn pocket_round(island: &[Profile]) -> (Body, Vec<usize>) {
+    let block = make_box([0.0; 3], [40.0, 40.0, 20.0]).unwrap();
+    let tool = make_box([10.0, 10.0, 10.0], [20.0, 20.0, 20.0]).unwrap();
+    let pocketed = boolean(block, tool, BooleanOp::Subtract).unwrap().unwrap();
+    let body = boolean(pocketed, prism(island, 15.0), BooleanOp::Union)
+        .unwrap()
+        .unwrap();
+    let rec = body.to_record().unwrap().0;
+    let inside = |x: f64| (10.0 - 1e-9..=30.0 + 1e-9).contains(&x);
+    let picked = edges_where(&rec, |p| {
+        (p[2] - 20.0).abs() < 1e-9 && inside(p[0]) && inside(p[1])
+    });
+    (body, picked)
+}
+
+/// Each loop's split points of `layout` (`l` the loop) and how many of them lie on a vertex.
+fn ends_on(layout: &Layout, l: usize) -> (usize, usize) {
+    let on: Vec<_> = layout
+        .splits
+        .iter()
+        .filter(|p| layout.loop_of(p.at.edge) == l)
+        .collect();
+    (on.len(), on.iter().filter(|p| p.vertex.is_some()).count())
+}
+
+/// F4 and F22 (design §3.3, one hole: the ring), joined: an island standing in a pocket up to the
+/// top ([`pocket_round`]). The pocket's rim and the island's outline, picked together, are a rim
+/// and its hole ([`rim_loops`]: the rim the larger), and the fill between them, joined, makes the
+/// pocket round the island material: a valid closed solid of the whole box's volume, 40 · 40 · 20
+/// = 32000, whatever the island. Every loop point has r = 2: no corner, no star point, each loop
+/// one closed run. Every seam column has a kink at both ends, so the 2 spans asked are raised
+/// until both inner points fit (`atlas_layout` notes, The room: `n ≥ (U_a + U_b + L) / L`, a
+/// corner's `U` its along arc per span times `n`, a smooth end's at most the chord `L`).
+///
+/// F4: a round island of radius 5 about the pocket's middle, its outline two half circles from
+/// 45°. k = max(4, 4, 1) = 4 regions. At a pocket corner `U` = 20 (a side of 20 per region side),
+/// at the island `U` = 5π/2 ≈ 7.85 (a quarter circle per region side, smooth), the chord from the
+/// corner to the island `L` = 10√2 − 5 ≈ 9.14: `n ≥ 4.05`, so 5 spans, `5 · 4 = 20` squares round. The ring's start pair is a
+/// corner of the pocket and the island's vertex nearest it, both at 45° about the middle, so the
+/// slots are the rim's corners' quarters, and the island's four ends fall at 45°, 135°, 225° and
+/// 315°: its two vertices and two placed by count halfway between them, where the join cuts the
+/// island's edges. Every seam runs from a corner straight towards the middle: four trapezoids.
+///
+/// F22: a hexagonal island (circumradius 6, a vertex at 0°): `m_in = 6 > m_out = 4`, so k = 6.
+/// Every hexagon corner is a seam end (the opening turns 240° there, a corner of the island,
+/// `rim_turn::hole_corner`), and the rim gets two extra ends, placed by count on two of its sides
+/// where the hexagon's fractions put them; its four corners are the other four. Each sheet covers
+/// its opening once ([`assert_covers`]: 400 − 25π, and 400 − 54√3 round the hexagon of side 6).
+/// The extra ends'
+/// seams are the tightest: an extra end in the middle of a side (`U` = 10, smooth, so at most its
+/// chord `L` = 4 to the hexagon's corner across, 20 − 6 from the middle) and a hexagon corner
+/// (`U` = 6, a side of 6 per region side): `n ≥ (4 + 6 + 4)/4 = 3.5`, so 4 spans.
 #[test]
-fn two_openings_picked_together_are_refused() {
+fn a_pocket_round_an_island_fills_as_a_ring() {
     crate::test_corpus::rig_fixes();
-    let (body, _) = rim_of(&polygon(&[
+    let hexagon: Vec<[f64; 2]> = (0..6)
+        .map(|k| {
+            let (s, c) = det::sin_cos(PI * f64::from(k) / 3.0);
+            [20.0 + 6.0 * c, 20.0 + 6.0 * s]
+        })
+        .collect();
+    for (island, k, spans, opening_area) in [
+        (
+            circle([20.0, 20.0], 20.0, 5.0, PI / 4.0),
+            4usize,
+            5usize,
+            400.0 - 25.0 * PI,
+        ),
+        (polygon_at(&hexagon, 20.0), 6, 4, 400.0 - 54.0 * 3f64.sqrt()),
+    ] {
+        let (body, picked) = pocket_round(&island);
+        let rec = body.to_record().unwrap().0;
+        let loops = rim_loops(&rec, &picked).unwrap();
+        assert_eq!(loops.holes.len(), 1);
+        assert_eq!(loops.rim.len(), 4, "the pocket's rim is the rim");
+        let opening = FillRim {
+            holes: loops.holes.clone(),
+            ..rim(&body, &loops.rim)
+        };
+        let made = fill(&opening, true).unwrap();
+        let s = &made.filled.start;
+        let layout = s.layout();
+        assert_eq!(layout.family, Family::Ring);
+        assert_eq!(layout.regions.len(), k);
+        assert!(layout.corners.is_empty() && layout.inner.is_empty());
+        assert!(valences(s).is_empty(), "no star point");
+        assert_eq!(
+            s.plan.spans, spans,
+            "raised for the kinks at both ends of a seam"
+        );
+        assert_eq!(s.sides.len(), 2);
+        assert!(s.plan.runs.iter().all(|r| r.closed));
+        assert_eq!(
+            ends_on(layout, 0),
+            (k, 4),
+            "the rim's ends: its corners and k − 4 more"
+        );
+        assert_eq!(
+            ends_on(layout, 1),
+            (k, if k == 4 { 2 } else { 6 }),
+            "the island's ends"
+        );
+        assert_start(s);
+        assert_attaches(&made.filled);
+        assert_closes(&made, &body, &picked, 32000.0);
+        assert_covers(&made, body.tolerance().unwrap(), opening_area);
+        if k == 4 {
+            let rec = made.body.to_record().unwrap().0;
+            let r = 5.0 * 0.5f64.sqrt();
+            for (sx, sy) in [(1.0, 1.0), (-1.0, 1.0), (-1.0, -1.0), (1.0, -1.0)] {
+                let m = [20.0 + sx * r, 20.0 + sy * r];
+                assert!(
+                    rec.vertices.iter().any(|v| {
+                        let [x, y, z] = v.point;
+                        (x - m[0]).abs() < 1e-9
+                            && (y - m[1]).abs() < 1e-9
+                            && (z - 20.0).abs() < 1e-9
+                    }),
+                    "a seam's end on the island at {m:?}"
+                );
+            }
+        }
+    }
+}
+
+/// F21 (design §3.3, more holes: two pieces), joined: a box 60 × 60 × 20 with a round pocket of
+/// radius 25 and depth 10 from its top about (30, 30), and four round islands of radius 3 standing
+/// in it up to the top, 12 from its middle along x and y (each outline two half circles). The
+/// pocket's rim and the four outlines are a rim and h = 4 holes; the seams O–H1, …, H4–O (the
+/// kernel's `opening_seams`, at vertices) cut the opening into two pieces of 2(h + 1) = 10 corners
+/// each (every loop round: no loop corner). Each piece's ten sides alternate loop and seam, so it
+/// is cut once at two loop sides 4 apart (5 apart are a loop side and a seam), into fans of 6
+/// and 8: `Pieces(4)`, 28 regions, stars of valence 6, 6, 8 and 8, and seven regular points of
+/// valence 4, the five seams' middles and the two cuts'. The index: Σ(4 − valence) = 2·(−2) +
+/// 2·(−4) = −12 = 4(1 − h), every loop point a seam end or a split point (r = 2). The spans are
+/// raised to the cubic's 3 (the pieces meet along seams, as a cut's do), and no further: every
+/// seam end is on a circle, smooth, so its `λ` is taken to its seam's mean speed (the rim's 6.5
+/// to 10/6) and no column needs more room (`atlas_layout` notes). Every loop is one closed run, anchored
+/// at a seam end on a vertex. Joined, the pocket round the islands becomes material: a valid closed
+/// solid of the whole box's volume, 60 · 60 · 20 = 72000.
+///
+/// Not asserted (a known limit, `atlas_layout` notes): the sheet's area against the opening's. A
+/// ten-sided piece's cut lands on a small island, whose first cells there are about 1:10, and the
+/// start shears them: the sheet overlaps itself by 0.26% here, though the result passes the solid
+/// proof and the B-rep check. Under discussion with the owner: fans up to 10 for pieces, so none
+/// is cut, or `λ` at the fans' middles from the plan's column speed (which changes F1's layouts).
+#[test]
+fn four_islands_in_a_round_pocket_fill_as_two_pieces() {
+    crate::test_corpus::rig_fixes();
+    let block = make_box([0.0; 3], [60.0, 60.0, 20.0]).unwrap();
+    let cutter = prism(&circle([30.0, 30.0], 25.0, 25.0, 0.0), 15.0);
+    let mut body = boolean(block, cutter, BooleanOp::Subtract)
+        .unwrap()
+        .unwrap();
+    for (x, y) in [(42.0, 30.0), (30.0, 42.0), (18.0, 30.0), (30.0, 18.0)] {
+        let island = prism(&circle([x, y], 20.0, 3.0, 0.0), 15.0);
+        body = boolean(body, island, BooleanOp::Union).unwrap().unwrap();
+    }
+    let rec = body.to_record().unwrap().0;
+    let picked = edges_where(&rec, |p| {
+        (p[2] - 20.0).abs() < 1e-9
+            && ((p[0] - 30.0).powi(2) + (p[1] - 30.0).powi(2)).sqrt() < 25.0 + 1e-6
+    });
+    let loops = rim_loops(&rec, &picked).unwrap();
+    assert_eq!(loops.holes.len(), 4);
+    let opening = FillRim {
+        holes: loops.holes.clone(),
+        ..rim(&body, &loops.rim)
+    };
+    let made = fill(&opening, true).unwrap();
+    let s = &made.filled.start;
+    let layout = s.layout();
+    assert_eq!(layout.family, Family::Pieces(4));
+    assert!(layout.corners.is_empty());
+    assert_eq!(layout.regions.len(), 28);
+    let mut inner = layout.inner.clone();
+    inner.sort_unstable();
+    assert_eq!(inner, [4, 4, 4, 4, 4, 4, 4, 6, 6, 8, 8]);
+    assert_eq!(valences(s), [6, 6, 8, 8]);
+    let index: i64 = layout
+        .inner
+        .iter()
+        .map(|&v| 4 - i64::try_from(v).unwrap())
+        .sum();
+    assert_eq!(index, 4 * (1 - 4));
+    assert_eq!(s.plan.spans, 3);
+    assert_eq!(s.sides.len(), 5);
+    assert!(s.plan.runs.iter().all(|r| r.closed));
+    assert_start(s);
+    assert_attaches(&made.filled);
+    assert_closes(&made, &body, &picked, 72000.0);
+}
+
+/// F20 and F37 (design §2.1, R10): loops picked together are an opening with holes only where the
+/// kernel's nesting shows it, seen along the rim's vector area: every two outlines apart, each hole
+/// held by the rim's outline and by no other's.
+/// - Two round holes far apart in a plate 60 × 30 × 5, their top rims picked together: neither
+///   outline holds the other, so they are separate openings, refused naming a point of each, with
+///   the tip to fill each on its own.
+/// - A tube's top and bottom rims (a square of 20, 10 apart): seen down the tube their outlines are
+///   one square, so the nesting cannot place them: refused, naming a point of each, with the tip.
+/// - A saddle rim, the four lines from (10, −10, −10) by (10, 10, 10), (−10, 10, −10) and
+///   (−10, −10, 10) (the straight edges of the saddle z = xy/10), and an octagonal hole of radius 3
+///   about the axis at z = 0 walked the same way round: the saddle's vector area is (0, 0, 400), so
+///   seen down z it is the square and the hole lies inside it, clear of it: a rim and its hole, the
+///   hole to be walked the other way round. Read only: no body here has the saddle for a rim, and
+///   a rim with one hole is filled as the pocket's ring is.
+#[test]
+fn picked_loops_are_a_rim_with_holes_only_where_the_nesting_shows_it() {
+    crate::test_corpus::rig_fixes();
+    // two holes far apart
+    let mut plate = make_box([0.0, 0.0, -5.0], [60.0, 30.0, 5.0]).unwrap();
+    for x in [15.0, 45.0] {
+        let drill = make_cylinder([x, 15.0, -10.0], 5.0, 20.0).unwrap();
+        plate = boolean(plate, drill, BooleanOp::Subtract).unwrap().unwrap();
+    }
+    let rec = plate.to_record().unwrap().0;
+    let picked = edges_where(&rec, |p| {
+        p[2].abs() < 1e-9
+            && [15.0, 45.0]
+                .iter()
+                .any(|&x| (((p[0] - x).powi(2) + (p[1] - 15.0).powi(2)).sqrt() - 5.0).abs() < 1e-9)
+    });
+    let refused = rim_loops(&rec, &picked).unwrap_err();
+    assert!(
+        matches!(&refused, Error::Declined { words, .. }
+            if words.contains("separate openings")
+                && words.contains("lies outside the loop through")
+                && words.contains("fill each on its own")),
+        "{refused:?}"
+    );
+    // a tube's two rims
+    let (tube, _) = rim_of(&polygon(&[
         [0.0, 0.0],
         [20.0, 0.0],
         [20.0, 20.0],
         [0.0, 20.0],
     ]));
-    let rec = body.to_record().unwrap().0;
+    let rec = tube.to_record().unwrap().0;
     let level = |v: u32| rec.vertices[v as usize].point[2];
     let flat: Vec<usize> = (0..rec.edges.len())
         .filter(|&e| {
@@ -839,13 +1171,54 @@ fn two_openings_picked_together_are_refused() {
         })
         .collect();
     assert_eq!(flat.len(), 8, "the tube's two rims");
-    let refused = rim_loop(&rec, &flat).unwrap_err();
+    let refused = rim_loops(&rec, &flat).unwrap_err();
     assert!(
         matches!(&refused, Error::Declined { words, .. }
-            if words.contains("2 separate openings")
-                && words.contains("fill each on its own")
+            if words.contains("cannot tell")
+                && words.contains("fill each loop on its own")
                 && words.contains(", 0.0]")
                 && words.contains(", -10.0]")),
         "{refused:?}"
+    );
+    // a saddle rim with a hole
+    let line = |a: [f64; 3], b: [f64; 3]| {
+        NurbsCurve::new(
+            vec![
+                CPoint::new(a[0], a[1], a[2], 1.0),
+                CPoint::new(b[0], b[1], b[2], 1.0),
+            ],
+            1,
+            vec![0.0, 0.0, 1.0, 1.0],
+        )
+        .unwrap()
+    };
+    let closed = |p: &[[f64; 3]]| -> Vec<NurbsCurve> {
+        (0..p.len())
+            .map(|i| line(p[i], p[(i + 1) % p.len()]))
+            .collect()
+    };
+    let saddle = closed(&[
+        [10.0, -10.0, -10.0],
+        [10.0, 10.0, 10.0],
+        [-10.0, 10.0, -10.0],
+        [-10.0, -10.0, 10.0],
+    ]);
+    let octagon: Vec<[f64; 3]> = (0..8)
+        .map(|k| {
+            let (s, c) = det::sin_cos(PI * f64::from(k) / 4.0);
+            [3.0 * c, 3.0 * s, 0.0]
+        })
+        .collect();
+    let hole = closed(&octagon);
+    let loops: Vec<Vec<(&NurbsCurve, bool)>> = vec![
+        saddle.iter().map(|c| (c, true)).collect(),
+        hole.iter().map(|c| (c, true)).collect(),
+    ];
+    assert_eq!(
+        loop_nesting(&loops).unwrap(),
+        Nesting::Holes {
+            outer: 0,
+            reversed: vec![false, true]
+        }
     );
 }

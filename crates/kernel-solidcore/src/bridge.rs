@@ -82,6 +82,49 @@ pub fn chain_picked(body: &Body, at: &[Vec3]) -> Result<(Chain, Vec<usize>)> {
     Ok((chain, picked))
 }
 
+/// The open loop edge `edge` of `body` (the record's edge index, which is the display's) lies on
+/// (T-spline Surface step 3 design §9.2, the open-loop pick): when `edge` bounds one face (an edge
+/// of a sheet's boundary, or of a hole in it), every edge that bounds one face and runs on from it,
+/// vertex by vertex, round to it again, `edge` first and then in order round the loop. `None` when
+/// `edge` bounds two faces or none, when the open edges at a vertex on the way branch (more than
+/// two meet) or end (the loop does not close), and for a mesh body: the pick is then the edge
+/// alone. Read from the record's topology alone (each edge's uses and end vertices).
+pub fn open_loop_of_edge(body: &Body, edge: usize) -> Option<Vec<usize>> {
+    if body.is_mesh() {
+        return None;
+    }
+    let r = body.record();
+    if r.edges.get(edge).is_none_or(|x| x.uses.len() != 1) {
+        return None;
+    }
+    // Each vertex's open edges: an edge closed on one vertex is listed there twice.
+    let mut at: std::collections::BTreeMap<u32, Vec<usize>> = std::collections::BTreeMap::new();
+    for (e, x) in r.edges.iter().enumerate().filter(|(_, x)| x.uses.len() == 1) {
+        for v in x.vertices {
+            at.entry(v).or_default().push(e);
+        }
+    }
+    let [start, mut v] = r.edges.get(edge)?.vertices;
+    let mut out = vec![edge];
+    let mut prev = edge;
+    // Each step takes a new edge, so the walk ends within the edge count.
+    while v != start {
+        let next = match at.get(&v).map(Vec::as_slice) {
+            Some(&[a, b]) if a == prev => b,
+            Some(&[a, b]) if b == prev => a,
+            _ => return None,
+        };
+        if out.contains(&next) || out.len() >= r.edges.len() {
+            return None;
+        }
+        out.push(next);
+        let [p, q] = r.edges.get(next)?.vertices;
+        v = if p == v { q } else { p };
+        prev = next;
+    }
+    Some(out)
+}
+
 /// The edges of `body` a path, rail or boundary pick of edges `edges` (the record's edge indices,
 /// which are the display's) stands for with its curve chain: the picked edges (each once, in
 /// order), then every edge that continues one of them within `angle` radians at a shared vertex,

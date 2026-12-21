@@ -287,8 +287,9 @@ pub enum StartKind {
     Fill,
 }
 
-/// The opening a fill covers ([`Start::rim`]): one closed loop of `body`'s edges, round one
-/// opening. The edges are found on every rebuild by their persistent names (`edge_names`, one per
+/// The opening a fill covers ([`Start::rim`]): the closed loops of `body`'s edges round one
+/// opening, its rim and any holes in it (an island in a pocket), which the kernel tells apart by
+/// how they nest on every rebuild. The edges are found on every rebuild by their persistent names (`edge_names`, one per
 /// pick), as an attached chain's are; the picks, in the feature's frame, are where each name is
 /// looked for first, never a stand-in for a lost name.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, solidcraft_derive::Walk)]

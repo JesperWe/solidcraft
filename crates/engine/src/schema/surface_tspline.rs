@@ -527,8 +527,9 @@ pub struct FillEdgeOrder {
 #[schemars(deny_unknown_fields)]
 pub struct FillParams {
     /// World points on the edges round the opening, one or more per edge, in any order: each picks
-    /// the edge it lies on, kept by its persistent name. The edges must close one loop round one
-    /// opening of one body: open edges of a sheet, or a solid's edges round a pocket or a hole.
+    /// the edge it lies on, kept by its persistent name. The edges must close loops round one
+    /// opening of one body (open edges of a sheet, or a solid's edges round a pocket or a hole):
+    /// its rim and any holes in it, told apart by how the loops nest.
     #[schemars(length(min = 1, max = MAX_CHAIN_PICKS))]
     pub edges: Vec<Point3>,
     /// The body whose edges they are (default: the body with an edge at the points).
@@ -592,7 +593,8 @@ pub struct TsplineFillHold {
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct TsplineFillLayout {
     /// The kind of layout: `o_grid` (no corner), `corner_ring` (one), `lens` (two), `one_chart`
-    /// (four), `fan` (so many corners round one star point) or `cut` (cut into pieces).
+    /// (four), `fan` (so many corners round one star point), `cut` (cut into pieces), `ring` (a
+    /// ring of regions round one hole) or `pieces` (two pieces round more holes).
     pub family: String,
     /// The cage's regions (charts).
     pub charts: usize,

@@ -3864,7 +3864,7 @@ impl Dialog {
                 }
             } else if !inp.items.iter().any(|y| selection::same_item(y, &x)) {
                 inp.items.push(x);
-            } else if inp.chain == Some(true)
+            } else if inp.chained()
                 && inp.chain_written.iter().any(|y| selection::same_item(y, &x))
                 && !inp.chain_seeds.iter().any(|(y, _)| selection::same_item(y, &x))
             {
@@ -3935,9 +3935,10 @@ impl Dialog {
     /// only once the earlier pick goes, so a marquee over a smooth loop of N edges walks once.
     pub fn sync_input_chains(&mut self, s: &Session) {
         for inp in &mut self.inputs {
-            if inp.chain != Some(true) || inp.items == inp.chain_written {
+            if !inp.chained() || inp.items == inp.chain_written {
                 continue;
             }
+            let (tangent, loops) = (inp.chain == Some(true), inp.open_loops);
             let listed = selection::ItemSet::of(&inp.items);
             let written = selection::ItemSet::of(&inp.chain_written);
             let gone = selection::ItemSet::of(inp.chain_written.iter().filter(|x| !listed.contains(x)));
@@ -3960,7 +3961,7 @@ impl Dialog {
                         inp.chain_seeds.push((x, None));
                         continue;
                     }
-                    None => curve_edges(s, &x),
+                    None => seed_chain(s, &x, tangent, loops),
                 };
                 if old && chain.iter().any(|y| gone.contains(y)) {
                     continue;
@@ -4132,6 +4133,33 @@ fn fillet_edges(s: &Session, sel: &Sel, chain: bool) -> Vec<Sel> {
 /// What a pick into an input with Tangent Chain on stands for: an edge with every edge that
 /// continues it smoothly as a curve, from the model's exact edges
 /// ([`solidcraft_engine::doc::ModelBody::curve_chain`]), the pick first; anything else alone.
+/// What a pick `sel` brings into an input whose chains are `tangent` (Tangent Chain) and `loops`
+/// (the open-loop chain, [`selection::SelInput::open_loops`]): an open edge's whole closed loop
+/// first; otherwise its curve chain with Tangent Chain on; otherwise the pick alone.
+fn seed_chain(s: &Session, sel: &Sel, tangent: bool, loops: bool) -> Vec<Sel> {
+    if loops && let Some(open) = open_loop_edges(s, sel) {
+        return open;
+    }
+    if tangent { curve_edges(s, sel) } else { vec![sel.clone()] }
+}
+
+/// The open loop an edge pick lies on (`ModelBody::open_loop`, the record's topology): the pick
+/// first, then each edge round the loop. `None` for any other pick, an edge of two faces, and open
+/// edges that branch or end before the loop closes.
+fn open_loop_edges(s: &Session, sel: &Sel) -> Option<Vec<Sel>> {
+    let Sel::Edge { body, index, .. } = sel else { return None };
+    let st = crate::open_meshing::session_world(s);
+    let b = st.body(body)?;
+    let m = b.mesh();
+    let mut out = vec![sel.clone()];
+    for i in b.open_loop(*index)? {
+        if i != *index {
+            out.push(Sel::Edge { body: body.clone(), index: i, point: polyline_mid(m.edges.get(i)?) });
+        }
+    }
+    Some(out)
+}
+
 fn curve_edges(s: &Session, sel: &Sel) -> Vec<Sel> {
     let mut out = vec![sel.clone()];
     if let Sel::Edge { body, index, .. } = sel

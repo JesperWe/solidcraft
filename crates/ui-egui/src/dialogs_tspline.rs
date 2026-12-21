@@ -83,7 +83,7 @@ impl Default for Tspline {
 /// closes).
 fn inputs(start: usize) -> Vec<SelInput> {
     if start == OPENING {
-        vec![SelInput::new("ui.tspline.rim", EDGES, true).chains().tip("ui.tspline.rim_tip")]
+        vec![SelInput::new("ui.tspline.rim", EDGES, true).chains().open_loops().tip("ui.tspline.rim_tip")]
     } else {
         vec![SelInput::new("Plane", PLANES | PLANAR_FACES, false)]
     }
@@ -234,4 +234,56 @@ pub fn commands(app: &SolveApp, k: &Tspline, inputs: &[SelInput]) -> Result<Vec<
     let sel = inputs.first().and_then(|i| i.items.first()).ok_or_else(|| tr!(app, "ui.tspline.pick_plane").to_string())?;
     params["plane"] = crate::dialogs::plane_value(&app.session, Some(sel)).ok_or_else(|| tr!(app, "ui.tspline.pick_plane").to_string())?;
     Ok(vec![("surface.tspline".into(), params)])
+}
+
+/// The side of a layout marker's square, and the half-length of a split point's tick, in points.
+const LAYOUT_MARK: f32 = 4.0;
+
+/// An Opening's layout on the canvas (step 3 design §9.2), from the preview's fill reply (the
+/// preview runs `surface.tspline.fill` off the window thread and keeps its reply,
+/// `crate::preview::PreviewState::report`): each corner of the rim a small square, a split point that
+/// lies on a rim vertex a tick, and a corner in the degenerate band (the fill only touches there)
+/// tinted, saying so when hovered. Split points inside an edge are not drawn: the reply does not
+/// place them. Nothing shows until a preview of the fill has built.
+pub(crate) fn overlay(app: &SolveApp, ui: &egui::Ui, painter: &egui::Painter, proj: &crate::viewport::Proj, d: &crate::dialogs::Dialog) {
+    let Kind::Tspline(k) = &d.kind else { return };
+    if k.start != OPENING || !app.preview.active || app.preview.rolled_back {
+        return;
+    }
+    let Some(layout) = app.preview.report.as_ref().and_then(|r| r.get("layout")) else { return };
+    let t = solidcraft_theme::Tokens::get();
+    let point =
+        |v: &Value| -> Option<cad_values::Vec3> { Some(cad_values::Vec3::new(v.get(0)?.as_f64()?, v.get(1)?.as_f64()?, v.get(2)?.as_f64()?)) };
+    let screen = |p: cad_values::Vec3| proj.to_screen(p).filter(|s| s.is_finite());
+    let list = |key: &str| layout.get(key).and_then(Value::as_array).cloned().unwrap_or_default();
+    // The reply's own points: a degenerate corner is one of the corners, given again.
+    let touching: Vec<cad_values::Vec3> = list("degenerate_corners").iter().filter_map(|c| point(c.get("at")?)).collect();
+    let pointer = ui.input(|i| i.pointer.hover_pos());
+    let mut tip = false;
+    for (n, c) in list("corners").iter().filter_map(point).enumerate() {
+        let Some(at) = screen(c) else { continue };
+        let tinted = touching.contains(&c);
+        let r = LAYOUT_MARK;
+        let square = vec![at + egui::vec2(-r, -r), at + egui::vec2(r, -r), at + egui::vec2(r, r), at + egui::vec2(-r, r)];
+        let fill = if tinted { t.warning } else { t.surface_accent };
+        painter.add(egui::Shape::convex_polygon(square, fill, egui::Stroke::new(1.0, t.viewport_top)));
+        crate::scenario::publish_handle(&format!("tspline_fill:corner:{n}"), at);
+        if tinted && pointer.is_some_and(|p| (p - at).length() <= r + 3.0) {
+            tip = true;
+        }
+    }
+    for (n, c) in list("split_vertices").iter().filter_map(point).enumerate() {
+        let Some(at) = screen(c) else { continue };
+        let r = LAYOUT_MARK;
+        painter.line_segment([at + egui::vec2(-r, r), at + egui::vec2(r, -r)], egui::Stroke::new(2.0, t.surface_accent));
+        crate::scenario::publish_handle(&format!("tspline_fill:split:{n}"), at);
+    }
+    if tip && !ui.input(|i| i.pointer.any_down()) {
+        let id = egui::Id::unique("tspline_fill_touch_tip");
+        let shown = egui::Tooltip::always_open(ui.ctx().clone(), painter.layer_id(), id, egui::PopupAnchor::Pointer);
+        let words = tr!(app, "ui.tspline.fill_touch_corner").to_string();
+        if let Some(shown) = crate::ui_kit::Container::show_tooltip(id, shown, |ui| ui.label(words)) {
+            crate::scenario::publish_rect("tspline_fill:touch_tip", shown.response.rect);
+        }
+    }
 }

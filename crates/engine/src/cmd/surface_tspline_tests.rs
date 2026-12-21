@@ -898,7 +898,9 @@ fn an_edge_of_a_chain_takes_its_own_order_and_the_side_eases_between() {
 /// grid and the rebased offsets is the cage the split saved, point for point, and at every free point
 /// the split worked out on its own, so the shape does not move at the edit. Join off gives the block its pocket back
 /// and Join on sews the shaped lid in again. Saved offsets that are not one per free point are
-/// refused as malformed, naming the fill, and two openings picked together are refused; each refusal
+/// refused as malformed, naming the fill. A pocket round an island, its rim and the island's top
+/// edges picked together, fills as a ring round the island (F2), joined into a closed block of
+/// 32000 mm³. Two openings picked together are refused; each refusal
 /// leaves the design as it was. Touch (g0), as solidcore's own pocket case, so the lid starts flat
 /// at the block's top.
 #[test]
@@ -1056,6 +1058,27 @@ fn a_fill_lids_a_pocket_keeps_its_offsets_through_a_split_and_refuses_two_openin
     let e = s.execute("timeline.edit", &json!({"feature": "Lid", "set": {"start": {"offsets": []}}}));
     assert!(e.as_ref().is_err_and(|e| e.to_string().contains("Lid: the saved fill is malformed")), "{e:?}");
     assert_eq!(s.doc, design, "malformed offsets change nothing");
+
+    // A hole (F2): a pocket 20 × 20 × 10 round an island 6 × 6, both up to the top, the pocket's
+    // rim and the island's top edges picked together. The island is the opening's hole, so the
+    // layout is a ring round it, and the lid joined over the pocket closes it: the block is whole
+    // again, 40 · 40 · 20 = 32000 mm³ in place of 32000 − 4000 + 360 = 28360.
+    run(&mut s, "solid.box", json!({"corner": [200, 200, 0], "length": 40, "width": 40, "height": 20, "body_name": "Isle"}));
+    run(&mut s, "solid.box", json!({"corner": [210, 210, 10], "length": 20, "width": 20, "height": 10, "operation": "cut", "targets": ["Isle"]}));
+    run(&mut s, "solid.box", json!({"corner": [217, 217, 10], "length": 6, "width": 6, "height": 10, "operation": "join", "targets": ["Isle"]}));
+    let isle = |s: &mut Session| {
+        let m = run(s, "inspect.measure", json!({}));
+        m["bodies"].as_array().into_iter().flatten().find(|b| b["name"] == json!("Isle")).cloned().unwrap_or_else(|| panic!("no Isle: {m}"))
+    };
+    assert!((f(&isle(&mut s)["volume_mm3"]) - 28360.0).abs() < 1e-3, "the pocket round its island");
+    let opening =
+        json!([[220, 210, 20], [230, 220, 20], [220, 230, 20], [210, 220, 20], [220, 217, 20], [223, 220, 20], [220, 223, 20], [217, 220, 20]]);
+    let r = run(&mut s, "surface.tspline.fill", json!({"edges": opening, "order": "g0", "name": "Ring lid"}));
+    assert_eq!(r["layout"]["family"], json!("ring"), "{r}");
+    assert_eq!(r["changed_bodies"], json!(["Isle"]), "{r}");
+    let b = isle(&mut s);
+    assert_eq!(b["closed"], json!(true), "{b}");
+    assert!((f(&b["volume_mm3"]) - 32000.0).abs() < 32e-3, "the pocket filled round its island: {b}");
 
     // Two openings picked together (R10).
     run(&mut s, "solid.box", json!({"corner": [100, 0, 0], "length": 60, "width": 30, "height": 20, "body_name": "Plate"}));

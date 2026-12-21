@@ -1,14 +1,19 @@
-//! Fill (T-spline Surface, step 3 design §2–§6; milestones F1a and F1b): a picked rim, one closed
-//! loop of edges round an opening with no hole, made into a T-spline atlas laid out for it, its
-//! starting shape, the ties that attach its sides to the rim, and the filled sheet as a body of its
-//! own or sewn into the rim's body.
+//! Fill (T-spline Surface, step 3 design §2–§6; milestones F1a, F1b and F2): a picked rim, one
+//! closed loop of edges round an opening, with the loops of its holes (F2), made into a T-spline
+//! atlas laid out for it, its starting shape, the ties that attach its sides to the rim and the
+//! holes, and the filled sheet as a body of its own or sewn into the rim's body.
 //!
 //! Sequencing only: every point, direction and length comes from a kernel call
 //! (docs/layers.md §4), and the affine maps of an edge's interval from `atlas_layout`'s
 //! `interval_at` and `fraction_in`.
 //!
 //! **The sequence** ([`fill_start`], [`filled_sheet`]):
-//! 1. **The loop** (§2.1): the chain's edges from the body's record, each its curve as an exact
+//! 1. **The loops** (§2.1): the rim's and each hole's chain of edges from the body's record, the
+//!    opening's links numbered the rim's first and then each hole's ([`FillRim::holes`]), each
+//!    loop read as follows. With holes, the kernel's `loop_nesting` must find the rim first and
+//!    every hole inside it, clear of the others, running the other way round (the order
+//!    [`rim_loops`] gives); otherwise the fill is refused as [`rim_loops`] refuses the pick. The
+//!    chain's edges come from the body's record, each its curve as an exact
 //!    homogeneous spline on its interval, read as the attachment reads it
 //!    (`tspline_attach::edge_curve`: a circle or ellipse with no NURBS form converted exactly,
 //!    `chain::conic_nurbs`, its spline's parameter the record's angle only at its knots), the
@@ -19,21 +24,28 @@
 //! 2. **Each vertex's turn** (§2.3): where the two edges bound one face of the body, the kernel's
 //!    `rim_turn_on_face`, measured in that face's tangent plane at the vertex (its partials read
 //!    on the outgoing edge's pcurve there): never a fold. Elsewhere the kernel's `rim_turn` from
-//!    the two edges' tangents and the loop's vector area (`rim_turn::loop_area`). Both against
-//!    Fill's corner band (135°, D14). A cusp, a slit or a fold (the rim passing from one face to
-//!    another across an edge of the body, where its unfolded angle is not measured yet) is refused
-//!    naming the vertex (D2). A class given for a corner or a straight point
-//!    ([`FillRim::classes`]) is taken as given.
-//! 3. **The layout** (§3): `solidcore_nurbs::layout::quad_layout` on the classes, turns and the
-//!    kernel's arc lengths (`chain::ARC_TOL`, as the attachment's split points measure them), its
-//!    largest fan 8; a split point it asks about is a cut on the record edge at the affine image of
-//!    its place, answered by `trim::edge_cut_lands` (rule F25).
+//!    the two edges' tangents and the rim's vector area (`rim_turn::loop_area`), a hole's vertices
+//!    too (its turn is the opening's there). Both against Fill's corner band (135°, D14); a hole's
+//!    vertex is also a corner where the hole's own outline turns by less (`rim_turn::hole_corner`:
+//!    a hexagonal island's corners, where the opening turns 240°). A cusp, a slit or a fold (the
+//!    rim passing from one face to another across an edge of the body, where its unfolded angle
+//!    is not measured yet) is refused naming the vertex (D2). A class given for a corner or a
+//!    straight point ([`FillRim::classes`]) is taken as given.
+//! 3. **The layout** (§3): `solidcore_nurbs::layout::opening_layout` on the classes, turns and
+//!    the kernel's arc lengths (`chain::ARC_TOL`, as the attachment's split points measure them),
+//!    its largest fan 8; with holes, on the seams' ends the kernel's `opening_seams` picks from the
+//!    loops' vertices (one hole: the ring's start pair; more: the seams O–H1, …, Hh–O); a split
+//!    point it asks about is a cut on the record edge at the affine image of its place, answered
+//!    by `trim::edge_cut_lands` (rule F25).
 //! 4. **The atlas** (§3.4): `atlas_layout::fill_plan` at the spans and degree asked (raised to the
 //!    ring rule's least where the layout needs it, the O-grid's and the lens's 3 for a cubic; sizes
 //!    refused by name before anything is built), the loop's points evaluated where the plan puts
-//!    them, and the cage made there.
-//! 5. **The ties**: per run of the loop, its chain (the loop's edges from the run's start vertex,
-//!    in loop order; the attachment pairs the side's way round itself), its stops by chain vertex
+//!    them, the plan seated on them where a column runs across to another loop (its spans
+//!    raised for corners there, smooth kinks' `λ` taken to the column's speed,
+//!    `FillPlan::seated`), and the cage made there.
+//! 5. **The ties**: per run of a loop, its chain (its loop's edges from the run's start vertex,
+//!    in loop order; the attachment pairs the side's way round itself, a hole's closed run too),
+//!    its stops by chain vertex
 //!    (`TieLayout::stops`), its kinks on chain vertices with the kernel's `kink_bisector`
 //!    (`TieLayout::bisect`), its order the highest of its edges' and an order per edge where they
 //!    differ (`EdgeOrders`), and the pins on its edges.
@@ -57,8 +69,10 @@
 //!    to each other along every edge (R9), and the
 //!    history composed with the split's. The `join` module notes say how.
 //!
-//! The picked edges are made one loop first by [`rim_loop`], which refuses an open chain, a
-//! branch and several openings (R10); [`rim_on_one_body`] refuses a rim over several bodies (D13).
+//! The picked edges are made the opening's loops first by [`rim_loops`]: the rim and its holes,
+//! told apart by the kernel's `loop_nesting` (design §2.1, R10), refusing an open chain, a branch,
+//! several openings, a hole within a hole and loops it cannot place; [`rim_on_one_body`] refuses a
+//! rim over several bodies (D13).
 //!
 //! **A cage the user shaped or edited** (design §4.3): [`fill_on`] attaches such a cage with the
 //! fill's own ties (its locked points fitted to the rim again, its free points kept) and makes the
@@ -68,7 +82,9 @@
 //!
 //! Every step polls the current cancel token ([`crate::cancel`]).
 //!
-//! Not upstream. Deviations: a fold is refused even with a class given (above). A loop with one
+//! Not upstream. Deviations: a fold is refused even with a class given (above). Loops the nesting
+//! cannot place are refused with a tip, where the design took them as picked (R10; the owner's
+//! rule: refuse clearly first, loosen after testing). A loop with one
 //! corner (the corner ring, design F14) is refused when it is laid out, with the owner's tip (add
 //! a split point, or make a second corner): step 2's atlas does not build rings that turn round
 //! their hole yet, and the run that meets itself is not wired in the attachment. A layout the rim's
@@ -82,12 +98,14 @@ use solidcore::nurbs::crv_geom::ToleranceKind;
 use solidcore::nurbs::knots::Side as Span;
 use solidcore::nurbs::srf_attach::chain;
 use solidcore::nurbs::srf_attach::loops::kink_bisector;
+use solidcore::query::loop_nesting::{loop_nesting, opening_seams, Nesting};
 use solidcore::query::rim_turn::{
-    along_loop, loop_area, rim_turn, rim_turn_on_face, RimTurn, CORNER_BAND_DEG,
+    along_loop, hole_corner, loop_area, rim_turn, rim_turn_on_face, RimTurn, CORNER_BAND_DEG,
 };
 use solidcore::Vec3;
 use solidcore_nurbs::layout::{
-    quad_layout, Class, Family, Lands, Layout, LoopPos, LoopVertex, MAX_LOOP_VERTICES,
+    opening_layout, Class, Family, Lands, Layout, LoopPos, LoopVertex, Seam, MAX_HOLES,
+    MAX_LOOP_VERTICES,
 };
 use solidcore_nurbs::tspline::atlas_layout::{
     fill_plan, fraction_in, interval_at, runs_with_loop, FillPlan, MAX_SPANS,
@@ -110,7 +128,7 @@ use crate::{Error, Result};
 
 mod join;
 
-pub use join::{fill, fill_on, rim_loop, rim_on_one_body, FillBody, Glued};
+pub use join::{fill, fill_on, rim_loops, rim_on_one_body, FillBody, Glued, RimLoops};
 
 /// The kind Fill's refusals are declined with.
 const KIND: &str = "tspline_fill";
@@ -122,17 +140,23 @@ const LARGEST_FAN: usize = 8;
 pub struct FillRim<'a> {
     /// The body the rim's edges are on.
     pub body: &'a Body,
-    /// The loop: record edge indices in order round the opening, each with whether the loop runs
-    /// along the edge's own direction; closed.
+    /// The rim's loop: record edge indices in order round the opening, each with whether the loop
+    /// runs along the edge's own direction; closed.
     pub chain: Vec<(usize, bool)>,
+    /// The opening's holes (design §2.1), each a closed loop of record edges as `chain` is, running
+    /// the other way round the opening (the opening on its left), as [`rim_loops`] gives them;
+    /// none for an opening with no hole. The opening's links are numbered `chain`'s first, then
+    /// each hole's in turn, for `orders` and `classes`.
+    pub holes: Vec<Vec<(usize, bool)>>,
     /// The order of every edge not in `orders`: 0 (G0), 1 (G1) or 2 (G2).
     pub order: usize,
-    /// An order per link of `chain` (by its place there), where it differs from `order`.
+    /// An order per link of the opening (by its number, `holes`), where it differs from `order`.
     pub orders: Vec<(usize, usize)>,
     /// Pinned neighbour faces, as [`Tie::pins`].
     pub pins: Vec<(usize, usize)>,
-    /// Classes the user gives loop vertices (vertex `k`, the start of link `k`): taken as given at
-    /// a corner or a straight point; a cusp, a slit or a fold is refused whatever is given.
+    /// Classes the user gives loop vertices (vertex `k`, the start of link `k`, numbered as the
+    /// links are): taken as given at a corner or a straight point; a cusp, a slit or a fold is
+    /// refused whatever is given.
     pub classes: Vec<(usize, Class)>,
     /// The spans per region side: 2 to 16 (1 to 16 for a linear cage).
     pub spans: usize,
@@ -147,9 +171,10 @@ pub struct FillSide {
     pub chart: usize,
     /// That chart's side.
     pub side: Side,
-    /// The loop vertex the run starts at (a corner, or a closed run's anchor).
+    /// The loop vertex the run starts at (a corner, or a closed run's anchor), numbered as the
+    /// opening's links are ([`FillRim::holes`]).
     pub from: usize,
-    /// Its chain: record edges from the run's start vertex, in loop order.
+    /// Its chain: record edges of its loop from the run's start vertex, in loop order.
     pub chain: Vec<(usize, bool)>,
     /// The tie's order: the highest of its edges'.
     pub order: usize,
@@ -345,6 +370,19 @@ fn vertex_point(record: &Brep, link: &Link) -> [f64; 3] {
         .map_or([f64::NAN; 3], |v| v.point)
 }
 
+/// The record point a loop's link, record edge `e` walked along it or not, starts at, for refusals.
+fn vertex_of_link(record: &Brep, e: usize, along: bool) -> [f64; 3] {
+    record
+        .edges
+        .get(e)
+        .and_then(|edge| {
+            let [v0, v1] = edge.vertices;
+            let v = if along { v0 } else { v1 };
+            record.vertices.get(v as usize)
+        })
+        .map_or([f64::NAN; 3], |v| v.point)
+}
+
 /// The face both rim edges `before` and `after` bound, where they bound one (the lowest such),
 /// with its partial derivatives at their shared vertex (`after`'s start along the loop), read on
 /// `after`'s pcurve there: what the vertex's turn is measured on (module notes, step 2; the
@@ -395,7 +433,9 @@ fn on_face(record: &Brep, before: &Link, after: &Link) -> Result<Option<(Vec3, V
 /// it: edges that do not close one loop, a traced intersection edge, a cusp, a slit or a fold
 /// (naming the vertex), a rim with one corner, a size past the cage's limits (naming it), a cage
 /// the attach rule would change at G0, a layout the rim's lengths cannot take (naming the loop's
-/// vertices); [`Error::Internal`] for a defect the layout or the cage reports; the kernel's.
+/// vertices); with holes, loops that are no rim with its holes (as [`rim_loops`] declines them)
+/// or no longer lie as picked; [`Error::Internal`] for a defect the layout or the cage reports;
+/// the kernel's.
 pub fn fill_start(rim: &FillRim<'_>) -> Result<FillStart> {
     let laid = laid_out(rim)?;
     let (cage, roles) = pass_one(&laid.cage, &laid)?;
@@ -510,14 +550,72 @@ fn ties_of<'a>(record: &'a Brep, sides: &[FillSide]) -> Vec<(usize, Tied<'a>)> {
 }
 
 /// A rim laid out (module notes, steps 1–5): the record, the plan, the plan's cage (before its
-/// start), the sides, the loop's links and the kinks' columns with their bisectors.
+/// start), the sides, the opening's links with each loop's `[first, end)` of them, and the kinks'
+/// columns with their bisectors.
 struct Laid {
     record: Brep,
     plan: FillPlan,
     cage: TSpline,
     sides: Vec<FillSide>,
     links: Vec<Link>,
+    bounds: Vec<[usize; 2]>,
     kinks: Vec<KinkColumn>,
+}
+
+/// The `[first, end)` of the opening's links of the loop link `k` is on.
+fn loop_bounds(bounds: &[[usize; 2]], k: usize) -> [usize; 2] {
+    bounds
+        .iter()
+        .copied()
+        .find(|&[a, z]| a <= k && k < z)
+        .unwrap_or([0, 0])
+}
+
+/// Link `k` moved `i` links on round its loop.
+fn step(bounds: &[[usize; 2]], k: usize, i: usize) -> usize {
+    let [a, z] = loop_bounds(bounds, k);
+    a + (k.saturating_sub(a) + i)
+        .checked_rem(z.saturating_sub(a))
+        .unwrap_or(0)
+}
+
+/// How many links on round their loop link `to` is from link `from` (0 at `from` itself).
+fn steps(bounds: &[[usize; 2]], from: usize, to: usize) -> usize {
+    let [a, z] = loop_bounds(bounds, from);
+    let size = z.saturating_sub(a);
+    (to + size)
+        .saturating_sub(from)
+        .checked_rem(size)
+        .unwrap_or(0)
+}
+
+/// The link before link `k` round its loop.
+fn back(bounds: &[[usize; 2]], k: usize) -> usize {
+    let [a, z] = loop_bounds(bounds, k);
+    step(bounds, k, z.saturating_sub(a).saturating_sub(1))
+}
+
+/// Fill's refusal of picked loops that are no rim with its holes (design §2.1, R10), each loop
+/// named by a point of it (`at`, by its place in the pick); `None` for a rim with its holes.
+fn not_one_opening(nesting: &Nesting, at: &dyn Fn(usize) -> [f64; 3]) -> Option<Error> {
+    match *nesting {
+        Nesting::Holes { .. } => None,
+        Nesting::Apart { outer, apart } => Some(declined(format!(
+            "the picked edges make separate openings: the loop through {:?} lies outside the loop through {:?}: Fill fills one opening at a time, with the holes inside it: fill each on its own",
+            at(apart),
+            at(outer)
+        ))),
+        Nesting::Nested { hole, inner } => Some(declined(format!(
+            "the loop through {:?} lies inside the hole through {:?}: Fill fills an opening with holes, not a hole within a hole: fill the inner loop's opening on its own",
+            at(inner),
+            at(hole)
+        ))),
+        Nesting::Undecided { a, b } => Some(declined(format!(
+            "Fill cannot tell how the loops through {:?} and {:?} lie: seen square to the opening, their outlines meet, overlap or come within rounding of each other, so they are neither surely a rim and its hole nor surely separate openings: fill each loop on its own, or pick loops that lie clear of each other",
+            at(a),
+            at(b)
+        ))),
+    }
 }
 
 /// Steps 1–5 of [`fill_start`] (module notes).
@@ -528,28 +626,40 @@ fn laid_out(rim: &FillRim<'_>) -> Result<Laid> {
     if !matches!(rim.degree, 1 | 3) || !(least_spans..=MAX_SPANS).contains(&rim.spans) {
         return Err(Error::Argument);
     }
-    if rim.order > 2
-        || rim
-            .orders
-            .iter()
-            .any(|&(i, o)| o > 2 || i >= rim.chain.len())
-    {
+    if rim.holes.len() > MAX_HOLES {
+        return Err(declined(format!(
+            "the opening has {} holes, more than Fill lays out ({MAX_HOLES}): fill it in parts",
+            rim.holes.len()
+        )));
+    }
+    let loops: Vec<&[(usize, bool)]> = std::iter::once(rim.chain.as_slice())
+        .chain(rim.holes.iter().map(Vec::as_slice))
+        .collect();
+    let count = rim.chain.len() + rim.holes.iter().map(Vec::len).sum::<usize>();
+    if rim.order > 2 || rim.orders.iter().any(|&(i, o)| o > 2 || i >= count) {
         return Err(Error::Argument);
     }
-    let mut order_of = vec![rim.order; rim.chain.len()];
+    let mut order_of = vec![rim.order; count];
     for &(i, o) in &rim.orders {
         if let Some(slot) = order_of.get_mut(i) {
             *slot = o;
         }
     }
     let (record, rorder) = rim.body.to_record()?;
-    let links = read_loop(&record, &rim.chain)?;
+    let mut links = Vec::new();
+    let mut bounds: Vec<[usize; 2]> = Vec::new();
+    for l in &loops {
+        let first = links.len();
+        links.extend(read_loop(&record, l)?);
+        bounds.push([first, links.len()]);
+    }
     let n = links.len();
     if n > MAX_LOOP_VERTICES {
         return Err(declined(format!(
             "the rim has {n} edges, more than Fill lays out ({MAX_LOOP_VERTICES}): fill it in parts"
         )));
     }
+    let rim_links = bounds.first().map_or(0, |b| b[1]);
     // 2. lengths, tangents, the vector area and each vertex's turn
     let mut lengths = Vec::new();
     let mut t_start = Vec::new();
@@ -564,17 +674,48 @@ fn laid_out(rim: &FillRim<'_>) -> Result<Laid> {
         t_start.push(l.tangent(0.0)?);
         t_end.push(l.tangent(1.0)?);
     }
-    let pairs: Vec<(&NurbsCurve, bool)> = links.iter().map(|l| (&l.curve, l.along)).collect();
-    let area = loop_area(&pairs).map_err(status)?;
+    let per_loop: Vec<Vec<(&NurbsCurve, bool)>> = bounds
+        .iter()
+        .map(|&[a, z]| {
+            links
+                .get(a..z)
+                .unwrap_or_default()
+                .iter()
+                .map(|l| (&l.curve, l.along))
+                .collect()
+        })
+        .collect();
+    let area =
+        loop_area(per_loop.first().map(Vec::as_slice).unwrap_or_default()).map_err(status)?;
+    // the holes lie in the rim, the rim first and each hole the other way round (design §2.1)
+    if !rim.holes.is_empty() {
+        let nesting = loop_nesting(&per_loop).map_err(status)?;
+        let at = |l: usize| {
+            bounds
+                .get(l)
+                .and_then(|&[a, _]| links.get(a))
+                .map_or([f64::NAN; 3], |x| vertex_point(&record, x))
+        };
+        if let Some(refused) = not_one_opening(&nesting, &at) {
+            return Err(refused);
+        }
+        if !matches!(&nesting, Nesting::Holes { outer: 0, reversed } if reversed.iter().all(|r| !r))
+        {
+            return Err(declined(
+                "the opening's loops no longer lie as they were picked (the rim is not the outer loop, or a hole runs round the rim's way): fill the opening again".into(),
+            ));
+        }
+    }
     let tangents = |k: usize| -> Option<(Vec3, Vec3)> {
-        let before = wrap(k, n - 1, n);
+        let before = back(&bounds, k);
         Some((*t_end.get(before)?, *t_start.get(k)?))
     };
     let mut vertices = Vec::new();
     for (k, l) in links.iter().enumerate() {
         cancelled()?;
         let (t_in, t_out) = tangents(k).ok_or(Error::Argument)?;
-        let before = links.get(wrap(k, n - 1, n)).ok_or(Error::Argument)?;
+        let before = links.get(back(&bounds, k)).ok_or(Error::Argument)?;
+        let hole = k >= rim_links;
         let turn = match on_face(&record, before, l)? {
             Some((su, sv)) => rim_turn_on_face(t_in, t_out, su, sv, area, CORNER_BAND_DEG),
             None => rim_turn(t_in, t_out, area, CORNER_BAND_DEG),
@@ -605,7 +746,17 @@ fn laid_out(rim: &FillRim<'_>) -> Result<Laid> {
                 )))
             }
             (RimTurn::Corner { theta }, g) => (g.unwrap_or(Class::Corner), theta),
-            (RimTurn::Straight { theta }, g) => (g.unwrap_or(Class::Straight), theta),
+            // a hole's corner may be the island's: the opening turns reflex there (design §3.3)
+            (RimTurn::Straight { theta }, g) => (
+                g.unwrap_or_else(|| {
+                    if hole && hole_corner(theta, CORNER_BAND_DEG) {
+                        Class::Corner
+                    } else {
+                        Class::Straight
+                    }
+                }),
+                theta,
+            ),
         };
         vertices.push(LoopVertex {
             class,
@@ -613,6 +764,37 @@ fn laid_out(rim: &FillRim<'_>) -> Result<Laid> {
             length: lengths.get(k).copied().ok_or(Error::Argument)?,
         });
     }
+    let per_loop_vertices: Vec<Vec<LoopVertex>> = bounds
+        .iter()
+        .map(|&[a, z]| vertices.get(a..z).unwrap_or_default().to_vec())
+        .collect();
+    // the seams' ends: the ring's start pair, or the seams O–H1, …, Hh–O (design §3.3)
+    let seams: Vec<Seam> = if rim.holes.is_empty() {
+        Vec::new()
+    } else {
+        let points: Vec<Vec<Vec3>> = bounds
+            .iter()
+            .map(|&[a, z]| {
+                links
+                    .get(a..z)
+                    .unwrap_or_default()
+                    .iter()
+                    .map(|l| {
+                        let [x, y, w] = vertex_point(&record, l);
+                        Vec3::new(x, y, w)
+                    })
+                    .collect()
+            })
+            .collect();
+        opening_seams(&points)
+            .map_err(status)?
+            .into_iter()
+            .map(|s| Seam {
+                loops: s.loops,
+                ends: s.ends,
+            })
+            .collect()
+    };
     // 3. the layout, asking where a cut falls
     let body = rim.body;
     let mut lands = |pos: LoopPos| -> std::result::Result<Lands, SplineError> {
@@ -630,21 +812,23 @@ fn laid_out(rim: &FillRim<'_>) -> Result<Laid> {
             (CutLands::AtEnd(_), true) | (CutLands::AtStart(_), false) => Lands::AtEnd,
         })
     };
-    let layout = quad_layout(&vertices, LARGEST_FAN, &mut lands).map_err(|e| match &e {
-        // the layout names loop vertices by number: list them with their points
-        SplineError::Unsupported(m) => {
-            let listed: Vec<String> = links
-                .iter()
-                .enumerate()
-                .map(|(k, l)| format!("{k} at {:?}", vertex_point(&record, l)))
-                .collect();
-            declined(format!(
-                "{m} (the rim's vertices in loop order: {})",
-                listed.join(", ")
-            ))
-        }
-        _ => cage_err(&e),
-    })?;
+    let layout = opening_layout(&per_loop_vertices, &seams, LARGEST_FAN, &mut lands).map_err(
+        |e| match &e {
+            // the layout names loop vertices by number: list them with their points
+            SplineError::Unsupported(m) => {
+                let listed: Vec<String> = links
+                    .iter()
+                    .enumerate()
+                    .map(|(k, l)| format!("{k} at {:?}", vertex_point(&record, l)))
+                    .collect();
+                declined(format!(
+                    "{m} (the opening's vertices in loop order, the rim's first: {})",
+                    listed.join(", ")
+                ))
+            }
+            _ => cage_err(&e),
+        },
+    )?;
     if layout.family == Family::CornerRing {
         let at = layout
             .corners
@@ -663,6 +847,7 @@ fn laid_out(rim: &FillRim<'_>) -> Result<Laid> {
         let l = links.get(pos.edge).ok_or(Error::Argument)?;
         places.push(l.point(l.param(pos.at, true))?.into());
     }
+    let plan = plan.seated(&places).map_err(|e| cage_err(&e))?;
     let cage = plan.cage(&places).map_err(|e| cage_err(&e))?;
     // 5. the ties
     let bisector_at = |pos: LoopPos| -> Result<Vec3> {
@@ -680,12 +865,13 @@ fn laid_out(rim: &FillRim<'_>) -> Result<Laid> {
     let mut sides = Vec::new();
     for (ri, run) in plan.runs.iter().enumerate() {
         let count = if run.from == run.to {
-            n
+            let [a, z] = loop_bounds(&bounds, run.from);
+            z.saturating_sub(a)
         } else {
-            wrap(run.to, n - run.from, n)
+            steps(&bounds, run.from, run.to)
         };
-        let link_at = |i: usize| wrap(run.from, i, n);
-        let index_of = |v: usize| wrap(v, n - run.from, n);
+        let link_at = |i: usize| step(&bounds, run.from, i);
+        let index_of = |v: usize| steps(&bounds, run.from, v);
         let chain_list: Vec<(usize, bool)> = (0..count)
             .filter_map(|i| links.get(link_at(i)).map(|l| (l.edge, l.along)))
             .collect();
@@ -742,6 +928,7 @@ fn laid_out(rim: &FillRim<'_>) -> Result<Laid> {
         cage,
         sides,
         links,
+        bounds,
         kinks,
     })
 }
@@ -761,7 +948,7 @@ fn pass_one(cage: &TSpline, laid: &Laid) -> Result<(TSpline, Vec<Role>)> {
     let mut jets_per_side = Vec::new();
     for s in sides {
         cancelled()?;
-        jets_per_side.push(rim_jets(cage, s, &laid.links)?);
+        jets_per_side.push(rim_jets(cage, s, &laid.links, &laid.bounds)?);
     }
     let fits: Vec<RunFit<'_>> = sides
         .iter()
@@ -800,8 +987,12 @@ fn pass_two(
 
 /// The rim's points at a side's stations (module notes, step 6), as G0 jets: the chain's vertices
 /// placed on the run by arc length between its stops, each edge's map affine.
-fn rim_jets(cage: &TSpline, side: &FillSide, links: &[Link]) -> Result<Vec<[[f64; 3]; 3]>> {
-    let n = links.len();
+fn rim_jets(
+    cage: &TSpline,
+    side: &FillSide,
+    links: &[Link],
+    bounds: &[[usize; 2]],
+) -> Result<Vec<[[f64; 3]; 3]>> {
     let run = cage
         .sheet_run(side.chart, side.side)
         .map_err(|e| cage_err(&e))?;
@@ -811,7 +1002,7 @@ fn rim_jets(cage: &TSpline, side: &FillSide, links: &[Link]) -> Result<Vec<[[f64
     let order: Vec<usize> = (0..count)
         .map(|i| {
             let i = if with_loop { i } else { count - 1 - i };
-            wrap(side.from, i, n)
+            step(bounds, side.from, i)
         })
         .collect();
     let curves: Vec<&NurbsCurve> = order

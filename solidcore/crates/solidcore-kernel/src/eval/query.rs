@@ -1902,8 +1902,8 @@ fn planar(c: &[Hom], p: Vec2) -> Option<Seg2> {
 /// to one side, and with one change of sign it crosses the line once (variation diminishing), on
 /// the side of `p` its hull lies on when all of the hull lies on one side. Anything else is
 /// halved, at most [`MAX_HALVINGS`] deep: `None` where that does not settle it (`p` on the piece,
-/// to rounding).
-fn ray_crossings(ctrl: &[Hom], p: Vec2) -> Option<usize> {
+/// to rounding). Also the even–odd rule of `query::loop_nesting` on planar pieces (`z` unread).
+pub fn ray_crossings(ctrl: &[Hom], p: Vec2) -> Option<usize> {
     let mut count = 0usize;
     let mut todo = vec![(ctrl.to_vec(), MAX_HALVINGS)];
     while let Some((c, depth)) = todo.pop() {
