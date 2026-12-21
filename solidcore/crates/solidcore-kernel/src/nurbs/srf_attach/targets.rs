@@ -789,39 +789,30 @@ fn hermite5(
     )
 }
 
-/// `ψ r`: the quintic step from 1 at the start (`at_start`) or the end of `[lo, hi]` to 0 a fade
-/// length `f` away, flat to second order at both ends of the fade (Bernstein coefficients
-/// `(1, 1, 1, 0, 0, 0)`, mirrored at the end, on the knots `[lo^6, u_f^3, hi^6]`, or on
-/// `[lo^6, hi^6]` where the fade covers the piece), so the row stays `C2` (D6), times the
-/// constant `r`.
-fn faded(lo: f64, hi: f64, f: f64, at_start: bool, r: CPoint) -> Result<Curve> {
+/// `ψ r`: the quintic step from 1 at the start (`at_start`) or the end of `[lo, hi]` to 0 at
+/// `uf`, the fade's far end ([`fade_ends`]), flat to second order at both ends of the fade
+/// (Bernstein coefficients `(1, 1, 1, 0, 0, 0)`, mirrored at the end, on the knots
+/// `[lo^6, u_f^3, hi^6]`, or on `[lo^6, hi^6]` where the fade covers the piece), so the row stays
+/// `C2` (D6), times the constant `r`.
+fn faded(lo: f64, hi: f64, uf: f64, at_start: bool, r: CPoint) -> Result<Curve> {
     let rep = |x: f64, n: usize| std::iter::repeat_n(x, n);
-    let (coefs, knots): (Vec<f64>, Vec<f64>) = if at_start {
-        let uf = lo + f;
-        if uf < hi {
-            (
-                vec![1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
-                rep(lo, 6).chain(rep(uf, 3)).chain(rep(hi, 6)).collect(),
-            )
-        } else {
-            (
-                vec![1.0, 1.0, 1.0, 0.0, 0.0, 0.0],
-                rep(lo, 6).chain(rep(hi, 6)).collect(),
-            )
-        }
-    } else {
-        let uf = hi - f;
-        if uf > lo {
-            (
-                vec![0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
-                rep(lo, 6).chain(rep(uf, 3)).chain(rep(hi, 6)).collect(),
-            )
-        } else {
-            (
-                vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
-                rep(lo, 6).chain(rep(hi, 6)).collect(),
-            )
-        }
+    let (coefs, knots): (Vec<f64>, Vec<f64>) = match (at_start, uf > lo && uf < hi) {
+        (true, true) => (
+            vec![1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            rep(lo, 6).chain(rep(uf, 3)).chain(rep(hi, 6)).collect(),
+        ),
+        (true, false) => (
+            vec![1.0, 1.0, 1.0, 0.0, 0.0, 0.0],
+            rep(lo, 6).chain(rep(hi, 6)).collect(),
+        ),
+        (false, true) => (
+            vec![0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+            rep(lo, 6).chain(rep(uf, 3)).chain(rep(hi, 6)).collect(),
+        ),
+        (false, false) => (
+            vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+            rep(lo, 6).chain(rep(hi, 6)).collect(),
+        ),
     };
     let pts = coefs.iter().map(|&k| lin4(k, r, 0.0, r)).collect();
     Curve::new(pts, 5, knots)
@@ -883,12 +874,31 @@ fn row_bound(row: &Curve, levels: usize, magnitude: f64) -> f64 {
     gamma(ops(row.degree(), row.knots().len(), levels)) * magnitude
 }
 
+/// The far ends of a piece's two vertex fades, `lo + f_0` and `hi - f_1` (`fades` their lengths),
+/// made one value, the start's, where they lie within [`super::strip::KNOT_REACH`] of each other
+/// relative to `|lo| + |hi|`. That is where they are one knot in exact arithmetic (a piece two
+/// cage spans long between its vertices) and part only by the rounding of the maps that placed the
+/// piece's ends: a cut where the field's targets jump (`stretches`), mapped from the field's
+/// parameter, lands within that rounding of a cage line, and its fade one span off it within the
+/// same rounding of the other end's (the bound is counted in the `strip` module notes, Knots that
+/// are one). Two knots that close would leave the row a span of rounding width, which the face's
+/// knot merge cannot take (their copies together pass the row's degree); as one value they are one
+/// knot, which that merge then lays on the face's line.
+fn fade_ends(lo: f64, hi: f64, [f0, f1]: [f64; 2]) -> [f64; 2] {
+    let (a, b) = (lo + f0, hi - f1);
+    if (a - b).abs() <= super::strip::KNOT_REACH * (lo.abs() + hi.abs()) {
+        [a, a]
+    } else {
+        [a, b]
+    }
+}
+
 /// One end's fade of row `m` (1 or 2): its corner fade over the whole piece, or its vertex
-/// fade over `len`, and the fade's size.
+/// fade to `uf` ([`fade_ends`]), and the fade's size.
 fn end_fade(
     lo: f64,
     hi: f64,
-    len: f64,
+    uf: f64,
     at_start: bool,
     e: &EndValues,
     m: usize,
@@ -900,7 +910,7 @@ fn end_fade(
         Ok((corner_fade(lo, hi, at_start, r)?, size))
     } else {
         let r = if m == 1 { e.r1 } else { e.r2 };
-        Ok((faded(lo, hi, len, at_start, r)?, l4(r)))
+        Ok((faded(lo, hi, uf, at_start, r)?, l4(r)))
     }
 }
 
@@ -933,8 +943,9 @@ pub(super) fn piece_rows(
     }
     let beta = hermite3(lo, hi, [s.beta, s.slopes[0]], [t.beta, t.slopes[0]])?;
     let rho = hermite3(lo, hi, [s.rho, s.slopes[1]], [t.rho, t.slopes[1]])?;
-    let (f0, m0) = end_fade(lo, hi, fades[0], true, s, 1)?;
-    let (f1, m1f) = end_fade(lo, hi, fades[1], false, t, 1)?;
+    let [g0, g1] = fade_ends(lo, hi, fades);
+    let (f0, m0) = end_fade(lo, hi, g0, true, s, 1)?;
+    let (f1, m1f) = end_fade(lo, hi, g1, false, t, 1)?;
     let t1 = combo(&[
         (-1.0, &fmul(&alpha, nu)?),
         (1.0, &fmul(&beta, &rows.e1)?),
@@ -976,8 +987,8 @@ pub(super) fn piece_rows(
         [s.kappa, s.slopes[4], s.seconds[1]],
         [t.kappa, t.slopes[4], t.seconds[1]],
     )?;
-    let (f0, m0) = end_fade(lo, hi, fades[0], true, s, 2)?;
-    let (f1, m1f) = end_fade(lo, hi, fades[1], false, t, 2)?;
+    let (f0, m0) = end_fade(lo, hi, g0, true, s, 2)?;
+    let (f1, m1f) = end_fade(lo, hi, g1, false, t, 2)?;
     let t2 = combo(&[
         (1.0, &fmul(&ffmul(&alpha, &alpha)?, &nuu)?),
         (-2.0, &fmul(&ffmul(&alpha, &beta)?, &nus)?),

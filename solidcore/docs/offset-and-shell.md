@@ -1090,6 +1090,18 @@ local operation.
   within 5e-6, while its certified net was within 4e-6 in milliseconds but has `C0` knots there,
   which the export does not write for a face with no offset definition (a later offset of that
   bare net would have to prove it tangent continuous at them).
+- A face's offset is extended by one margin on every side, the largest reach over its edges
+  (`offset_extension_margin`). A reach below the offset's tolerance makes no extension, but a
+  face with one creased edge is extended on its tangent sides too, and a margin between the
+  tolerance and what the shrink's snapping tolerance (a thousandth of the face's domain) spans
+  makes an extension thinner than that snap. A face's trims then stray past the extension's
+  joint by rounding, and its certified net would carry a span as thin as the stray: on
+  `pipe-e2e.sc` (2026-12-20) spans of 1.02e-6 and 1.19e-6, which SMLib's test #2 refuses as
+  internal poles. Before the nets are made such a bound runs on past the joint where the surface
+  goes that far, and else stops at the joint, trims kept (`shrink_geometry_for_nets`; on a
+  finished body, a symmetric thicken's back skin, `cut_net_slivers`), for strays up to
+  `SLIVER_STRAY` of the snap, a judgement argued at the constant. Without the stop (tried on
+  2026-12-21) the poles came back on that body.
 - The merge of an extended offset (`piecewise_merge_related`) runs two booleans per offset
   face over a growing result: about 126 on a stitched T-spline sheet of 57 faces
   (`pipe-e2e.sc`, 2026-12-20), 25 to 45 s of a 0.4 mm thicken. Most face pairs are mated and

@@ -92,7 +92,7 @@ use solidcore_nurbs::layout::{
 use solidcore_nurbs::tspline::atlas_layout::{
     fill_plan, fraction_in, interval_at, runs_with_loop, FillPlan, MAX_SPANS,
 };
-use solidcore_nurbs::tspline::attach::Side;
+use solidcore_nurbs::tspline::attach::{RunFit, Side};
 use solidcore_nurbs::tspline::start::{KinkColumn, Role};
 use solidcore_nurbs::tspline::{SplineError, TSpline};
 use solidcore_record::brep::{Brep, Loop};
@@ -763,7 +763,7 @@ fn pass_one(cage: &TSpline, laid: &Laid) -> Result<(TSpline, Vec<Role>)> {
         cancelled()?;
         jets_per_side.push(rim_jets(cage, s, &laid.links)?);
     }
-    let fits: Vec<(usize, Side, usize, &[[[f64; 3]; 3]])> = sides
+    let fits: Vec<RunFit<'_>> = sides
         .iter()
         .zip(&jets_per_side)
         .map(|(s, j)| (s.chart, s.side, 0, j.as_slice()))
@@ -836,7 +836,7 @@ fn rim_jets(cage: &TSpline, side: &FillSide, links: &[Link]) -> Result<Vec<[[f64
         }
         pins.push((k, u));
     }
-    pins.sort_by(|a, b| a.0.cmp(&b.0));
+    pins.sort_by_key(|a| a.0);
     let placed = chain::split_points_pinned(&curves, [lo, hi], &pins).map_err(status)?;
     let stations = cage
         .side_stations_on(side.chart, side.side)

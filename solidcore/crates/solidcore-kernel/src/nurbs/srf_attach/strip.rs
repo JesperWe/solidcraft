@@ -82,6 +82,22 @@
 //! `v` every face of the side has the same degree and knots (one side, one depth), so one `c1, c2,
 //! c3` serves them all and a shared column is set from the same numbers on both faces.
 //!
+//! **Knots that are one.** A target's inner knots reach the face's `u` through affine maps: a
+//! field's knot from the neighbour's own parameter onto the side's (a cut where the targets jump,
+//! `targets::stretches`), a vertex's fade one cage span from such a cut, and the piece's
+//! reparametrisation onto its range. Where such a knot is a knot of the face in exact arithmetic
+//! (a circle of two arcs whose joint is the middle of a side of an even number of spans: the
+//! cylinder's arc-length form maps its middle knot to `2.0000000000000004` on a side of 4 spans,
+//! the cage's own line at 2), the two would part by the maps' rounding and leave a span of
+//! rounding width, a C0 break of the face with a crease across it. So before the union, a
+//! target's inner knot within [`KNOT_REACH`] of a face knot (relative to the face's range) is moved
+//! onto it, unless that would give the knot more than `p` copies in the target. The move changes
+//! the target by the map's rounding only. The bound counts the maps' roundings: each value is at
+//! most `|u_l| + |u_r|`, the fraction `(s - s_0) / (s_1 - s_0)` takes three roundings, its image
+//! `u_0 + f (u_1 - u_0)` three more, a fade's offset one and the piece's reparametrisation three:
+//! ten roundings of quantities at most twice that size, `γ_10 · 2 ≤ 21u` of it, taken as
+//! `16ε = 32u`.
+//!
 //! **Weights.** A rational face needs positive weights. The weights of rows `1..=k` are checked
 //! exactly on their coefficients. Where one is not, the first span across is halved for every face
 //! of the side together (so a shared column stays shared): `t_1 / 2` inserted `m - 2` times, which
@@ -738,6 +754,39 @@ type Fitted = (Surface, Vec<Curve>, Option<CurveFunction>, Vec<Curve>);
 /// factor the face was multiplied by along `u` ([`SideFaces::scales`]), and the ease steps
 /// `templates` ([`ease_basis`], scalar in `x`) on the same degree and knots (none on a side of one
 /// order, where nothing else changes).
+/// The reach, relative to `|u_l| + |u_r|` of the face's range, within which a target's inner knot
+/// is the face's knot (module notes, Knots that are one): `16ε`, the counted rounding of the
+/// affine maps that bring it there.
+pub const KNOT_REACH: f64 = 16.0 * f64::EPSILON;
+
+/// Each inner knot of `c` within `reach` of a knot of `face` (and not equal to it) moved onto the
+/// nearest such knot, unless the target would then hold that value more than its degree times
+/// (module notes, Knots that are one).
+fn onto_face_knots(c: &mut Curve, face: &[f64], reach: f64) {
+    let p = c.degree();
+    let before: Vec<f64> = c.knots().to_vec();
+    let Some(end) = before.len().checked_sub(p + 1) else {
+        return;
+    };
+    let count = |v: f64| before.iter().filter(|&&k| k == v).count();
+    let Some(inner) = c.knots_mut().get_mut(p + 1..end) else {
+        return;
+    };
+    for x in inner.iter_mut() {
+        let here = *x;
+        let near = face
+            .iter()
+            .copied()
+            .filter(|&f| f != here && (f - here).abs() <= reach)
+            .min_by(|a, b| (a - here).abs().total_cmp(&(b - here).abs()));
+        if let Some(f) = near {
+            if count(f) + count(here) <= p {
+                *x = f;
+            }
+        }
+    }
+}
+
 fn fit(
     face: &Surface,
     range: [f64; 2],
@@ -772,6 +821,11 @@ fn fit(
         }
         c.reparam_to_interval(Interval::new(r.ul, r.ur))?;
         curves.push(c);
+    }
+    // a target's knot that is the face's in exact arithmetic, the face's (module notes)
+    let reach = KNOT_REACH * (r.ul.abs() + r.ur.abs());
+    for c in &mut curves {
+        onto_face_knots(c, face.u_knots(), reach);
     }
     // the face in the edge's homogeneous scale (module notes)
     let scale = curves.first().map(edge_scale).transpose()?.flatten();

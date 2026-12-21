@@ -2284,9 +2284,30 @@ pub(crate) fn stitch_faces_with_gap_report(
 // ---- ShrinkGeometry ------------------------------------------------------------------------
 
 /// The largest stray of an offset face's bound past a knot of its surface, as a fraction of the
-/// shrink's snapping tolerance, that [`shrink_geometry`] takes for rounding where the surface
-/// goes on past the knot by less than that tolerance: the face then stops at the knot rather
-/// than keep a sliver of surface its certified net would carry as a span (not upstream).
+/// shrink's snapping tolerance, that [`shrink_geometry_for_nets`] and [`cut_net_slivers`] take
+/// for rounding where the surface goes on past the knot by less than that tolerance: the face
+/// then stops at the knot rather than keep a sliver of surface its certified net would carry as
+/// a span (not upstream).
+///
+/// Why `1e-3`. The snapping tolerance is a thousandth of the face domain's diagonal, so in space
+/// it is about a thousandth of the face's size; `1e-3` of it is about a millionth of the face's
+/// size, 1e-5 mm on a face of 10 mm: the body tolerances these faces carry. Stopping at the knot
+/// leaves the face's trims that far outside its surface's domain, so a stray up to this bound
+/// leaves them within about the tolerance of the surface, as on a face snapped to its surface's
+/// ends; a larger one is no rounding but a strip of the face, which must not be cut off.
+///
+/// What was seen: the strays past an extension's joint on the owner's `pipe-e2e.sc` (2026-12-20)
+/// ran from 1e-12 (vertex solves) to 1.02e-6 and 1.19e-6 (trims of offset edges), against
+/// snapping tolerances of about 1e-2: the largest is about 1.2e-4 of the snap, so this bound
+/// takes it with a margin of about 8.
+///
+/// What breaks at ten times either way. At `1e-4` the bound is about 1e-6 of a 1e-2 snap, below
+/// the 1.19e-6 stray: that face keeps its sliver, and its net fails `SmBSplineSurface` test #2
+/// again (the symmetric thicken's back skin, face 94). At `1e-2` strays up to about 1e-4 of the
+/// parameter (some 1e-4 mm on these faces, ten times their tolerance) are cut as rounding: a face
+/// loses a strip of real surface, and its trims and edges are left farther off the net than
+/// their tolerances, for the check to refuse. A judgement inside that window, not a proved
+/// bound: a reviewer should weigh it.
 const SLIVER_STRAY: f64 = 1e-3;
 
 /// `SmBrep::ShrinkGeometry`: shrinks each face's UV domain to its trim curves (snapped

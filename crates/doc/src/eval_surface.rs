@@ -312,8 +312,10 @@ pub(super) fn eval(doc: &Document, vals: &BTreeMap<String, Value>, f: &Feature, 
                 } else if halves {
                     trace_half_walls(&source, t)?
                 } else {
-                    // Half each way is an offset of an offset, which the kernel writes back only by a
-                    // dense fit: with a second fit's patches that took over 25 minutes.
+                    // Half each way the kernel moves the sheet back by half and shells it, both skins
+                    // its certified nets (the back skin was once left an implicit offset, which the
+                    // export fitted densely: with a second fit's patches that took over 25 minutes);
+                    // a Form is still thickened half each way as it is, not fitted again first.
                     let (b, note) = if *symmetric {
                         (b, String::new())
                     } else {

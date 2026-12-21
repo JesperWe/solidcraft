@@ -18,6 +18,10 @@
 // Test oracles: closed forms and measures of the result, not ops geometry.
 #![allow(clippy::disallowed_methods)]
 
+// Every test runs under the app's fix set on its own thread (`test_corpus::rig_fixes`, SolidCraft's
+// preset, as the app's kernel runs), but the one that names its own: a test that sets the
+// process's fixes cannot change these.
+
 use super::*;
 use crate::body::make_box;
 use crate::sweep::{extrude, Curve as Profile, DraftCorner};
@@ -174,12 +178,78 @@ fn joint_normal_jump(face: &SheetFace) -> f64 {
     worst
 }
 
+/// The smallest seam angle the kernel's measure can tell from 0 (radians): its `acos` of a dot
+/// product of unit normals within `δ = 8u` of 1 reads up to `acos(1 − δ) ≤ √(2δ)(1 + δ)`, about
+/// 4.2e-8 (`query::continuity::seam_angle_rounding` at 0, derived there). Normals equal to
+/// rounding read anywhere from 0 to this: one ulp under 1 alone reads `2^−26` ≈ 1.49e-8.
+fn angle_floor() -> f64 {
+    solidcore::query::continuity::seam_angle_rounding(0.0)
+}
+
 /// G2 on both sides, to a rational arc of two pieces and to a C1 spline of three, with the
 /// cage's free row leaning along the edges: each side holds its order, every weight is
 /// positive, the strips have no crease at the edges' joints (the lean is 0 there), and each
-/// face's offset is certified, as thickening the sheet asks.
+/// face's offset is certified, as thickening the sheet asks. Under the app's fixes the arc's wall
+/// is a cylinder whose form runs in arc length, so the arc's middle knot reaches the side's
+/// middle cage line through an affine map, one ulp off: no two of a face's knots may lie within
+/// 1e-12 (`strip`'s Knots that are one), else a span of rounding width breaks the face.
 #[test]
 fn g2_to_an_arc_and_a_spline_holds_with_no_crease_at_their_joints() {
+    crate::test_corpus::rig_fixes();
+    let out = g2_to_an_arc_and_a_spline().unwrap();
+    for seam in &out.seams {
+        assert!(
+            seam.exact,
+            "{:?}: an iso line of the neighbour's NURBS form",
+            seam.side
+        );
+        assert!(seam.gap < 1e-9, "{:?}: gap {}", seam.side, seam.gap);
+        assert!(
+            seam.angle <= angle_floor(),
+            "{:?}: angle {}",
+            seam.side,
+            seam.angle
+        );
+        assert!(
+            seam.curvature < 1e-7,
+            "{:?}: curvature jump {}",
+            seam.side,
+            seam.curvature
+        );
+    }
+    let k = Kernel::default();
+    for f in &out.faces {
+        assert!(
+            f.surface.homogeneous().iter().all(|h| h.w > 0.0),
+            "a weight that is not positive on the face over {:?}",
+            f.rect
+        );
+        // no span of rounding width: knots that are one in exact arithmetic are one value
+        for knots in f.surface.knots() {
+            let mut distinct = knots.clone();
+            distinct.dedup();
+            assert!(
+                distinct.windows(2).all(|w| w[1] - w[0] > 1e-12),
+                "knots within 1e-12 on the face over {:?}: {distinct:?}",
+                f.rect
+            );
+        }
+        let jump = joint_normal_jump(f);
+        assert!(
+            jump < 1e-6,
+            "a crease of {jump} inside the face over {:?}",
+            f.rect
+        );
+        let net = surface_from_nurbs(&f.surface).unwrap();
+        certified_offset(&k, &net, 1.0, 1e-4)
+            .unwrap_or_else(|e| panic!("the face over {:?} does not offset: {e}", f.rect));
+    }
+}
+
+/// The sheet of [`g2_to_an_arc_and_a_spline_holds_with_no_crease_at_their_joints`]: a cage on the
+/// half cylinder, its middle row turned along the edges, tied at G2 to the cylinder's arc and to
+/// the spline wall's edge.
+fn g2_to_an_arc_and_a_spline() -> Result<AttachedSheet> {
     let (cyl, wall) = (half_cylinder(), spline_wall());
     let (e0, r0) = edge_between(&cyl, [10.0, 0.0, 40.0], [-10.0, 0.0, 40.0]);
     let (e1, r1) = edge_between(&wall, [10.0, 0.0, 45.0], [-10.0, 0.0, 45.0]);
@@ -211,43 +281,12 @@ fn g2_to_an_arc_and_a_spline_holds_with_no_crease_at_their_joints() {
             pins: Vec::new(),
         },
     ];
-    let out = attached_sheet(&cage, &ties).unwrap();
-    for seam in &out.seams {
-        assert!(
-            seam.exact,
-            "{:?}: an iso line of the neighbour's NURBS form",
-            seam.side
-        );
-        assert!(seam.gap < 1e-9, "{:?}: gap {}", seam.side, seam.gap);
-        assert!(seam.angle < 1e-9, "{:?}: angle {}", seam.side, seam.angle);
-        assert!(
-            seam.curvature < 1e-7,
-            "{:?}: curvature jump {}",
-            seam.side,
-            seam.curvature
-        );
-    }
-    let k = Kernel::default();
-    for f in &out.faces {
-        assert!(
-            f.surface.homogeneous().iter().all(|h| h.w > 0.0),
-            "a weight that is not positive on the face over {:?}",
-            f.rect
-        );
-        let jump = joint_normal_jump(f);
-        assert!(
-            jump < 1e-6,
-            "a crease of {jump} inside the face over {:?}",
-            f.rect
-        );
-        let net = surface_from_nurbs(&f.surface).unwrap();
-        certified_offset(&k, &net, 1.0, 1e-4)
-            .unwrap_or_else(|e| panic!("the face over {:?} does not offset: {e}", f.rect));
-    }
+    attached_sheet(&cage, &ties)
 }
 
 #[test]
 fn a_chain_across_a_crease_shares_its_column_and_holds_g1_on_each_side() {
+    crate::test_corpus::rig_fixes();
     // the box's top front edge, then its front right edge down: pinned to the top face and to
     // the right face, two planes at 90 degrees across the vertex at (10, 0, 0)
     let rec = block();
@@ -302,6 +341,7 @@ fn a_chain_across_a_crease_shares_its_column_and_holds_g1_on_each_side() {
 
 #[test]
 fn a_closed_chain_and_a_wrap_round_a_convex_corner_are_refused() {
+    crate::test_corpus::rig_fixes();
     let rec = block();
     let cage = TSpline::flat_cage([10.0, 5.0], [4, 2], 3).unwrap();
     let (e1, r1) = edge_between(&rec, [0.0, 0.0, 0.0], [10.0, 0.0, 0.0]);
@@ -423,6 +463,7 @@ fn face_where(rec: &Brep, on: impl Fn([f64; 3]) -> bool) -> usize {
 /// their common side, and the side passes through the vertex (G0 there).
 #[test]
 fn a_corner_split_at_a_chain_vertex_meets_its_neighbours() {
+    crate::test_corpus::rig_fixes();
     let rec = make_box([0.0, -2.0, -10.0], [10.0, 2.0, 10.0])
         .unwrap()
         .to_record()
@@ -510,6 +551,7 @@ fn a_corner_split_at_a_chain_vertex_meets_its_neighbours() {
 /// y = 0) from one cage span past the vertex on.
 #[test]
 fn a_side_of_touch_then_curvature_eases_at_the_vertex_and_holds_each_order() {
+    crate::test_corpus::rig_fixes();
     let rec = make_box([0.0, -5.0, -10.0], [10.0, 5.0, 10.0])
         .unwrap()
         .to_record()
@@ -623,6 +665,7 @@ fn notched() -> Brep {
 /// face holds both orders to rounding, and each side reports the corner held fully.
 #[test]
 fn a_compatible_corner_holds_both_sides_orders_up_to_and_at_the_corner() {
+    crate::test_corpus::rig_fixes();
     let rec = notched();
     let (e1, r1) = edge_between(&rec, [20.0, 10.0, 10.0], [10.0, 10.0, 10.0]);
     let (e2, r2) = edge_between(&rec, [10.0, 10.0, 10.0], [10.0, 20.0, 10.0]);
@@ -652,7 +695,7 @@ fn a_compatible_corner_holds_both_sides_orders_up_to_and_at_the_corner() {
                 seam.gap
             );
             assert!(
-                seam.angle < 1e-9,
+                seam.angle <= angle_floor(),
                 "G{order} {:?}: angle {}",
                 seam.side,
                 seam.angle
@@ -783,6 +826,7 @@ fn assert_join_column(a: &SheetFace, b: &SheetFace) {
 /// edge, with two faces, has one flip. (It also covers a side of one chart on a box's top edge.)
 #[test]
 fn a_polygon_side_attaches_across_its_join() {
+    crate::test_corpus::rig_fixes();
     let (ts, chart, a, b) = bottom_side(5, 2);
     let (rec, e, runs) = box_under(a, b, 10.0);
     let run = ts.sheet_run(chart, Side::T1).unwrap();
@@ -802,7 +846,11 @@ fn a_polygon_side_attaches_across_its_join() {
         assert!(seam.exact, "G{order}: a plane's field is exact");
         assert!(seam.gap < 1e-9, "G{order}: gap {}", seam.gap);
         if order >= 1 {
-            assert!(seam.angle < 1e-9, "G{order}: angle {}", seam.angle);
+            assert!(
+                seam.angle <= angle_floor(),
+                "G{order}: angle {}",
+                seam.angle
+            );
         }
         if order == 2 {
             assert!(seam.curvature < 1e-9, "G2: curvature {}", seam.curvature);
@@ -865,6 +913,7 @@ fn crease_tie(rec: &Brep, start: [f64; 3], vertex: [f64; 3], depth: f64) -> Tie<
 /// nothing fades (as in step 1's C10).
 #[test]
 fn a_chain_vertex_on_the_join_holds_g1_on_each_side() {
+    crate::test_corpus::rig_fixes();
     let (ts, chart, a, _) = bottom_side(5, 2);
     let y = a[1];
     let rec = make_box([0.0, y - 10.0, -4.0], [4.0, 10.0, 4.0])
@@ -909,6 +958,7 @@ fn a_chain_vertex_on_the_join_holds_g1_on_each_side() {
 /// exact.
 #[test]
 fn a_chain_vertex_inside_a_kite_fades_to_g0_there() {
+    crate::test_corpus::rig_fixes();
     let (ts, chart, a, b) = bottom_side(5, 2);
     let depth = (b[0] - a[0]) / 2.0;
     let (rec, _, _) = box_under(a, b, depth);
@@ -1050,6 +1100,7 @@ fn tube() -> (Brep, Vec<(usize, bool)>, usize) {
 /// faces. An open chain on the closed run is refused, naming the side.
 #[test]
 fn a_ring_s_closed_side_attaches_round_a_circle() {
+    crate::test_corpus::rig_fixes();
     let (rec, top, seam_edge) = tube();
     let defs: Vec<ChartDef> = (0..4)
         .map(|_| grid_def(&[0.0, 1.0, 2.0], &[-1.0, 0.0, 1.0, 2.0, 3.0, 4.0]))
@@ -1166,6 +1217,7 @@ fn a_ring_s_closed_side_attaches_round_a_circle() {
 /// their corner fully, every face (the star faces too) stays in the plane, and the faces pair.
 #[test]
 fn two_polygon_sides_hold_a_compatible_corner_at_their_vertex() {
+    crate::test_corpus::rig_fixes();
     let ts = TSpline::polygon_cage(5, [20.0, 20.0], 2, 3).unwrap();
     let vertex = |k: usize| {
         let p = ts.eval_in((k + 4) % 5, 2.0, 2.0).unwrap();
@@ -1217,7 +1269,11 @@ fn two_polygon_sides_hold_a_compatible_corner_at_their_vertex() {
         for seam in &out.seams {
             assert!(seam.exact, "G{order} {:?}: {seam:?}", seam.side);
             assert!(seam.gap < 1e-9, "G{order}: gap {}", seam.gap);
-            assert!(seam.angle < 1e-9, "G{order}: angle {}", seam.angle);
+            assert!(
+                seam.angle <= angle_floor(),
+                "G{order}: angle {}",
+                seam.angle
+            );
             if order == 2 {
                 assert!(seam.curvature < 1e-9, "G2: curvature {}", seam.curvature);
             }
@@ -1249,6 +1305,7 @@ fn two_polygon_sides_hold_a_compatible_corner_at_their_vertex() {
 /// across scale by 9 and 81).
 #[test]
 fn g2_next_to_a_star_point_is_exact_and_c2_onto_the_star_faces() {
+    crate::test_corpus::rig_fixes();
     for n in [3, 5] {
         for spans in [2, 3] {
             let (ts, chart, a, b) = bottom_side(n, spans);
@@ -1265,7 +1322,7 @@ fn g2_next_to_a_star_point_is_exact_and_c2_onto_the_star_faces() {
             assert!(seam.exact, "n {n}, {spans} spans: {seam:?}");
             assert!(seam.gap < 1e-9, "n {n}, {spans} spans: gap {}", seam.gap);
             assert!(
-                seam.angle < 1e-9,
+                seam.angle <= angle_floor(),
                 "n {n}, {spans} spans: angle {}",
                 seam.angle
             );
@@ -1366,6 +1423,7 @@ fn flat_points(def: &ChartDef, at: impl Fn(f64, f64) -> [f64; 2]) -> Vec<HPoint>
 /// and are one after, bit for bit, and every edge has its two faces.
 #[test]
 fn a_side_through_a_turned_join_attaches_exactly() {
+    crate::test_corpus::rig_fixes();
     let a = grid_def(&[-1.0, 0.0, 1.0, 2.0, 3.0], &[-1.0, 0.0, 1.0, 2.0, 3.0]);
     let b = grid_def(&[10.0, 11.0, 12.0, 13.0, 14.0], &[50.0, 51.0, 52.0, 53.0]);
     let points = [
@@ -1397,7 +1455,11 @@ fn a_side_through_a_turned_join_attaches_exactly() {
         assert!(seam.exact, "G{order}: {seam:?}");
         assert!(seam.gap < 1e-9, "G{order}: gap {}", seam.gap);
         if order >= 1 {
-            assert!(seam.angle < 1e-9, "G{order}: angle {}", seam.angle);
+            assert!(
+                seam.angle <= angle_floor(),
+                "G{order}: angle {}",
+                seam.angle
+            );
         }
         assert!(
             seam.join_mismatch < 1e-9,
@@ -1448,6 +1510,7 @@ fn run_strips_of(
 /// `Internal` count mismatch), the strips are one per chart, and G0 holds.
 #[test]
 fn a_chain_vertex_within_rounding_of_a_join_is_the_join() {
+    crate::test_corpus::rig_fixes();
     let lines = [-1.0, 0.0, 1.0, 2.0, 3.0];
     let far: Vec<f64> = (0..5).map(|k| 1e6 + f64::from(k)).collect();
     let a = grid_def(&lines, &lines);
@@ -1497,6 +1560,7 @@ fn a_chain_vertex_within_rounding_of_a_join_is_the_join() {
 /// two faces.
 #[test]
 fn a_split_polygon_side_is_refined_across_its_join_and_attaches_exactly() {
+    crate::test_corpus::rig_fixes();
     let (ts, chart, a, b) = bottom_side(5, 4);
     let ts = ts.split_squares_in(&[(chart, [3.5, 3.5])]).unwrap();
     let (rec, e, runs) = box_under(a, b, 10.0);
@@ -1513,7 +1577,11 @@ fn a_split_polygon_side_is_refined_across_its_join_and_attaches_exactly() {
         assert!(seam.exact, "G{order}: {seam:?}");
         assert!(seam.gap < 1e-9, "G{order}: gap {}", seam.gap);
         if order >= 1 {
-            assert!(seam.angle < 1e-9, "G{order}: angle {}", seam.angle);
+            assert!(
+                seam.angle <= angle_floor(),
+                "G{order}: angle {}",
+                seam.angle
+            );
         }
         if order == 2 {
             assert!(seam.curvature < 1e-9, "G2: curvature {}", seam.curvature);
@@ -1537,6 +1605,7 @@ fn a_split_polygon_side_is_refined_across_its_join_and_attaches_exactly() {
 /// faces, four strips, the core) meet along their twelve common sides.
 #[test]
 fn an_open_box_rim_takes_four_corners_in_the_degenerate_band() {
+    crate::test_corpus::rig_fixes();
     let rec = make_box([0.0, 0.0, -10.0], [10.0, 10.0, 10.0])
         .unwrap()
         .to_record()
@@ -1620,6 +1689,7 @@ fn an_open_box_rim_takes_four_corners_in_the_degenerate_band() {
 /// at Tangent are refused: a curve has no faces beside it.
 #[test]
 fn a_side_follows_picked_curves_at_touch_beside_a_tangent_edge_side() {
+    crate::test_corpus::rig_fixes();
     let rec = block();
     let (e, r) = edge_between(&rec, [0.0, 0.0, 0.0], [0.0, 0.0, -10.0]);
     let flat = TSpline::flat_cage([10.0, 5.0], [4, 2], 3).unwrap();
@@ -1917,6 +1987,7 @@ fn arc_record(rec: &Brep, chain: &[(usize, bool)]) -> String {
 /// end arcs.
 #[test]
 fn a_side_attaches_to_either_half_of_a_split_pipe_at_every_order() {
+    crate::test_corpus::rig_fixes();
     let ts = hexagon();
     let (halves, note) = pipe_halves();
     let mut lines = vec![format!("the halves: {note}")];
@@ -2111,119 +2182,6 @@ fn thicken_measured(net: &Net, thickness: f64) -> (bool, String) {
     (fine, line)
 }
 
-/// The tolerance SMLib's export fitted the owner's implicit offset faces to (`pipe-e2e.sc`,
-/// 2026-12-20): half the least tolerance its record states for each face.
-const EXPORT_TOLERANCE: f64 = 5e-6;
-
-/// The interior knots of `knots` (degree `deg`), each `value x multiplicity`, those of multiplicity
-/// `deg - 1` or more marked `!`: where the base is at most `C1` in its parameter, so its offset is
-/// only `C0` there and the offset's certified net takes a `C0` knot.
-fn knot_runs(knots: &[f64], deg: usize) -> String {
-    let (Some(&lo), Some(&hi)) = (knots.first(), knots.last()) else {
-        return String::new();
-    };
-    let interior: Vec<f64> = knots
-        .iter()
-        .copied()
-        .filter(|&x| x > lo && x < hi)
-        .collect();
-    let runs: Vec<String> = interior
-        .chunk_by(|a, b| a == b)
-        .map(|run| {
-            let mark = if run.len() + 1 >= deg { "!" } else { "" };
-            format!("{:.4}x{}{mark}", run[0], run.len())
-        })
-        .collect();
-    if runs.is_empty() {
-        "none".to_string()
-    } else {
-        runs.join(" ")
-    }
-}
-
-/// What SMLib's export did with the implicit offset of `net` by `d` (`approximate_face_surface`
-/// in `crates/smlib/src/core/convert.rs`): the kernel's certified net within
-/// [`EXPORT_TOLERANCE`] (its time and bound, or its refusal; one with a `C0` knot inside is not
-/// written), and where it wrote no net, its fit `SmSurface::ApproximateSurface` at its level 5:
-/// the largest sampled distance after its last pass, and the time. (On 2026-12-20 every star
-/// face's net had a `C0` knot at its base's double knots 3 and 6, and the fit's error halved
-/// with each level, a derivative jump it never put a knot on: 1.3e-3 to 1.8e-5 over levels 0
-/// to 6 on one, never within 5e-6.) What an export does with an implicit offset face; a
-/// thicken leaves none ([`symmetric_measured`]).
-fn export_measured(net: &Net, d: f64) -> String {
-    use solidcore::surface::offset_surface::{OffsetSurface, SS_UNKNOWN};
-    use solidcore::surface::surface::Surface;
-    use std::time::Instant;
-    let ms = |t: Instant| t.elapsed().as_secs_f64() * 1e3;
-    let k = Kernel::default();
-    let start = Instant::now();
-    let made = certified_offset(&k, net, d, EXPORT_TOLERANCE);
-    let net_ms = ms(start);
-    let c0 = |knots: &[f64]| {
-        let (Some(&lo), Some(&hi)) = (knots.first(), knots.last()) else {
-            return false;
-        };
-        let interior: Vec<f64> = knots
-            .iter()
-            .copied()
-            .filter(|&x| x > lo && x < hi)
-            .collect();
-        interior.chunk_by(|a, b| a == b).any(|run| run.len() >= 3)
-    };
-    let (written, said) = match &made {
-        Ok(s) => {
-            let c0 = c0(s.surface.u_knots()) || c0(s.surface.v_knots());
-            (
-                s.bound <= EXPORT_TOLERANCE && !c0,
-                format!(
-                    "net bound {:.1e} in {net_ms:.0} ms ({} rounds, {} patch certificates){}",
-                    s.bound,
-                    k.work_counters.offset_sheet_rounds(),
-                    k.work_counters.offset_error_forms(),
-                    if c0 {
-                        ", with a C0 knot, so not written"
-                    } else {
-                        ""
-                    }
-                ),
-            )
-        }
-        Err(e) => (
-            false,
-            format!(
-                "net refused in {net_ms:.0} ms ({e}; {} rounds, {} patch certificates)",
-                k.work_counters.offset_sheet_rounds(),
-                k.work_counters.offset_error_forms()
-            ),
-        ),
-    };
-    if written {
-        return format!("d {d}: {said}");
-    }
-    let base = Surface::from(BSplineSurface::from_gw_nurb(net));
-    let offset = match OffsetSurface::new(&k, d, base, true, SS_UNKNOWN) {
-        Ok(o) => Surface::from(o),
-        Err(e) => return format!("d {d}: {said}; no offset surface to fit ({e})"),
-    };
-    let tol = solidcore::geom::tol::approx_tol3d(&k, EXPORT_TOLERANCE);
-    let start = Instant::now();
-    let fit = offset.approximate_surface_ignoring_status(&k, tol, 5, true);
-    let fit_ms = ms(start);
-    let fitted = match fit {
-        Ok(a) => format!(
-            "{:.1e}{}",
-            a.achieved_tol,
-            if a.surface.is_some() {
-                " (fits)"
-            } else {
-                " (no fit)"
-            }
-        ),
-        Err(e) => e.to_string(),
-    };
-    format!("d {d}: {said}; the export's fit: {fitted} in {fit_ms:.0} ms")
-}
-
 /// How many faces of `body` are on an implicit offset surface, which a writer must stand a net in
 /// for.
 fn implicit_offsets(body: &Body) -> usize {
@@ -2303,50 +2261,17 @@ fn internal_poles(body: &Body) -> Vec<String> {
     found.unwrap_or_default()
 }
 
-/// The kernel's scopes that took the most time of their own in `calls` (feature `profile`: run
-/// with `--features profile`), summed over the calls by name.
-#[cfg(feature = "profile")]
-fn top_scopes(calls: &[crate::session::CallProfile]) -> String {
-    let mut by_name: Vec<(&'static str, u64, u64)> = Vec::new();
-    for call in calls {
-        for s in &call.profile.summary {
-            let own = s.self_ns.unwrap_or(0);
-            match by_name.iter_mut().find(|(n, _, _)| *n == s.name) {
-                Some(entry) => {
-                    entry.1 += s.count;
-                    entry.2 += own;
-                }
-                None => by_name.push((s.name, s.count, own)),
-            }
-        }
-    }
-    by_name.sort_by_key(|entry| std::cmp::Reverse(entry.2));
-    let top: Vec<String> = by_name
-        .iter()
-        .take(10)
-        .map(|(name, count, own)| format!("{name} x{count} {:.0} ms", *own as f64 * 1e-6))
-        .collect();
-    format!("; its own time by scope: {}", top.join(", "))
-}
-
 /// `net`'s face thickened by `d` one way only (negative: against its normals), as the owner's
 /// 0.4 mm thickens of `pipe-e2e.sc` (2026-12-20: +0.4 built in 46 s; -0.4 ran 53 s, then SMLib's
-/// check refused it, "SmBSplineSurface::Test #2 Bad Internal Pole"): whether it made a valid solid
+/// check refused it, "`SmBSplineSurface::Test` #2 Bad Internal Pole"): whether it made a valid solid
 /// with no implicit offset face and no face failing that test ([`internal_poles`]), and one line
-/// saying so with its time and, with `--features profile`, where the time went.
+/// saying so with its time.
 fn one_sided_measured(net: &Net, d: f64) -> (bool, String) {
     use std::time::Instant;
     let body = net_body(net);
     let start = Instant::now();
-    #[cfg(feature = "profile")]
-    let (made, calls) = crate::session::profiled(|| crate::offset::thicken(&body, d, false));
-    #[cfg(not(feature = "profile"))]
     let made = crate::offset::thicken(&body, d, false);
     let thicken_ms = start.elapsed().as_secs_f64() * 1e3;
-    #[cfg(feature = "profile")]
-    let profile = top_scopes(&calls);
-    #[cfg(not(feature = "profile"))]
-    let profile = String::new();
     let (fine, outcome) = match made {
         Ok(()) => match body.check_solid() {
             Ok(()) => (true, "a valid solid".to_string()),
@@ -2360,7 +2285,7 @@ fn one_sided_measured(net: &Net, d: f64) -> (bool, String) {
         fine && implicit == 0 && poles.is_empty(),
         format!(
             "one-sided {d}: {outcome} in {thicken_ms:.0} ms, {implicit} implicit offset faces, \
-             internal poles: {}{profile}",
+             internal poles: {}",
             if poles.is_empty() {
                 "none".to_string()
             } else {
@@ -2378,9 +2303,7 @@ fn one_sided_measured(net: &Net, d: f64) -> (bool, String) {
 /// refused or has a `C0` knot (every star face: seconds each, never within 5e-6). Whether it made
 /// a valid solid with no implicit offset face left (so the record is written from the faces'
 /// own certified nets, no fit: its time is printed) and no face failing SMLib's internal pole
-/// test ([`internal_poles`]), and one line saying so with its time, the base's interior knots
-/// ([`knot_runs`]), and what an export did with an implicit offset of the face on each side
-/// ([`export_measured`]).
+/// test ([`internal_poles`]), and one line saying so with its time.
 fn symmetric_measured(net: &Net, thickness: f64) -> (bool, String) {
     use std::time::Instant;
     let body = net_body(net);
@@ -2406,27 +2329,18 @@ fn symmetric_measured(net: &Net, thickness: f64) -> (bool, String) {
         Err(e) => format!("not written ({e})"),
     };
     let record_ms = start.elapsed().as_secs_f64() * 1e3;
-    let (p, q) = net.degrees();
-    let sides: Vec<String> = [-thickness, thickness]
-        .iter()
-        .map(|&d| export_measured(net, d))
-        .collect();
     (
         fine && implicit == 0 && poles.is_empty(),
         format!(
             "symmetric {}: {outcome} in {thicken_ms:.0} ms ({certificates} sheet patch certificates \
              in its kernels), {implicit} implicit offset faces left, internal poles: {}, record \
-             {record} in {record_ms:.0} ms; base knots u [{}] v [{}]; \
-             the export's offsets within {EXPORT_TOLERANCE:.0e}: {}",
+             {record} in {record_ms:.0} ms",
             2.0 * thickness,
             if poles.is_empty() {
                 "none".to_string()
             } else {
                 poles.join("; ")
             },
-            knot_runs(net.u_knots(), p),
-            knot_runs(net.v_knots(), q),
-            sides.join("; ")
         ),
     )
 }
@@ -2455,8 +2369,7 @@ fn symmetric_measured(net: &Net, thickness: f64) -> (bool, String) {
 /// ([`one_sided_measured`]), and so must every face the owner's own tie raises (`TSpline2`: the flat hexagon at Curvature to the top half of the split pipe, whose
 /// end arc has a knot inside it). The message (printed with `--nocapture`, and on failure) lists
 /// every face's degrees, whether it is rational, how it thickened and what that cost, where
-/// ([`thicken_measured`]), and what SMLib's export did with each side's offset of it
-/// ([`export_measured`]).
+/// ([`thicken_measured`]).
 #[test]
 fn a_sheet_with_a_corner_beside_a_pipe_arc_at_curvature_thickens() {
     crate::session::set_thread_fixes(solidcore::kernel::UpstreamFixes::NAMES.iter().copied())
@@ -2607,54 +2520,51 @@ fn a_sheet_with_a_corner_beside_a_pipe_arc_at_curvature_thickens() {
     }
     // The owner's own tie (`TSpline2` of pipe-e2e.sc): the flat hexagon's kite 0 `T1` at Curvature
     // to the end arc of the top half of the owner's split pipe, a half circle whose NURBS form has
-    // a knot inside it, which the faces along it carry (the base's knots, [`knot_runs`])
+    // a knot inside it, which the faces along it carry
     let (halves, note) = pipe_halves();
     lines.push(format!(
         "the owner's tie, hexagon kite 0 T1 at Curvature to the top pipe half ({note}):"
     ));
-    match halves.iter().find(|h| h.0 == "top") {
-        Some((_, rec, chain)) => {
-            let tie = Tie {
-                side: Side::T1,
-                order: 2,
-                target: rec,
-                chain: chain.clone(),
-                pins: Vec::new(),
-            };
-            match attached_sheet_on(&ts, &[(0, tie)]) {
-                Ok(owner) => {
-                    for (i, f) in owner.faces.iter().enumerate() {
-                        let net = face_net(f);
-                        let (p, q) = net.degrees();
-                        if (p, q) == (3, 3) && !net.is_rational() {
-                            continue;
-                        }
-                        let (both_ways, symmetric) = symmetric_measured(&net, 0.5);
-                        let (out_ok, outward) = one_sided_measured(&net, 0.4);
-                        let (in_ok, inward) = one_sided_measured(&net, -0.4);
-                        fine &= both_ways && out_ok && in_ok;
-                        lines.push(format!(
-                            "  face {i} over {:?}: degrees ({p}, {q}), {}: {symmetric}\n    \
-                             {outward}\n    {inward}",
-                            f.rect,
-                            if net.is_rational() {
-                                "rational"
-                            } else {
-                                "polynomial"
-                            }
-                        ));
+    if let Some((_, rec, chain)) = halves.iter().find(|h| h.0 == "top") {
+        let tie = Tie {
+            side: Side::T1,
+            order: 2,
+            target: rec,
+            chain: chain.clone(),
+            pins: Vec::new(),
+        };
+        match attached_sheet_on(&ts, &[(0, tie)]) {
+            Ok(owner) => {
+                for (i, f) in owner.faces.iter().enumerate() {
+                    let net = face_net(f);
+                    let (p, q) = net.degrees();
+                    if (p, q) == (3, 3) && !net.is_rational() {
+                        continue;
                     }
-                }
-                Err(e) => {
-                    fine = false;
-                    lines.push(format!("  the sheet does not build: {e}"));
+                    let (both_ways, symmetric) = symmetric_measured(&net, 0.5);
+                    let (out_ok, outward) = one_sided_measured(&net, 0.4);
+                    let (in_ok, inward) = one_sided_measured(&net, -0.4);
+                    fine &= both_ways && out_ok && in_ok;
+                    lines.push(format!(
+                        "  face {i} over {:?}: degrees ({p}, {q}), {}: {symmetric}\n    \
+                             {outward}\n    {inward}",
+                        f.rect,
+                        if net.is_rational() {
+                            "rational"
+                        } else {
+                            "polynomial"
+                        }
+                    ));
                 }
             }
+            Err(e) => {
+                fine = false;
+                lines.push(format!("  the sheet does not build: {e}"));
+            }
         }
-        None => {
-            fine = false;
-            lines.push("  no top half".to_string());
-        }
+    } else {
+        fine = false;
+        lines.push("  no top half".to_string());
     }
     // (with --nocapture: what each face's thicken cost, and where)
     println!("the sheet's faces thickened by 0.5:\n{}", lines.join("\n"));

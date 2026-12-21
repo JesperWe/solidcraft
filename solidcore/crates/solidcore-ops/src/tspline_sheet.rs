@@ -225,7 +225,9 @@ pub fn sheet_record(faces: &[SheetFace], tolerance: f64) -> Result<Brep> {
             }
             if side >= 2 {
                 pieces.reverse();
-                pieces.iter_mut().for_each(|u| u.forward = !u.forward);
+                for u in &mut pieces {
+                    u.forward = !u.forward;
+                }
             }
             uses.extend(pieces);
         }

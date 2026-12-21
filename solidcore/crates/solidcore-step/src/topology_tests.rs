@@ -10142,6 +10142,9 @@ fn issue_33643_rectangular_trimmed_surface_honours_senses() {
 #[ignore = "the owner's body thickened three ways: about 5 minutes in a release build"]
 fn the_owners_pipe_body_thickens() {
     use std::time::Instant;
+    // the kernel the app runs: SolidCraft's fix preset on this thread, as its backend names it
+    // to solidcore-ops' session (`start` in SolidCraft's `crates/smlib/src/core.rs`)
+    // the app's fix preset: every `UpstreamFixes` flag on (`crates/smlib/src/core.rs` `fixes`)
     solidcore_ops::session::set_thread_fixes(solidcore::kernel::UpstreamFixes::NAMES.iter().copied()).unwrap();
     let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/pipe-e2e-body.step");
     let text = std::fs::read_to_string(path).unwrap();

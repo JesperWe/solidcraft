@@ -236,7 +236,7 @@ pub fn loop_area(curves: &[(&Curve, bool)]) -> Result<Vec3> {
                 continue;
             };
             let (mid, half) = (0.5 * (a + b), 0.5 * (b - a));
-            if !(half > 0.0) {
+            if half.is_nan() || half <= 0.0 {
                 continue;
             }
             for (x, weight) in GAUSS {
@@ -244,7 +244,7 @@ pub fn loop_area(curves: &[(&Curve, bool)]) -> Result<Vec3> {
                 let (Some(&p), Some(&dp)) = (d.first(), d.get(1)) else {
                     return Err(invalid("a curve with no derivative"));
                 };
-                part = part + p.cross(dp) * (0.5 * weight * half);
+                part += p.cross(dp) * (0.5 * weight * half);
             }
         }
         sum = if along { sum + part } else { sum - part };

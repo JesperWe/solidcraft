@@ -630,8 +630,12 @@ fn largest_edge_tolerance(body: &Body) -> f64 {
 }
 
 /// #21926: the fin of `examples/regressions/fins_joined_into_their_hub.json` without its trim, a
-/// sheet lofted between two straight sections that twist, thickened 1.2 about itself: six faces,
-/// one of them on an implicit offset surface (the sheet moved back 0.6), every tolerance 1e-5. A
+/// sheet lofted between two straight sections that twist, thickened 1.2 about itself in the
+/// symmetric thicken's two steps taken one at a time: the sheet moved back 0.6 by the plain
+/// offset (`offset_sheet`), which keeps its face's implicit offset surface, then thickened 1.2
+/// one way, which copies that face into the solid as it is. Six faces, one of them on that
+/// implicit offset surface, every tolerance 1e-5 (the symmetric thicken itself now gives that
+/// face its certified net, so it no longer reaches the export implicit). A
 /// closed shell 0.2 inward (the kernel's, not through the record) keeps that face on it, with its
 /// tolerance of 1e-5, and raises edge tolerances to about 3.2e-5. The record's spline for the
 /// face was fitted to half the largest tolerance and came 1.56e-5 off the face. It is now the
@@ -651,7 +655,10 @@ fn an_offset_face_is_written_within_the_tolerance_its_record_states() {
         false,
     )
     .unwrap();
-    let fin = super::offset::thicken(&sheet, 1.2, true).unwrap();
+    // the symmetric thicken's two steps, one at a time: the plain offset keeps the moved face's
+    // implicit offset surface, and a one-way thicken copies that face into its solid as it is
+    let moved = super::offset::offset_sheet(&sheet, -0.6).unwrap();
+    let fin = super::offset::thicken(&moved, 1.2, false).unwrap();
     // the kernel's shell with no face opened (`SmApiShellBrepFull`, convex edges extended, the
     // results merged)
     let shelled = Body::from_kernel(

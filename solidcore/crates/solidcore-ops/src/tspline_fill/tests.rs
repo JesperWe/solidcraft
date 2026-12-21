@@ -16,6 +16,10 @@
 //! onto a solid's pocket rim (the pocket filled, the volume and history derived); and two openings
 //! picked together, refused (R10).
 
+// Every test runs under the app's fix set on its own thread (`test_corpus::rig_fixes`, SolidCraft's
+// preset, as the app's kernel runs): what the app runs is what is tested, and a test that sets
+// the process's fixes cannot change these.
+//
 // Test oracles: closed forms and measures of the result, not ops geometry.
 #![allow(clippy::disallowed_methods)]
 
@@ -35,7 +39,10 @@ use std::collections::BTreeSet;
 use std::f64::consts::PI;
 
 /// The uncapped prism of `profile` (at z = 0) 10 deep below it, and its rim at z = 0 as a closed
-/// chain from its lowest edge ([`rim_loop`]).
+/// chain from its lowest edge ([`rim_loop`]). The rim's edges are those whose vertices lie above
+/// the prism's middle, z = −5: its top and bottom vertices lie at 0 and −10 to the kernel's
+/// rounding, which may leave a top vertex a rounding off z = 0 (an arc's end under the app's
+/// fixes), so no vertex is picked by an exact height.
 fn rim_of(profile: &[Profile]) -> (Body, Vec<(usize, bool)>) {
     let body = extrude(
         profile,
@@ -47,7 +54,7 @@ fn rim_of(profile: &[Profile]) -> (Body, Vec<(usize, bool)>) {
     )
     .unwrap();
     let rec = body.to_record().unwrap().0;
-    let top = |v: u32| rec.vertices[v as usize].point[2] == 0.0;
+    let top = |v: u32| rec.vertices[v as usize].point[2] > -5.0;
     let on_top: Vec<usize> = (0..rec.edges.len())
         .filter(|&e| rec.edges[e].vertices.iter().all(|&v| top(v)))
         .collect();
@@ -105,12 +112,14 @@ fn rim_height(s: &FillStart) -> f64 {
             let edge = &s.record.edges[e];
             match edge.parameters() {
                 Curve::Spline { points, .. } => {
-                    points.iter().for_each(|p| h = h.max(p[2].abs()));
+                    for p in points {
+                        h = h.max(p[2].abs());
+                    }
                 }
                 Curve::RationalSpline { homogeneous, .. } => {
-                    homogeneous
-                        .iter()
-                        .for_each(|p| h = h.max((p[2] / p[3]).abs()));
+                    for p in homogeneous {
+                        h = h.max((p[2] / p[3]).abs());
+                    }
                 }
                 Curve::Line { start, end } => h = h.max(start[2].abs()).max(end[2].abs()),
                 Curve::Circle { frame, radius } => {
@@ -228,6 +237,7 @@ fn valences(s: &FillStart) -> Vec<usize> {
 /// point, or make a second corner), and the plan refuses it too, when it counts the cage's points.
 #[test]
 fn a_teardrop_lays_out_as_a_corner_ring_which_the_atlas_refuses() {
+    crate::test_corpus::rig_fixes();
     let corner = [0.0, -20.0];
     let (s30, c30) = det::sin_cos(PI / 6.0);
     let t1 = [10.0 * c30, -10.0 * s30];
@@ -259,13 +269,11 @@ fn a_teardrop_lays_out_as_a_corner_ring_which_the_atlas_refuses() {
         (Class::Straight, 180.0, 10.0 * 4.0 * PI / 3.0),
         (Class::Straight, 180.0, line),
     ]
-    .map(
-        |(class, turn, length)| solidcore_nurbs::layout::LoopVertex {
-            class,
-            turn,
-            length,
-        },
-    );
+    .map(|(class, turn, length)| LoopVertex {
+        class,
+        turn,
+        length,
+    });
     let layout = quad_layout(&vertices, 8, &mut |_| Ok(Lands::Inside)).unwrap();
     assert_eq!(layout.family, Family::CornerRing);
     let mut inner = layout.inner.clone();
@@ -285,6 +293,7 @@ fn a_teardrop_lays_out_as_a_corner_ring_which_the_atlas_refuses() {
 /// charts, two star points of valence 3, two runs each split at thirds.
 #[test]
 fn a_lens_fills_with_two_star_points() {
+    crate::test_corpus::rig_fixes();
     let a = det::atan2(8.0, 6.0);
     let (body, chain) = rim_of(&[
         arc([-6.0, 0.0], 10.0, -a, a),
@@ -303,6 +312,7 @@ fn a_lens_fills_with_two_star_points() {
 /// c = 4: a square of side 20 is one chart with no star point and no kink.
 #[test]
 fn a_square_fills_as_one_chart() {
+    crate::test_corpus::rig_fixes();
     let (body, chain) = rim_of(&polygon(&[
         [0.0, 0.0],
         [20.0, 0.0],
@@ -324,6 +334,7 @@ fn a_square_fills_as_one_chart() {
 /// (design §3.3, the cut above 8), its seam's middle a regular point.
 #[test]
 fn a_pentagon_fills_as_a_fan_of_five_and_a_star_is_cut() {
+    crate::test_corpus::rig_fixes();
     let corners: Vec<[f64; 2]> = (0..5)
         .map(|k| {
             let (s, c) = det::sin_cos(2.0 * PI * f64::from(k) / 5.0);
@@ -338,8 +349,8 @@ fn a_pentagon_fills_as_a_fan_of_five_and_a_star_is_cut() {
     assert_eq!(assert_start(s).len(), 5);
     assert_attaches(&f);
     // the twelve-pointed star, laid out alone
-    let star: Vec<solidcore_nurbs::layout::LoopVertex> = (0..24)
-        .map(|k| solidcore_nurbs::layout::LoopVertex {
+    let star: Vec<LoopVertex> = (0..24)
+        .map(|k| LoopVertex {
             class: if k % 2 == 0 {
                 Class::Corner
             } else {
@@ -365,6 +376,7 @@ fn a_pentagon_fills_as_a_fan_of_five_and_a_star_is_cut() {
 /// 135° each, and λ the arc length per knot unit beside it, 10 over 2 spans.
 #[test]
 fn an_l_shaped_hole_splits_at_its_reflex_vertex() {
+    crate::test_corpus::rig_fixes();
     let (body, chain) = rim_of(&polygon(&[
         [0.0, 0.0],
         [20.0, 0.0],
@@ -410,6 +422,7 @@ fn an_l_shaped_hole_splits_at_its_reflex_vertex() {
 /// refused naming its tip.
 #[test]
 fn a_slit_is_refused_naming_its_tip() {
+    crate::test_corpus::rig_fixes();
     let (body, chain) = rim_of(&polygon(&[
         [0.0, 0.0],
         [10.0, 0.0],
@@ -499,6 +512,7 @@ fn sheet_boundary(made: &FillBody, tolerance: f64) -> usize {
 /// `u|x − s| + u(|x| + u|x − s|) ≤ 2u(|x − s| + |x|)`, `u` the unit roundoff.
 #[test]
 fn a_lid_on_a_pocket_rim_fills_the_pocket_solid() {
+    crate::test_corpus::rig_fixes();
     let block = make_box([0.0; 3], [40.0, 40.0, 20.0]).unwrap();
     let tool = make_box([10.0, 10.0, 10.0], [20.0, 20.0, 20.0]).unwrap();
     let body = boolean(block, tool, BooleanOp::Subtract).unwrap().unwrap();
@@ -661,6 +675,7 @@ fn a_lid_on_a_pocket_rim_fills_the_pocket_solid() {
 /// to set Join off (R9, D3); the target is not changed.
 #[test]
 fn a_round_hole_fills_as_an_o_grid_beside_its_rim_and_is_refused_joined() {
+    crate::test_corpus::rig_fixes();
     let plate = make_box([-20.0, -20.0, -5.0], [40.0, 40.0, 5.0]).unwrap();
     let drill = make_cylinder([0.0, 0.0, -10.0], 10.0, 20.0).unwrap();
     let body = boolean(plate, drill, BooleanOp::Subtract).unwrap().unwrap();
@@ -737,6 +752,7 @@ fn a_round_hole_fills_as_an_o_grid_beside_its_rim_and_is_refused_joined() {
 /// fill's generated.
 #[test]
 fn a_triangle_fills_as_a_fan_of_three_joined_onto_its_tube_and_closes_it() {
+    crate::test_corpus::rig_fixes();
     let h = 10.0 * 3f64.sqrt();
     let corners = [[-10.0, 0.0], [10.0, 0.0], [0.0, h]];
     let (body, chain) = rim_of(&polygon(&corners));
@@ -781,8 +797,8 @@ fn a_triangle_fills_as_a_fan_of_three_joined_onto_its_tube_and_closes_it() {
         }
     }
     assert_eq!(crate::stitch::open_edges(&made.body).unwrap().len(), 3);
-    // the bottom rim, at z = −10
-    let low = |v: u32| rec.vertices[v as usize].point[2] == -10.0;
+    // the bottom rim, at z = −10: its vertices below the middle
+    let low = |v: u32| rec.vertices[v as usize].point[2] < -5.0;
     let bottom: Vec<usize> = (0..rec.edges.len())
         .filter(|&e| rec.edges[e].vertices.iter().all(|&v| low(v)))
         .collect();
@@ -807,6 +823,7 @@ fn a_triangle_fills_as_a_fan_of_three_joined_onto_its_tube_and_closes_it() {
 /// point of each, with the tip to fill each on its own.
 #[test]
 fn two_openings_picked_together_are_refused() {
+    crate::test_corpus::rig_fixes();
     let (body, _) = rim_of(&polygon(&[
         [0.0, 0.0],
         [20.0, 0.0],
@@ -818,7 +835,7 @@ fn two_openings_picked_together_are_refused() {
     let flat: Vec<usize> = (0..rec.edges.len())
         .filter(|&e| {
             let [a, b] = rec.edges[e].vertices;
-            level(a) == level(b)
+            (level(a) - level(b)).abs() < 5.0
         })
         .collect();
     assert_eq!(flat.len(), 8, "the tube's two rims");

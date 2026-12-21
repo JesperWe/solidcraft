@@ -1533,9 +1533,7 @@ impl OffsetExecutive {
         // ignored upstream)
         // (not upstream: with no span left thinner than the snapping tolerance for a net to
         // carry, `shrink_geometry_for_nets`)
-        if !finished {
-            crate::topology::brep::p4::shrink_geometry_for_nets(kernel, brep)?;
-        } else {
+        if finished {
             // a finished body is not shrunk (its other faces and trims stay), but the sliver
             // sides of its implicit offsets' surfaces are cut off before their nets are made
             // (`cut_net_slivers`): the symmetric thicken's back skin, whose cap faces kept an
@@ -1550,6 +1548,8 @@ impl OffsetExecutive {
                 }
             }
             crate::topology::brep::p4::cut_net_slivers(kernel, brep, &implicit)?;
+        } else {
+            crate::topology::brep::p4::shrink_geometry_for_nets(kernel, brep)?;
         }
 
         // for every face on an SmOffsetSurface (the others skipped), in face order

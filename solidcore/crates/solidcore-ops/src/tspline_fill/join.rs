@@ -293,7 +293,7 @@ pub fn rim_loop(record: &Brep, edges: &[usize]) -> Result<Vec<(usize, bool)>> {
                 ));
             }
             chain.push((e, entered == 0));
-            let out = if entered == 0 { 1 } else { 0 };
+            let out = usize::from(entered == 0);
             let v = record
                 .edges
                 .get(e)
@@ -483,7 +483,7 @@ fn joined(rim: &FillRim<'_>, filled: Filled, sheet: &Brep, tolerance: f64) -> Re
         None
     } else {
         let made = split_edges(rim.body, &order, &cuts)?;
-        if made.cuts.iter().any(|c| *c == CutMade::Missed) {
+        if made.cuts.contains(&CutMade::Missed) {
             return Err(Error::Internal(
                 "tspline_fill: a break of the fill's side lies off the rim edge the attachment put it on".into(),
             ));
@@ -494,12 +494,11 @@ fn joined(rim: &FillRim<'_>, filled: Filled, sheet: &Brep, tolerance: f64) -> Re
         Some(s) => (s.pieces, s.split),
         None => (Vec::new(), None),
     };
-    let (srec, by_split) = match split {
-        Some((body, h)) => (body.to_record()?.0, h),
-        None => {
-            let h = unchanged(&target);
-            (target.clone(), h)
-        }
+    let (srec, by_split) = if let Some((body, h)) = split {
+        (body.to_record()?.0, h)
+    } else {
+        let h = unchanged(&target);
+        (target.clone(), h)
     };
     if by_split.faces.len() != srec.faces.len() || by_split.edges.len() != srec.edges.len() {
         return Err(Error::Internal(
