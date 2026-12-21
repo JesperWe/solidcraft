@@ -205,6 +205,8 @@ fn closed_plan_with(
         f[1] = anchor.fade;
     }
     plan.wrap = Some(k);
+    // the anchor's values are the first and last runs' ends
+    super::targets::run_values(&mut plan)?;
     Ok(plan)
 }
 

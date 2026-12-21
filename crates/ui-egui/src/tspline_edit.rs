@@ -1159,7 +1159,13 @@ fn weight_rings(app: &mut SolveApp, ui: &mut egui::Ui, painter: &egui::Painter, 
     let escape = ui.input(|i| i.key_pressed(egui::Key::Escape));
     let mut next = drag;
     let mut run: Option<Value> = None;
-    if drag.is_none() && r.drag_started() {
+    // A double-click on a ring resets every picked point's weight to exactly 1, as one edit.
+    let double = drag.is_none() && hovered == Some(k) && ui.input(|i| i.pointer.button_double_clicked(egui::PointerButton::Primary));
+    if double {
+        if weights.iter().any(|v| (v - 1.0).abs() > 1e-12) {
+            run = Some(json!({"feature": feature, "points": points, "to": vec![1.0; points.len()]}));
+        }
+    } else if drag.is_none() && r.drag_started() {
         // The factors the picked weights may take, read once as the drag starts.
         match solidcraft_engine::cmd::tspline_weight_range(&app.session, feature, &picked) {
             Ok(range) => next = Some(WeightDrag { grabbed: k, factor: 1.0, range: [range.min, range.max], clamped: false }),
@@ -1171,12 +1177,25 @@ fn weight_rings(app: &mut SolveApp, ui: &mut egui::Ui, painter: &egui::Painter, 
             app.esc_handled = true;
         } else if r.dragged() || r.drag_stopped() {
             // The grabbed ring follows the pointer: its weight goes with the cube of the radius.
+            // Within the app's snap distance of the radius that means weight 1 (measured on the
+            // screen, so it feels the same at every zoom), the grabbed point's weight snaps to
+            // exactly 1: one factor for every picked point, so the factor is the one that gives the
+            // grabbed point 1. The suppress-snap keys drag freely, as everywhere.
             if let Some(c) = at {
                 let off = form_maths::pixel_distance([c.x, c.y], [p.x, p.y]);
                 let raw = (f64::from(off) / f64::from(ring_radius(w))).det_powi(3);
                 let [lo, hi] = g.range;
-                g.factor = raw.max(lo).min(hi);
-                g.clamped = raw < lo || raw > hi;
+                let to_one = 1.0 / w;
+                let snaps = !crate::drag_snap::suppressed()
+                    && (off - ring_radius(1.0)).abs() <= crate::extrude_face_snap::SNAP_PX
+                    && (lo..=hi).contains(&to_one);
+                if snaps {
+                    g.factor = to_one;
+                    g.clamped = false;
+                } else {
+                    g.factor = raw.max(lo).min(hi);
+                    g.clamped = raw < lo || raw > hi;
+                }
             }
             next = Some(g);
             if r.drag_stopped() {

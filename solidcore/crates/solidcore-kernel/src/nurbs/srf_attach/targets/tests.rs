@@ -295,3 +295,205 @@ fn a_joint_inside_a_piece_has_no_lean() {
         );
     }
 }
+
+/// The value and first two derivatives along `u` of a target row's coordinates (a row of a
+/// non-rational side is a vector spline: its fourth coordinate is 1 for `T_0`, 0 above), read as a
+/// polynomial curve, from the side the point lies on.
+fn row_jet(row: &Curve, u: f64, side: Side) -> [Vec3; 3] {
+    let poly = map_pts(row, |p| CPoint::new(p.x, p.y, p.z, NOW)).unwrap();
+    let d = poly.derivs(u, side, 2).unwrap();
+    [d[0], d[1], d[2]]
+}
+
+/// The least principal radius, over `us` and the depths `ts`, of the second-order Taylor surface
+/// across the side, `S(u, t) = T_0 + t T_1 + t²/2 T_2`, of a non-rational side's rows: the strip
+/// holds this jet exactly at `t = 0` (`super::super::strip`), so a bend of the rows along the
+/// side is a bend of the strip.
+fn least_radius(rows: &[Curve], us: &[f64], ts: &[f64], side: Side) -> f64 {
+    let mut least = f64::INFINITY;
+    for &u in us {
+        let [t0, t1, t2] = [0, 1, 2].map(|j| row_jet(&rows[j], u, side));
+        for &t in ts {
+            let su = t0[1] + t1[1] * t + t2[1] * (0.5 * t * t);
+            let suu = t0[2] + t1[2] * t + t2[2] * (0.5 * t * t);
+            let st = t1[0] + t2[0] * t;
+            let stt = t2[0];
+            let sut = t1[1] + t2[1] * t;
+            let n = su.cross(st);
+            let n = n / n.length();
+            let (e, f, g) = (su.dot(su), su.dot(st), st.dot(st));
+            let (l, m, nn) = (suu.dot(n), sut.dot(n), stt.dot(n));
+            let area = e * g - f * f;
+            let h = (e * nn - 2.0 * f * m + g * l) / (2.0 * area);
+            let k = (l * nn - m * m) / area;
+            let kappa = h.abs() + (h * h - k).max(0.0).sqrt();
+            least = least.min(1.0 / kappa);
+        }
+    }
+    least
+}
+
+/// A break that is not a vertex changes no target. The box-corner crease of
+/// [`a_crease_fades_to_g0_at_the_vertex_and_holds_g1_beyond`] at G1 and G2, its second edge cut in
+/// two pieces of one field `h` past the crease (a sheet breaks a side there at a corner face's far
+/// end or a chart join: the owner's three-pipe sheet had one 0.0028 of a span past a chain vertex,
+/// and the crease's values, squeezed into that sliver, bent the strip to a radius of 0.003 mm).
+/// - Every piece keeps its range bit for bit, and its curve `T_0` with it.
+/// - The two pieces' rows are the uncut edge's: one value at the cut, bit for bit, and the
+///   uncut rows everywhere to rounding. The bound: the rows' coefficients are a few units and each
+///   value a few dozen operations from them, so `1e-12` is far above their rounding and far
+///   below the crease's residual (of order 1) and the values it moved.
+/// - At G2 the Taylor surface across the side curves over the sliver as the uncut one does: its
+///   least radius within 1% of the uncut one's. The rows agree to `1e-12` relative and the radius
+///   is a smooth function of their jets with `|S_u|`, `|S_t|` and the angle between them bounded
+///   away from 0 here (a plane's strip leaving a line), so the radii agree far inside 1%; squeezed,
+///   the fade's second derivative grew as `1 / h²` and the radius shrank by orders of magnitude.
+#[test]
+fn a_break_that_is_not_a_vertex_keeps_the_fade() {
+    let v = Vec3::ZERO;
+    let a = line(Vec3::new(-1.0, 0.0, 0.0), v);
+    let b = line(v, Vec3::new(0.0, 0.0, -1.0));
+    let free = Vec3::new(1.0, 1.0, -0.5);
+    for order in [1, 2] {
+        let fa = plane(&a, Vec3::Z, Sense::Reversed, order).unwrap();
+        let fb = plane(&b, Vec3::Y, Sense::Natural, order).unwrap();
+        let whole = [piece(&fa, [0.0, 1.0]), piece(&fb, [1.0, 2.0])];
+        let three = [vertex(free), vertex(free), vertex(free)];
+        let side = SideInput {
+            pieces: &whole,
+            order,
+            vertices: &three,
+            corners: [false, false],
+        };
+        let reference = side_targets(&side, None).unwrap();
+        assert!(reference.faded, "G{order}: a crease fades");
+        for h in [0.0028, 0.1, 0.5] {
+            let cut = [
+                piece(&fa, [0.0, 1.0]),
+                Piece {
+                    field: &fb,
+                    range: [0.0, h],
+                    reversed: false,
+                    side_range: [1.0, 1.0 + h],
+                },
+                Piece {
+                    field: &fb,
+                    range: [h, 1.0],
+                    reversed: false,
+                    side_range: [1.0 + h, 2.0],
+                },
+            ];
+            let four = [vertex(free), vertex(free), vertex(free), vertex(free)];
+            let side = SideInput {
+                pieces: &cut,
+                order,
+                vertices: &four,
+                corners: [false, false],
+            };
+            let plan = side_plan(&side, None).unwrap();
+            assert_eq!(
+                plan.through,
+                [false, false, true, false],
+                "G{order}, h = {h}"
+            );
+            let made = side_targets(&side, None).unwrap();
+            assert!(made.faded, "G{order}, h = {h}: the crease still fades");
+            let t = &made.pieces;
+            for (p, c) in t.iter().zip(&cut) {
+                assert_eq!(p.range.map(f64::to_bits), c.side_range.map(f64::to_bits));
+                let (lo, hi) = p.rows[0].param_bounds();
+                assert_eq!([lo, hi].map(f64::to_bits), c.side_range.map(f64::to_bits));
+            }
+            for j in 1..=order {
+                let last = *t[1].rows[j].cpts().last().unwrap();
+                let first = *t[2].rows[j].cpts().first().unwrap();
+                assert_eq!(
+                    last, first,
+                    "G{order}, h = {h}: row {j} is one value at the cut"
+                );
+            }
+            for i in 0..=200 {
+                let u = 1.0 + f64::from(i) / 200.0;
+                let p = if u <= 1.0 + h { &t[1] } else { &t[2] };
+                let want = euclidean_jet(&reference.pieces[1].rows, u).unwrap();
+                let got = euclidean_jet(&p.rows, u).unwrap();
+                for j in 1..=order {
+                    let gap = (got[j] - want[j]).length();
+                    assert!(
+                        gap <= 1e-12 * (1.0 + want[j].length()),
+                        "G{order}, h = {h}, u = {u}: row {j} is {:?}, the uncut edge's {:?}",
+                        got[j],
+                        want[j]
+                    );
+                }
+            }
+            if order == 2 {
+                let us: Vec<f64> = (0..=20).map(|i| 1.0 + h * f64::from(i) / 20.0).collect();
+                let ts = [0.05, 0.1, 0.2];
+                let sliver = least_radius(&t[1].rows, &us, &ts, Side::Left);
+                let uncut = least_radius(&reference.pieces[1].rows, &us, &ts, Side::Left);
+                assert!(
+                    (sliver - uncut).abs() <= 0.01 * uncut,
+                    "h = {h}: the sliver curves at radius {sliver}, the uncut edge at {uncut}"
+                );
+            }
+        }
+    }
+}
+
+/// A break on a joint of the field's curve is a vertex, and every piece end stays where the
+/// side put it, bit for bit. A half circle of two rational quarter arcs (a joint of multiplicity
+/// 2 at `s = 1`, where ops snaps a piece end onto the knot) cut in three pieces of one field: at
+/// `s = 0.6`, inside an arc, the break is not a vertex; at the joint it is (the targets jump there
+/// in homogeneous form), as a cut inside a piece is.
+#[test]
+fn a_break_on_a_circle_joint_stays_a_vertex() {
+    let w = std::f64::consts::FRAC_1_SQRT_2;
+    let arc = [
+        ([2.0, 0.0], 1.0),
+        ([2.0, 2.0], w),
+        ([0.0, 2.0], 1.0),
+        ([-2.0, 2.0], w),
+        ([-2.0, 0.0], 1.0),
+    ];
+    let pts = arc
+        .iter()
+        .map(|(c, wt)| CPoint::new(c[0] * wt, c[1] * wt, 0.0, *wt))
+        .collect();
+    let half = Curve::new(pts, 2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 2.0]).unwrap();
+    for order in [1, 2] {
+        let f = plane(&half, Vec3::Z, Sense::Natural, order).unwrap();
+        let at = |s0: f64, s1: f64| Piece {
+            field: &f,
+            range: [s0, s1],
+            reversed: false,
+            side_range: [s0 / 2.0, s1 / 2.0],
+        };
+        let pieces = [at(0.0, 0.6), at(0.6, 1.0), at(1.0, 2.0)];
+        let free = Vec3::new(0.0, 0.0, 1.0);
+        let four = [vertex(free), vertex(free), vertex(free), vertex(free)];
+        let side = SideInput {
+            pieces: &pieces,
+            order,
+            vertices: &four,
+            corners: [false, false],
+        };
+        let plan = side_plan(&side, None).unwrap();
+        assert_eq!(plan.through, [false, true, false, false], "G{order}");
+        let made = side_targets(&side, None).unwrap();
+        assert_eq!(made.pieces.len(), 3);
+        for (p, c) in made.pieces.iter().zip(&pieces) {
+            assert_eq!(
+                p.range.map(f64::to_bits),
+                c.side_range.map(f64::to_bits),
+                "G{order}"
+            );
+            let (lo, hi) = p.rows[0].param_bounds();
+            assert_eq!(
+                [lo, hi].map(f64::to_bits),
+                c.side_range.map(f64::to_bits),
+                "G{order}"
+            );
+        }
+    }
+}

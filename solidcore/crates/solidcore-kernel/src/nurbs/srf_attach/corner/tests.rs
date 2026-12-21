@@ -463,3 +463,92 @@ fn curvatures_that_differ_at_a_corner_fail_where_they_differ() {
         side_rows(&pb, [Some(&cb), None], None).unwrap();
     }
 }
+
+/// A chain vertex a hair before the corner face's far end (the owner's three-pipe sheet: 0.0028
+/// of a span), on the corner of one plane of [`a_corner_of_one_plane_holds_at_every_corner_and_order`]
+/// with side `a` ending at the corner: `a`'s chain turns at `q = (-1, 0, 0)` onto the x axis, and
+/// that last edge is cut `h` past `q`, where the corner face ends. The cut is not a vertex, so the
+/// piece between `q` and the cut takes the run's functions from `q` to the corner: its rows are the
+/// same for every `h`, not a transition squeezed into the sliver, and the corner still holds
+/// fully. The bound, `1e-10` of the jet's size: the rows are a few hundred operations from
+/// coefficients of order 1 (`T_2` is 0 here in exact arithmetic, its computed value rounding of
+/// order `1e-11`, which the Euclidean jet's quotient by the weight carries), while the squeezed
+/// transition moved `T_1` by the difference of its leave factors at `q` and at the cut, of order 1.
+#[test]
+fn a_vertex_a_hair_before_the_corner_face_keeps_the_run() {
+    let q = Vec3::new(-1.0, 0.0, 0.0);
+    let e0 = line(Vec3::new(-1.5, -0.6, 0.0), q);
+    let e1 = line(q, Vec3::ZERO);
+    let eb = line(Vec3::ZERO, Vec3::new(0.0, 2.0, 0.0));
+    for order in [1, 2] {
+        let f0 = plane(&e0, Vec3::Z, Sense::Reversed, order).unwrap();
+        let f1 = plane(&e1, Vec3::Z, Sense::Reversed, order).unwrap();
+        let fb = plane(&eb, Vec3::Z, Sense::Reversed, order).unwrap();
+        let built = |h: f64| {
+            let pieces = [
+                Piece {
+                    field: &f0,
+                    range: [0.0, 1.0],
+                    reversed: false,
+                    side_range: [0.0, 1.0],
+                },
+                Piece {
+                    field: &f1,
+                    range: [0.0, h],
+                    reversed: false,
+                    side_range: [1.0, 1.0 + h],
+                },
+                Piece {
+                    field: &f1,
+                    range: [h, 1.0],
+                    reversed: false,
+                    side_range: [1.0 + h, 2.0],
+                },
+            ];
+            let v = Vertex {
+                d_free: Vec3::new(0.3, 1.0, 0.0),
+                fade: 0.25,
+                bisect: None,
+            };
+            let side = SideInput {
+                pieces: &pieces,
+                order,
+                vertices: &[v, v, v, v],
+                corners: [false, true],
+            };
+            let pa = side_plan(&side, None).unwrap();
+            assert_eq!(pa.through, [false, false, true, false], "G{order}, h = {h}");
+            let pb = plan_of(&fb, order, Vec3::new(-1.0, 0.4, 0.0), false);
+            let [ca, _] = corner_solve(
+                CornerSide {
+                    plan: &pa,
+                    at_end: true,
+                },
+                CornerSide {
+                    plan: &pb,
+                    at_end: false,
+                },
+                None,
+            )
+            .unwrap();
+            assert!(ca.hold.full(), "G{order}, h = {h}: {:?}", ca.hold);
+            side_rows(&pa, [None, Some(&ca)], None).unwrap().pieces
+        };
+        let near = built(0.0028);
+        let far = built(0.5);
+        for i in 0..=20 {
+            let u = 1.0 + 0.0028 * f64::from(i) / 20.0;
+            let got = euclidean_jet(&near[1].rows, u).unwrap();
+            let want = euclidean_jet(&far[1].rows, u).unwrap();
+            for j in 1..=order {
+                let gap = (got[j] - want[j]).length();
+                assert!(
+                    gap <= 1e-10 * (1.0 + want[j].length()),
+                    "G{order}, u = {u}: row {j} is {:?} on the sliver, {:?} with the cut far off",
+                    got[j],
+                    want[j]
+                );
+            }
+        }
+    }
+}
