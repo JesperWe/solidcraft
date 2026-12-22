@@ -1364,9 +1364,7 @@ fn a_split_of_a_shaped_tangent_fill_keeps_its_free_points_and_shape() {
             .cage
             .split_squares_in_two(&[(0, [0.5, 0.5])], RowCut::Lengthwise)
             .unwrap();
-        let (edited, _) = split
-            .attach_rule_banded(&sides, &made.start.run_bands())
-            .unwrap();
+        let (edited, _) = split.attach_rule_report(&sides).unwrap();
         if let Err(e) = fill_on(&r, true, Some(&edited)) {
             refused.push(format!("radius {radius}: {e}"));
         }
