@@ -1613,15 +1613,16 @@ fn tube_window(profile: &[Profile]) -> (Body, Vec<(usize, bool)>) {
 }
 
 /// The stadium window of [`tube_window`] (two straight sides along the tube's rulings, each running
-/// on smoothly into a half circle) filled at G1: its thin bands, beside the line-arc vertices, should
-/// bend no tighter than the other curved windows' bands do (0.95 to 5.6 mm), a tenth of a
-/// millimetre the floor asserted. Ignored: the band still creases there (0.027 mm at the report's
-/// stations): a known limit of fills on such rims, its cause not found yet. With the lean kept at
-/// those vertices the
-/// band bent to 0.002 mm (`targets` notes, No lean at a smooth vertex).
+/// on smoothly into a half circle, the curvature jumping there) filled at G1, the app's default: no
+/// crease, the sheet bending no tighter than a tenth of a millimetre anywhere, on a tube of radius
+/// 25. The measure is a thin band's report's ([`BandSeam::radius`], `strip::least_radius`). A fill's
+/// sides are Spread, so what they change reaches past the first cell, and every face is measured
+/// whole; the stations are the report's with each step cut in four, so along a face they are among
+/// these, and across a strip one cell deep they lie as close as the report's did across a
+/// half-cell band's strip. While Fill gave its G1 sides thin bands, the sheet creased beside the
+/// line-arc vertices: 0.027 mm at the report's stations.
 #[test]
-#[ignore = "G1 thin band on a Fill whose rim joins a line and an arc creases there: a known limit, cause not found yet"]
-fn a_thin_band_on_a_filled_stadium_bends_no_tighter_than_a_tenth_of_a_millimetre() {
+fn a_filled_stadium_bends_no_tighter_than_a_tenth_of_a_millimetre() {
     use crate::tspline_fill::{filled_sheet, FillRim};
     crate::test_corpus::rig_fixes();
     let arc = |center: [f64; 3], a: f64, b: f64| Profile::Arc {
@@ -1658,13 +1659,20 @@ fn a_thin_band_on_a_filled_stadium_bends_no_tighter_than_a_tenth_of_a_millimetre
         degree: 3,
     };
     let g1 = filled_sheet(&rim).unwrap();
-    for seam in &g1.sheet.seams {
-        let radius = seam.band.as_ref().and_then(|b| b.radius);
-        assert!(
-            radius.is_some_and(|r| r > 0.1),
-            "the stadium's band: {radius:?}"
-        );
+    let stations = BAND_STATIONS.map(|n| 4 * (n - 1) + 1);
+    let mut tightest = f64::INFINITY;
+    for (k, face) in g1.sheet.faces.iter().enumerate() {
+        let net = surface_from_nurbs(&face.surface).unwrap();
+        if let Some(r) = least_radius(&net, face.rect, stations).unwrap() {
+            assert!(
+                r > 0.1,
+                "face {k} of the stadium's fill bends to {r} mm in {:?}",
+                face.rect
+            );
+            tightest = tightest.min(r);
+        }
     }
+    assert!(tightest.is_finite(), "a fill on a tube bends");
 }
 
 /// A chart on lines `s`, `t` with every line complete, every value saved.
