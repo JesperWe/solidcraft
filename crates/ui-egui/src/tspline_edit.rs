@@ -309,8 +309,6 @@ pub struct NetBand {
     side: SheetSide,
     /// A thin band's fraction of the first cell; `None` for Spread.
     fraction: Option<f64>,
-    /// Whether the side was given its band, rather than taking its order's own.
-    own: bool,
     /// A thin band's least and most width as built (mm).
     width: Option<[f64; 2]>,
     /// A thin band's tightest radius as built (mm); `None` where it is flat.
@@ -564,7 +562,6 @@ fn refresh(app: &SolveApp, e: &mut Edit) {
                 Some(NetBand {
                     side: (b.chart, Side::parse(&b.side)?),
                     fraction: b.fraction,
-                    own: b.own,
                     width: b.width_mm,
                     radius: b.radius_mm,
                     inner: b.inner.iter().map(|p| v(*p)).collect(),
@@ -1588,8 +1585,7 @@ fn run_order(app: &mut SolveApp, params: Value) {
 /// The thin bands Continuity Band offers, by their fraction of the first cell, widest first.
 const BAND_ROWS: [(f64, &str); 3] = [(0.5, "ui.tspline.band_thin_half"), (0.25, "ui.tspline.band_thin_quarter"), (0.1, "ui.tspline.band_thin_tenth")];
 
-/// Continuity Band ▸ its rows: the side's order's own, each thin width, and Spread; the band the
-/// side has checked (its order's own when it was given none).
+/// Continuity Band ▸ its rows: Spread and each thin width, the side's own checked.
 fn band_rows(app: &SolveApp, band: &NetBand) -> Vec<crate::ui_kit::Item> {
     let radio = |row: crate::ui_kit::Item, on: bool| {
         let mut row = row.checked(on);
@@ -1597,30 +1593,26 @@ fn band_rows(app: &SolveApp, band: &NetBand) -> Vec<crate::ui_kit::Item> {
         row
     };
     let mut rows = vec![radio(
-        crate::context_menu::act("ui.tsplineBandOrder", tr!(app, "ui.tspline.band_order"), "continuity").with(json!({"band": null})),
-        !band.own,
+        crate::context_menu::act("ui.tsplineBandSpread", tr!(app, "ui.tspline.band_spread"), "continuity").with(json!({"band": "spread"})),
+        band.fraction.is_none(),
     )];
     for (f, id) in BAND_ROWS {
-        let on = band.own && band.fraction.is_some_and(|g| (g - f).abs() < 1e-12);
+        let on = band.fraction.is_some_and(|g| (g - f).abs() < 1e-12);
         rows.push(radio(
             crate::context_menu::act(&format!("ui.tsplineBandThin{}", (f * 100.0).round() as u32), app.tr_by_id(id), "continuity")
                 .with(json!({"band": f})),
             on,
         ));
     }
-    rows.push(radio(
-        crate::context_menu::act("ui.tsplineBandSpread", tr!(app, "ui.tspline.band_spread"), "continuity").with(json!({"band": "spread"})),
-        band.own && band.fraction.is_none(),
-    ));
     rows
 }
 
-/// Continuity Band ▸ a row: the picked side's band, as the row carries it (a fraction, `"spread"`,
-/// or null for its order's own).
+/// Continuity Band ▸ a row: the picked side's band, as the row carries it (a fraction or `"spread"`).
 pub(crate) fn set_band(app: &mut SolveApp, p: &Value) {
     let Some(e) = app.dialog.as_ref().and_then(edit) else { return };
     let Some(side) = picked_side(e) else { return };
-    let mut params = json!({"feature": e.feature, "band": p.get("band").cloned().unwrap_or(Value::Null)});
+    let Some(band) = p.get("band") else { return };
+    let mut params = json!({"feature": e.feature, "band": band});
     side_params(&mut params, side);
     run(app, BAND, params);
 }

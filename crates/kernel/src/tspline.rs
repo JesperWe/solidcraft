@@ -13,10 +13,10 @@ use solidcraft_kernel_api::continuity::Continuity;
 use solidcraft_kernel_api::record::Vec3;
 
 pub use solidcraft_kernel_api::tspline::{
-    BAND_DEFAULT, BAND_LEAST, BAND_MOST, CageSquare, FILL_SPANS, MAX_CHARTS, MAX_POINTS, MAX_VALENCE, MAX_WEIGHT, MIN_WEIGHT, TAddedLine, TAttached,
-    TBand, TBandSeam, TChain, TChart, TCurve, TDir, TFill, TFillFamily, TFillLayout, TFillRebased, TFillSaved, TFillSide, TFilled, TFlip, TJoin,
-    TMarkClass, TNet, TReplace, TReplaceFit, TReplaced, TReweighted, TRimMark, TRowCut, TRuled, TRun, TSeam, TSheetSide, TSide, TSplineDef,
-    TSplineError, TSplit, TStar, TTie, TWeightChange, TWeightRange, sentence,
+    BAND_LEAST, BAND_MOST, CageSquare, FILL_SPANS, MAX_CHARTS, MAX_POINTS, MAX_VALENCE, MAX_WEIGHT, MIN_WEIGHT, TAddedLine, TAttached, TBand,
+    TBandSeam, TChain, TChart, TCurve, TDir, TFill, TFillFamily, TFillLayout, TFillRebased, TFillSaved, TFillSide, TFilled, TFlip, TJoin, TMarkClass,
+    TNet, TReplace, TReplaceFit, TReplaced, TReweighted, TRimMark, TRowCut, TRuled, TRun, TSeam, TSheetSide, TSide, TSplineDef, TSplineError, TSplit,
+    TStar, TTie, TWeightChange, TWeightRange, sentence,
 };
 
 #[cfg(not(feature = "solidcore"))]
@@ -256,7 +256,7 @@ pub fn split_in_two(ts: &TSplineDef, squares: &[(usize, [f64; 2])], cut: TRowCut
     }
 }
 
-/// [`merge`], then the attachment rule for `sides` (`(chart, side, order)`) with their `bands`, as
+/// [`merge`], then the attachment rule for `sides` (`(chart, side, order)`), as
 /// [`attach_rule`] takes them, on its result ([`TRuled`]); with none, the merge alone.
 ///
 /// # Errors
@@ -265,11 +265,10 @@ pub fn merge_ruled(
     ts: &TSplineDef,
     squares: &[(usize, [f64; 2])],
     sides: &[(usize, TSide, Continuity)],
-    bands: &[TBand],
 ) -> std::result::Result<TRuled, TSplineError> {
     match which(OpKind::TSplines) {
         #[cfg(feature = "solidcore")]
-        Which::Solidcore => Solidcore.tspline_merge_ruled(ts, squares, sides, bands),
+        Which::Solidcore => Solidcore.tspline_merge_ruled(ts, squares, sides),
         #[cfg(not(feature = "solidcore"))]
         Which::Stub => no_kernel(),
     }
@@ -308,18 +307,16 @@ pub fn sheet_noted(ts: &TSplineDef, one_face: bool) -> Result<(Body, Vec<String>
 
 /// `ts` refined, without changing its surface, so each side in `sides` (`(chart, side, order)`, on
 /// a cage of several charts the whole side of the sheet it lies on) can be attached at its order,
-/// with the lines added first to close it to analysis-suitability ([`TRuled`]). `bands` are the
-/// sides' bands, one per side, or none for each side's [`TBand::by_order`]: the star points' rings
-/// a thin band's lines would cross are split here, as the attachment needs them.
+/// with the lines added first to close it to analysis-suitability ([`TRuled`]).
 ///
 /// # Errors
 /// As [`check`]; an order the cage cannot take (G1 and up on a linear cage, G3 and up on any), a
 /// side [`sheet_run`] refuses, a cage of several charts that would need refining across its joins
-/// (not yet built), a band count other than the sides', a thin band's fraction out of range.
-pub fn attach_rule(ts: &TSplineDef, sides: &[(usize, TSide, Continuity)], bands: &[TBand]) -> std::result::Result<TRuled, TSplineError> {
+/// (not yet built).
+pub fn attach_rule(ts: &TSplineDef, sides: &[(usize, TSide, Continuity)]) -> std::result::Result<TRuled, TSplineError> {
     match which(OpKind::TSplines) {
         #[cfg(feature = "solidcore")]
-        Which::Solidcore => Solidcore.tspline_attach_rule(ts, sides, bands),
+        Which::Solidcore => Solidcore.tspline_attach_rule(ts, sides),
         #[cfg(not(feature = "solidcore"))]
         Which::Stub => no_kernel(),
     }

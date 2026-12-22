@@ -121,11 +121,11 @@ fn an_edit_reply_names_its_side_of_the_sheet_only_when_it_has_one() {
     assert!(plain.get("side").is_none(), "{plain}");
 }
 
-/// A band is a fraction, `"spread"` or null, and must be given: what `surface.tspline.band` reads.
+/// A band is a fraction or `"spread"`, and must be given: what `surface.tspline.band` reads.
 #[test]
-fn a_band_is_a_fraction_spread_or_null() {
+fn a_band_is_a_fraction_or_spread() {
     let read = |p: serde_json::Value| serde_json::from_value::<BandParams>(p).map(|q| q.band);
-    for band in [serde_json::json!(0.25), serde_json::json!("spread"), serde_json::Value::Null] {
+    for band in [serde_json::json!(0.25), serde_json::json!("spread")] {
         assert_eq!(read(serde_json::json!({"feature": "S", "side": "t0", "band": band.clone()})).ok(), Some(band.clone()), "{band}");
     }
     assert!(read(serde_json::json!({"feature": "S", "side": "t0"})).is_err(), "a band must be given");

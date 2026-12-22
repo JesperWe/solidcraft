@@ -482,26 +482,25 @@ pub struct TsplineBand {
     pub chart: usize,
     /// The side, of that chart.
     pub side: String,
-    /// A thin band's fraction of the first cell; null for Spread (the cage's own reach).
+    /// The fraction of the first cell of the thin band asked for (surface.tspline.band); null for
+    /// Spread (the cage's own reach), which a side takes unless a thin band is asked for.
     pub fraction: Option<f64>,
-    /// Whether the side was given its band (surface.tspline.band); else it takes its order's own
-    /// (thin, half the first cell, at g1; Spread at g2).
-    pub own: bool,
     /// A thin band's least and most width as built, from the side to its inner edge (mm); null for
-    /// Spread, and where the sheet does not build.
-    pub width_mm: Option<[f64; 2]>,
-    /// A thin band's tightest radius as built (mm); null where it is flat, for Spread, and where the
+    /// Spread, where the grid has no room for the band (the side is then built Spread), and where the
     /// sheet does not build.
+    pub width_mm: Option<[f64; 2]>,
+    /// A thin band's tightest radius as built (mm); null where it is flat, and where `width_mm`
+    /// is null.
     pub radius_mm: Option<f64>,
     /// A thin band's inner edge on the sheet, in world coordinates (mm), along the side: the strip
-    /// lies between it and the side. Empty for Spread.
+    /// lies between it and the side. Empty where `width_mm` is null.
     pub inner: Vec<[f64; 3]>,
 }
 
 /// The words a band is given by.
 fn band_schema(_: &mut SchemaGenerator) -> Schema {
-    json_schema!({"description": "A thin band's fraction of the first cell, 0.1 to 0.5; \"spread\", the cage's own reach; or null, the band the side's order takes (thin, half the first cell, at g1; spread at g2).",
-        "anyOf": [{"type": "number", "minimum": 0.1, "maximum": 0.5}, {"type": "string", "enum": ["spread"]}, {"type": "null"}]})
+    json_schema!({"description": "A thin band's fraction of the first cell, 0.1 to 0.5; or \"spread\", the cage's own reach.",
+        "anyOf": [{"type": "number", "minimum": 0.1, "maximum": 0.5}, {"type": "string", "enum": ["spread"]}]})
 }
 
 /// Give an attached side its own continuity band.
@@ -517,7 +516,7 @@ pub struct BandParams {
     /// attach).
     #[serde(default)]
     pub chart: Option<usize>,
-    /// The band: a fraction of the first cell, `"spread"`, or null for the order's own.
+    /// The band: a fraction of the first cell, or `"spread"`.
     #[schemars(schema_with = "band_schema")]
     pub band: serde_json::Value,
 }

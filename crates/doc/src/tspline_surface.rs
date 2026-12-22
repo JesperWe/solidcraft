@@ -215,9 +215,8 @@ pub struct Attachment {
     /// curves, and none saved (no key) where every edge takes the side's order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub edge_orders: Vec<EdgeOrder>,
-    /// How far the side's change of tangent reaches into the sheet ([`Band`], the thin continuity
-    /// band design); none saved (no key) for the band its order takes ([`Band::by_order`]: thin, half
-    /// the first cell, at Tangent; Spread at Curvature; none at Touch).
+    /// How far the side's change of tangent reaches into the sheet ([`Band`]); none saved (no key)
+    /// is Spread, at every order.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub band: Option<Band>,
 }
@@ -225,7 +224,8 @@ pub struct Attachment {
 /// How far an attached side's change of tangent (and curvature) reaches into the sheet: saved as a
 /// thin band's fraction of the first cell (a number, [`kt::BAND_LEAST`] to [`kt::BAND_MOST`]) or
 /// `"spread"`. A thin band's lines are derived on every rebuild, never saved in the cage: outside
-/// the band the sheet is the saved cage's shape.
+/// the band the sheet is the saved cage's shape. Where an edit of the grid leaves a thin band no room
+/// beside a star point, the side is built Spread and keeps its choice for when it fits again.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum Band {
@@ -245,15 +245,6 @@ pub enum SpreadWord {
 impl Band {
     /// The Spread band.
     pub const SPREAD: Band = Band::Spread(SpreadWord::Spread);
-
-    /// The band a side at `order` takes when none is saved (the owner's decision, 2026-12-21): thin,
-    /// half the first cell, at Tangent; Spread at Curvature; none applies at Touch.
-    pub fn by_order(order: Continuity) -> Band {
-        match kt::TBand::by_order(order) {
-            kt::TBand::Thin(f) => Band::Thin(f),
-            kt::TBand::Spread => Band::SPREAD,
-        }
-    }
 
     /// The band as the kernel takes it.
     pub fn kernel(self) -> kt::TBand {
@@ -776,12 +767,30 @@ pub fn sides(attached: &[Attachment]) -> Vec<(usize, TSide, Continuity)> {
     attached.iter().map(|a| (a.chart, a.side.kernel(), a.top_order())).collect()
 }
 
-/// The bands `attached` ties with, one per side as [`sides`] gives them: the saved one, else its
-/// order's ([`Band::by_order`] of [`Attachment::top_order`]), as the attachment builds it. The
-/// attach rule takes them, so the cage it saves has the star points' ring splits a thin band's lines
-/// need.
-pub fn bands(attached: &[Attachment]) -> Vec<kt::TBand> {
-    attached.iter().map(|a| a.band.unwrap_or_else(|| Band::by_order(a.top_order())).kernel()).collect()
+/// The sides of `attached` whose thin band does not fit the grid beside them, so the build made them
+/// Spread: `seams` are the build's, one per attachment in the same order.
+pub fn unfit_bands<'a>(attached: &'a [Attachment], seams: &[kt::TSeam]) -> Vec<&'a Attachment> {
+    attached
+        .iter()
+        .zip(seams)
+        .filter(|(a, m)| matches!(a.band, Some(Band::Thin(_))) && a.top_order() > Continuity::G0 && m.band.is_none())
+        .map(|(a, _)| a)
+        .collect()
+}
+
+/// What to do about a thin band that does not fit the grid.
+pub const BAND_ROOM: &str = "Tip: split the squares beside the edge or round the star point near it first, or use Spread.";
+
+/// The note an attached sheet's result carries: [`seam_note`], then one for each side whose saved
+/// thin band has no room on the grid ([`unfit_bands`]). None when there is nothing to say.
+pub fn attached_note(attached: &[Attachment], seams: &[kt::TSeam]) -> Option<String> {
+    let unfit = unfit_bands(attached, seams);
+    let bands = (!unfit.is_empty()).then(|| {
+        let sides: Vec<String> = unfit.iter().map(|a| side_name(a.chart, a.side)).collect();
+        format!("no room for the thin continuity band of {} on this grid, so it is spread until there is. {BAND_ROOM}", sides.join(" and "))
+    });
+    let parts: Vec<String> = seam_note(seams).into_iter().chain(bands).collect();
+    (!parts.is_empty()).then(|| parts.join("; "))
 }
 
 /// How a side is named in a message: `side t0` on chart 0, as before charts, and `side t1 of chart
@@ -2082,7 +2091,7 @@ impl Definition {
     pub fn merge_ruled(&self, squares: &[(usize, [f64; 2])], attached: &[Attachment]) -> Result<Edited> {
         check_picks(squares)?;
         check_attached(attached, self)?;
-        let ruled = kt::merge_ruled(&self.local_spline()?, squares, &sides(attached), &bands(attached)).map_err(spline_err)?;
+        let ruled = kt::merge_ruled(&self.local_spline()?, squares, &sides(attached)).map_err(spline_err)?;
         let definition = Definition::from_local(self.placement.clone(), ruled.cage)?;
         Ok(Edited { definition, round_star: ruled.round_star, closed: ruled.closed })
     }
@@ -2202,7 +2211,7 @@ impl Definition {
         if attached.is_empty() {
             return Ok(Edited { definition: self.clone(), round_star: Vec::new(), closed: Vec::new() });
         }
-        let ruled = kt::attach_rule(&self.local_spline()?, &sides(attached), &bands(attached)).map_err(spline_err)?;
+        let ruled = kt::attach_rule(&self.local_spline()?, &sides(attached)).map_err(spline_err)?;
         let definition = Definition::from_local(self.placement.clone(), ruled.cage)?;
         Ok(Edited { definition, round_star: ruled.round_star, closed: ruled.closed })
     }
@@ -2249,7 +2258,13 @@ impl Definition {
                 (AttachTo::Curves { .. }, Chain::Curves(curves)) => kt::TChain::Curves(curves),
                 _ => return Err(invalid(format!("{}'s chain is not of the kind it saves", side_name(a.chart, a.side)))),
             };
-            ties.push(kt::TTie { side: a.side.kernel(), chart: a.chart, order: a.order, chain, band: a.band.map(Band::kernel) });
+            ties.push(kt::TTie {
+                side: a.side.kernel(),
+                chart: a.chart,
+                order: a.order,
+                chain,
+                band: a.band.map_or(kt::TBand::Spread, Band::kernel),
+            });
         }
         Ok(kt::attached_sheet(&ts, &ties)?)
     }
@@ -2483,16 +2498,14 @@ mod tests {
         let bare = Attachment { pins: Vec::new(), ..a.clone() };
         assert!(serde_json::to_value(&bare).unwrap().get("pins").is_none(), "no pins, no key");
         assert!(serde_json::to_value(&a).unwrap().get("edge_orders").is_none(), "no edge of its own order (step 3 §5.3), no key: saved as before");
-        // A band is saved only when given: a fraction, or "spread"; none is the order's own.
-        assert!(serde_json::to_value(&a).unwrap().get("band").is_none(), "no band, no key: the order's own");
+        // A band is saved only when given: a fraction, or "spread"; none is Spread too.
+        assert!(serde_json::to_value(&a).unwrap().get("band").is_none(), "no band, no key");
         for (band, word) in [(Band::Thin(0.25), serde_json::json!(0.25)), (Band::SPREAD, serde_json::json!("spread"))] {
             let banded = Attachment { band: Some(band), ..a.clone() };
             let json = serde_json::to_value(&banded).unwrap();
             assert_eq!(json["band"], word, "{json}");
             assert_eq!(serde_json::from_value::<Attachment>(json).unwrap(), banded, "the band reads back as written");
         }
-        assert_eq!(Band::by_order(Continuity::G1), Band::Thin(kt::BAND_DEFAULT));
-        assert_eq!((Band::by_order(Continuity::G2), Band::by_order(Continuity::G0)), (Band::SPREAD, Band::SPREAD));
         // A copy renumbers the features its names hold.
         let mut copied = a.clone();
         copied.remap_names(&[(1, 7)].into_iter().collect(), &Default::default());
@@ -2704,6 +2717,13 @@ mod tests {
         let parted = seam_note(&[kt::TSeam { join_mismatch: 2e-4, ..seam(1) }]).unwrap_or_default();
         assert!(parted.contains("0.0002 mm where its charts' strips meet"), "{parted}");
         assert_eq!(seam_note(&[kt::TSeam { exact: true, ..seam(1) }]), None, "an exact seam has no note");
+        // A saved thin band the build had no room for (a seam with no band) is told with the way out;
+        // a side with none asked for has nothing to say.
+        let exact = [kt::TSeam { exact: true, ..seam(1) }];
+        assert_eq!(attached_note(&named, &exact), None);
+        let thin = [Attachment { band: Some(Band::Thin(0.5)), ..named[0].clone() }];
+        let told = attached_note(&thin, &exact).unwrap_or_default();
+        assert!(told.contains("side t1 of chart 1") && told.contains("Tip:"), "{told}");
         let at = Vec3::new(0.0, -8.0, 0.0);
         let flip = kt::TFlip {
             chart: 1,
