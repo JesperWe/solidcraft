@@ -2815,7 +2815,21 @@ fn plan_of(
             .copied()
             .max()
             .unwrap_or(w.order);
-        let d_free = if at == 0 {
+        // trial: the cage surface's own derivative across the side, not its free row of points
+        let d_free = if at > 0 && std::env::var_os("SC_DERIV").is_some() {
+            let part = w.run.part_at(u).ok_or(Error::Argument)?;
+            let v = part.in_chart(u);
+            let dom = ts.chart_domain(part.chart).ok_or(Error::Argument)?;
+            let (x, sign) = match part.side {
+                Side::S0 => (dom[0][0], 1.0),
+                Side::S1 => (dom[0][1], -1.0),
+                Side::T0 => (dom[1][0], 1.0),
+                Side::T1 => (dom[1][1], -1.0),
+            };
+            let (s, t) = part.side.across().pick((x, v), (v, x));
+            let d = ts.derivs_in(part.chart, s, t).map_err(|e| cage(&e))?;
+            Vec3::from(part.side.across().pick(d[1], d[2])) * sign
+        } else if at == 0 {
             Vec3::ZERO
         } else {
             Vec3::from(

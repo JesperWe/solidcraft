@@ -1229,7 +1229,7 @@ fn laid_out_on(rim: &FillRim<'_>, face: Option<u32>, given: Option<&TSpline>) ->
             orders: edge_orders,
             layout: TieLayout { stops, bisect },
             pins,
-            band: if near_stars {
+            band: if near_stars || std::env::var_os("SC_SPREAD").is_some() {
                 Band::Spread
             } else {
                 Band::by_order(top)
@@ -1518,3 +1518,6 @@ fn filled_sheet_on(rim: &FillRim<'_>, cage: &TSpline) -> Result<Filled> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod probe;

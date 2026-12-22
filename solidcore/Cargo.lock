@@ -606,6 +606,7 @@ dependencies = [
  "solidcore-convert",
  "solidcore-failure",
  "solidcore-nurbs",
+ "solidcore-par",
  "solidcore-record",
  "solidcore-weld-values",
 ]
