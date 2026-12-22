@@ -1,4 +1,4 @@
-//! Fill's result (T-spline Surface, step 3 design §6; milestone F1b): the filled sheet made a
+//! Fill's result: the filled sheet made a
 //! body, beside the target (Join off) or sewn into it (Join on), with its history.
 //!
 //! **The sheet's record**: the attached sheet's faces made one record by the one assembly every
@@ -6,20 +6,20 @@
 //! tolerance: one open shell in the infinite region, every face along its natural normal; the
 //! stitch turns them to agree with the target.
 //!
-//! **Join off** (design §6.1): that record is the result, a body of its own, finished as faces,
+//! **Join off**: that record is the result, a body of its own, finished as faces,
 //! every face and edge made by the fill. The target is not touched, nor split.
 //!
-//! **Join on** (design §6.2–§6.5):
+//! **Join on**:
 //! 0. **The marks.** Where marks cut the rim (the `marks` module), the fill was laid out on a cut
 //!    copy of the target, and the copy is what the steps below split and sew; its history is
-//!    composed under theirs (step 5), so the result's history and pieces are over the target. A
+//!    composed under theirs, so the result's history and pieces are over the target. A
 //!    sheet's corner at a mark falls on the mark's vertex, so the split below adds no vertex there.
 //! 1. **Split.** The attachment says which tied edge (of the rim or of a hole) each face side
 //!    along them lies on (`AttachedSheet::on_edges`). Every break of such a side (its pieces' ends, each the corner of
 //!    its piece's curve) is a point cut on that edge, made by `trim::split_edges` in the order of
 //!    the faces: a point within the larger of the edge's and the body's tolerance of a vertex
 //!    already there (a rim vertex, or an earlier cut's) is that vertex (`OnVertex`, no edit), the
-//!    snapping rule F0a documents and the merge of close split points §6.2 asks for. A cut that
+//!    kernel's snapping rule, which merges close split points. A cut that
 //!    misses its edge is a defect of the attachment, never skipped. So every sheet vertex on the
 //!    rim is a vertex of the split target, and every boundary edge of the sheet lies on one rim
 //!    piece.
@@ -31,8 +31,8 @@
 //!    gluing carries the tags, so each glued edge lists the rim piece and the sheet edge it was
 //!    made from. On a sheet target the lamina pass glues the rim; on a solid's edges
 //!    `close_onto_shared_edges` glues the sheet onto them and, where that closes a space, makes it
-//!    material and removes the faces left inside (a lid fills a pocket, design R9).
-//! 4. **Glued both ways (R9).** Each rim piece of the split target must be carried by a result
+//!    material and removes the faces left inside (a lid fills a pocket).
+//! 4. **Glued both ways.** Each rim piece of the split target must be carried by a result
 //!    edge that also carries a sheet edge, and each boundary edge of the sheet by one that also
 //!    carries a target edge. The first that is not (rim pieces in loop order, then the sheet's
 //!    edges) refuses the fill, naming the edge (the rim's) or a point of it (the sheet's), with the
@@ -48,16 +48,16 @@
 //!    else faces.
 //!
 //! The history is always read: `recorded_into` fails rather than leave it out, so a missing one
-//! is an error, never "glued" or "not glued" (design §6.5's `stitch_recorded`, here in ops).
+//! is an error, never "glued" or "not glued" (`stitch_recorded`, here in ops).
 //!
-//! Not upstream. Deviations from the design: the cuts are points (the sheet's breaks on the rim)
+//! Not upstream. Choices: the cuts are points (the sheet's breaks on the rim)
 //! rather than parameters from the runs' affine maps, because the breaks include the corner faces'
 //! ends, which the plan does not name; each lands on its edge's curve at the kernel's closest
 //! point, the sheet's corner within rounding of it, which the stitch's tolerance covers. The
 //! sheet's boundary edges are glued onto the target's records by the stitch rather than assembled
-//! from them (design §6.3, R8): the result's edge is the stitch's survivor, its tolerance the
-//! stitch's. A conic edge without a NURBS form is glued as it is (D15 B), never given one (D15 A
-//! is not built). The sheet's tolerance is the target's (the adapter's plain sheets carry its
+//! from them: the result's edge is the stitch's survivor, its tolerance the
+//! stitch's. A conic edge without a NURBS form is glued as it is, never given one. The sheet's
+//! tolerance is the target's (the adapter's plain sheets carry its
 //! working tolerance, 10⁻⁵).
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -109,7 +109,7 @@ pub struct FillBody {
     pub glued: Vec<Glued>,
 }
 
-/// A rim piece and the fill's edge glued into one result edge (design §6.5).
+/// A rim piece and the fill's edge glued into one result edge.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Glued {
     /// The result edge (record index).
@@ -262,7 +262,7 @@ pub struct RimLoops {
 }
 
 /// The picked edges `edges` (indices into `record.edges`, in any order and either way round; a
-/// repeat taken once) as the loops of one opening: its rim and its holes (design §2.1). Each loop
+/// repeat taken once) as the loops of one opening: its rim and its holes. Each loop
 /// is walked from its lowest edge along that edge's own direction. One loop is the rim. Several
 /// are read by the kernel's `loop_nesting`: the rim is the loop of the largest vector area, and
 /// the others are its holes when, seen along the rim's area, their outlines are shown clear of
@@ -274,7 +274,7 @@ pub struct RimLoops {
 /// chain that does not close (a vertex where an odd number of picked edges end), a vertex where
 /// more than two picked edges meet (a branch, a loop touching itself, or a hole touching the rim,
 /// not filled yet); declined, naming a point of each loop concerned: loops that are separate
-/// openings (design R10: fill each on its own), a loop inside a hole, and loops whose outlines
+/// openings (fill each on its own), a loop inside a hole, and loops whose outlines
 /// meet or overlap, which the nesting cannot place (fill each on its own, or pick loops that lie
 /// clear of each other); declined for an edge on a traced intersection curve; the kernel's.
 pub fn rim_loops(record: &Brep, edges: &[usize]) -> Result<RimLoops> {
@@ -407,7 +407,7 @@ fn walk_loops(record: &Brep, edges: &[usize]) -> Result<Vec<Vec<(usize, bool)>>>
 }
 
 /// The one body every picked edge is on (`bodies`: each picked edge's body, as the caller numbers
-/// them): design D13.
+/// them).
 ///
 /// # Errors
 /// [`Error::Argument`] for no edge; declined when the edges lie on more than one body.
@@ -439,7 +439,7 @@ fn not_joined(e: Error) -> Error {
 /// # Errors
 /// Those of [`super::filled_sheet`], [`sheet_record`] and the kernel's; with Join on, those of
 /// `trim::split_edges` and `stitch::stitch` (its refusals declined with the tip to set Join off),
-/// and declined naming the first rim edge the fill could not be glued along (design R9, D3), with
+/// and declined naming the first rim edge the fill could not be glued along, with
 /// the same tip; [`Error::NotSolidBecause`] for a solid target whose result is not a proved solid.
 pub fn fill(rim: &FillRim<'_>, join: bool) -> Result<FillBody> {
     fill_on(rim, join, None)
@@ -617,7 +617,7 @@ fn split_rim(
     ))
 }
 
-/// Replace's result (design §7.1 item 5, §6): the target split at the sheet's breaks as Fill's
+/// Replace's result : the target split at the sheet's breaks as Fill's
 /// Join splits it, its face `face` (a record index of the target) then removed
 /// (`trim::remove_faces`, under `history::recorded_into`: the kept faces and edges each from
 /// itself, the face gone), the two histories composed, and the sheet sewn in as Fill's Join sews

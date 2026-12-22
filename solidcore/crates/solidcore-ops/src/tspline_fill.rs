@@ -1,5 +1,5 @@
-//! Fill (T-spline Surface, step 3 design §2–§6; milestones F1a, F1b and F2): a picked rim, one
-//! closed loop of edges round an opening, with the loops of its holes (F2), made into a T-spline
+//! Fill: a picked rim, one
+//! closed loop of edges round an opening, with the loops of its holes, made into a T-spline
 //! atlas laid out for it, its starting shape, the ties that attach its sides to the rim and the
 //! holes, and the filled sheet as a body of its own or sewn into the rim's body.
 //!
@@ -8,10 +8,10 @@
 //! `interval_at` and `fraction_in`.
 //!
 //! **The sequence** ([`fill_start`], [`filled_sheet`]):
-//! 0. **The marks** ([`FillRim::marks`], design §9.1 `corners`; the `marks` module): each place the
+//! 0. **The marks** ([`FillRim::marks`]; the `marks` module): each place the
 //!    user marks on the rim made a loop vertex of its class, on a copy of the body cut there by
-//!    `trim::split_edges` (F0a); the steps below run on that copy's loops.
-//! 1. **The loops** (§2.1): the rim's and each hole's chain of edges from the body's record, the
+//!    `trim::split_edges`; the steps below run on that copy's loops.
+//! 1. **The loops**: the rim's and each hole's chain of edges from the body's record, the
 //!    opening's links numbered the rim's first and then each hole's ([`FillRim::holes`]), each
 //!    loop read as follows. With holes, the kernel's `loop_nesting` must find the rim first and
 //!    every hole inside it, clear of the others, running the other way round (the order
@@ -24,20 +24,20 @@
 //!    `k`. A place on a link is the affine image of its fraction in the spline's parameter; a cut
 //!    on the record edge there is asked at the record's parameter of that point (a converted
 //!    conic's angle, `chain::conic_angle`), so the cut and the cage's place are one point.
-//! 2. **Each vertex's turn** (§2.3): where the two edges bound one face of the body, the kernel's
+//! 2. **Each vertex's turn**: where the two edges bound one face of the body, the kernel's
 //!    `rim_turn_on_face`, measured in that face's tangent plane at the vertex (its partials read
 //!    on the outgoing edge's pcurve there): never a fold. Elsewhere the kernel's `rim_turn` from
 //!    the two edges' tangents and the rim's vector area (`rim_turn::loop_area`), a hole's vertices
-//!    too (its turn is the opening's there). Both against Fill's corner band (135°, D14); a hole's
+//!    too (its turn is the opening's there). Both against Fill's corner band (135°); a hole's
 //!    vertex is also a corner where the hole's own outline turns by less (`rim_turn::hole_corner`:
 //!    a hexagonal island's corners, where the opening turns 240°). A cusp, a slit or a fold (the
 //!    rim passing from one face to another across an edge of the body, where its unfolded angle
-//!    is not measured yet) is refused naming the vertex (D2). A class given for a corner or a
+//!    is not measured yet) is refused naming the vertex. A class given for a corner or a
 //!    straight point ([`FillRim::marks`], [`FillRim::classes`]) is taken as given, but for a
 //!    corner given where the opening does not turn (θ ≥ 180°: the rim runs on smoothly, or turns
-//!    back into the opening), which is a **turn of the grid** (the owner's rule: "the grid turns
-//!    here"; `layout::Class::Turn`): a split point of the layout goes on it (r = 2, a kink whose
-//!    bisector halves its 180°), never a region corner. A region corner there would be θ (§5.5):
+//!    back into the opening), which is a **turn of the grid** ("the grid turns here":
+//!    `layout::Class::Turn`): a split point of the layout goes on it (r = 2, a kink whose
+//!    bisector halves its 180°), never a region corner. A region corner there would be θ:
 //!    its face's two sides would leave it in one direction (a flat corner, which the surface
 //!    check's test #1 refuses at the check's angle, `ANG_TOL_DEG`, the one `rim_turn` snaps a
 //!    smooth vertex to 180° by) or fold back past it. Measured on a stadium window in a cylinder
@@ -45,15 +45,15 @@
 //!    four times), and at G1 two of its sides folded over against the face (179.97°). So a rounded
 //!    rectangle marked at its four bends is the O-grid turning there: a star point inside each
 //!    bend and rows along the straight sides.
-//! 3. **The layout** (§3): `solidcore_nurbs::layout::opening_layout` on the classes, turns and
+//! 3. **The layout**: `solidcore_nurbs::layout::opening_layout` on the classes, turns and
 //!    the kernel's arc lengths (`chain::ARC_TOL`, as the attachment's split points measure them),
 //!    its largest fan 8; with holes, on the seams' ends the kernel's `opening_seams` picks from the
 //!    loops' vertices (one hole: the ring's start pair; more: the seams O–H1, …, Hh–O); a split
 //!    point it asks about is a cut on the record edge at the affine image of its place, answered
-//!    by `trim::edge_cut_lands` (rule F25). A turn of the grid that no split point of the layout
+//!    by `trim::edge_cut_lands`. A turn of the grid that no split point of the layout
 //!    lands on is refused by the layout, naming its vertex (listed with its point). A layout
 //!    corner where the opening does not turn is a defect (step 2 makes such a place a turn).
-//! 4. **The atlas** (§3.4): `atlas_layout::fill_plan` at the spans and degree asked (at least
+//! 4. **The atlas**: `atlas_layout::fill_plan` at the spans and degree asked (at least
 //!    [`BAND_CLEAR_SPANS`] where a side gets a thin band and the layout has a star point, below;
 //!    raised to the
 //!    ring rule's least where the layout needs it, the O-grid's and the lens's 3 for a cubic; sizes
@@ -61,7 +61,7 @@
 //!    them, the plan seated on them where a column runs across to another loop (its spans
 //!    raised for corners there, smooth kinks' `λ` taken to the column's speed,
 //!    `FillPlan::seated`), and the cage made there.
-//!    **A thin band clear of the star points** (thin continuity band design B5, §2.4): a side
+//!    **A thin band clear of the star points**: a side
 //!    attached at Tangent takes a thin band (step 7), whose lines must pass outside every star
 //!    point's rings to fit the grid. Fill lays its star points far enough in that they do: they
 //!    stand `n` squares from the loop and the lines lie within the band's first square, so `n ≥ 4`
@@ -80,7 +80,7 @@
 //!    (`TieLayout::stops`), its kinks on chain vertices with the kernel's `kink_bisector`
 //!    (`TieLayout::bisect`), its order the highest of its edges' and an order per edge where they
 //!    differ (`EdgeOrders`), and the pins on its edges.
-//! 6. **Pass 1 of the start** (§4.2): the attach rule at G0 must leave the cage as the plan made it
+//! 6. **Pass 1 of the start**: the attach rule at G0 must leave the cage as the plan made it
 //!    (uniform charts: it does; refused by name otherwise); each run's edge row fitted at G0 to the
 //!    rim at the run's stations (`fit_sides_on`), the rim read where the attachment reads it: the
 //!    chain's vertices placed on the run by arc length between stops (`chain::split_points_pinned`),
@@ -97,7 +97,7 @@
 //!    (`attached_sheet_ordered`) locks and fits its rows from pass 1's free rows, the start is
 //!    solved again with those held (`locked_roles`), and the attachment made on it at the asked
 //!    orders; at G0 everywhere the attachment is made on pass 1's start. The body is not changed.
-//!    **Pass 2's rows at G2 where G1 is asked** (design §4.2, rev 4.5; [`start_pass_two`]): at G1
+//!    **Pass 2's rows at G2 where G1 is asked** ([`start_pass_two`]): at G1
 //!    pass 2 held only the rim's tangent plane, its first row pass 1's free row turned into the
 //!    neighbour's tangent plane at full length, and the start solved round it ran straight out
 //!    along that plane before it turned: a filled window of a curved face rose off it (a 49 × 49
@@ -118,27 +118,27 @@
 //!    sagittas inside the face (round, long, pointed, cap, torus), its band bending to radii of
 //!    0.19, 0.055, 0.41, 0.51 and 0.066; on the G2 rows (Spread at G2) with the band at G1 it
 //!    hugs as the Spread fill does (within 0.023 of a sagitta outside, the same depth inside).
-//! 8. **The result** ([`fill`], milestone F1b; design §6): the sheet's faces made one record
+//! 8. **The result** ([`fill`]): the sheet's faces made one record
 //!    ([`crate::tspline_sheet::sheet_record`]); with Join off that record is the result, a body of
 //!    its own. With Join on, the target's rim edges are split where the sheet's sides along them
 //!    break (`trim::split_edges`), the split target and the sheet put side by side in one record
 //!    and sewn (`stitch::stitch`, which glues a lid on a solid's pocket rim and fills the pocket,
 //!    `close_onto_shared_edges`) under `history::recorded_into`, the rim and the sheet checked glued
-//!    to each other along every edge (R9), and the
+//!    to each other along every edge, and the
 //!    history composed with the split's. The `join` module notes say how.
 //!
 //! The picked edges are made the opening's loops first by [`rim_loops`]: the rim and its holes,
-//! told apart by the kernel's `loop_nesting` (design §2.1, R10), refusing an open chain, a branch,
+//! told apart by the kernel's `loop_nesting`, refusing an open chain, a branch,
 //! several openings, a hole within a hole and loops it cannot place; [`rim_on_one_body`] refuses a
-//! rim over several bodies (D13).
+//! rim over several bodies.
 //!
-//! **A cage the user shaped or edited** (design §4.3): [`fill_on`] attaches such a cage with the
+//! **A cage the user shaped or edited**: [`fill_on`] attaches such a cage with the
 //! fill's own ties (its locked points fitted to the rim again, its free points kept) and makes the
 //! result as [`fill`] does; [`fill_start_on`] solves the start on its T-mesh and atlas, so the app
 //! measures its offsets (absolute − start) on the cage as it now is. Either refuses a cage whose
 //! charts or sides are not the rim's layout's.
 //!
-//! **Replace** (design §7, milestone F3; the `replace` module, [`replace`]): a face's own loops laid
+//! **Replace** (the `replace` module, [`replace`]): a face's own loops laid
 //! out as a rim and its holes in a face mode of the steps above (turns and bisectors in the face's
 //! tangent plane, no nesting asked), the start fitted to the face through ψ, and the sheet sewn in
 //! where the face was (the `join` module's `sewn_replaced`).
@@ -146,10 +146,10 @@
 //! Every step polls the current cancel token ([`crate::cancel`]).
 //!
 //! Not upstream. Deviations: a fold is refused even with a class given (above). Loops the nesting
-//! cannot place are refused with a tip, where the design took them as picked (R10; the owner's
-//! rule: refuse clearly first, loosen after testing). A loop with one
-//! corner (the corner ring, design F14) is refused when it is laid out, with the owner's tip (add
-//! a split point, or make a second corner): step 2's atlas does not build rings that turn round
+//! cannot place are refused with a tip rather than taken as picked: a wrong layout is worse than a
+//! clear refusal. A loop with one
+//! corner (the corner ring) is refused when it is laid out, with a tip (add
+//! a split point, or make a second corner): the atlas does not build rings that turn round
 //! their hole yet, and the run that meets itself is not wired in the attachment. A layout the rim's
 //! lengths cannot take names the loop's vertices by number, which the refusal lists with their
 //! points.
@@ -211,7 +211,7 @@ const KIND: &str = "tspline_fill";
 const BAND_CLEAR_SPANS: usize = 4;
 /// The fraction of the first cell a fill's thin band takes ([`band_of`]).
 const FILL_BAND: f64 = 0.5;
-/// Fill's largest fan (design §3.1, R16): 8 corners round one star point, more cut in two.
+/// Fill's largest fan: 8 corners round one star point, more cut in two.
 const LARGEST_FAN: usize = 8;
 
 /// A rim to fill (module notes).
@@ -222,7 +222,7 @@ pub struct FillRim<'a> {
     /// The rim's loop: record edge indices in order round the opening, each with whether the loop
     /// runs along the edge's own direction; closed.
     pub chain: Vec<(usize, bool)>,
-    /// The opening's holes (design §2.1), each a closed loop of record edges as `chain` is, running
+    /// The opening's holes, each a closed loop of record edges as `chain` is, running
     /// the other way round the opening (the opening on its left), as [`rim_loops`] gives them;
     /// none for an opening with no hole. The opening's links are numbered `chain`'s first, then
     /// each hole's in turn, for `orders` and `classes` (numbered before the marks cut them).
@@ -544,7 +544,7 @@ fn partials_on(record: &Brep, f: u32, l: &Link, t: f64) -> Result<(Vec3, Vec3)> 
     Ok((su.into(), sv.into()))
 }
 
-/// Replace's refusal of a face whose parameters collapse at `at` (design §7.4, D8): a cone's tip,
+/// Replace's refusal of a face whose parameters collapse at `at`: a cone's tip,
 /// or a pole of its parameters.
 fn pole_at(record: &Brep, f: u32, at: [f64; 3]) -> Error {
     let cone = record
@@ -597,9 +597,9 @@ fn start_of(rim: &FillRim<'_>, given: Option<&TSpline>) -> Result<FillStart> {
     })
 }
 
-/// The start on `cage`, a cage of the rim's layout as the user has edited it (design §4.3, the
+/// The start on `cage`, a cage of the rim's layout as the user has edited it (the
 /// rebase): the same charts and sides, its T-mesh as a split, a split in two, a merge or the attach
-/// rule's refinement or closure left it. The §4.2 start is solved on that T-mesh and atlas from the
+/// rule's refinement or closure left it. The start is solved on that T-mesh and atlas from the
 /// rim, as [`fill_start`] solves it on the layout's own cage, with pass 2 where an edge asks G1 or
 /// G2 (as [`filled_sheet`]): the start the app's offsets are measured from (offset = absolute −
 /// start), one point per point of `cage`, with the points' roles. Only `cage`'s T-mesh is read,
@@ -799,7 +799,7 @@ fn back(bounds: &[[usize; 2]], k: usize) -> usize {
     step(bounds, k, z.saturating_sub(a).saturating_sub(1))
 }
 
-/// Fill's refusal of picked loops that are no rim with its holes (design §2.1, R10), each loop
+/// Fill's refusal of picked loops that are no rim with its holes, each loop
 /// named by a point of it (`at`, by its place in the pick); `None` for a rim with its holes.
 fn not_one_opening(nesting: &Nesting, at: &dyn Fn(usize) -> [f64; 3]) -> Option<Error> {
     match *nesting {
@@ -837,7 +837,7 @@ fn laid_out(rim: &FillRim<'_>, given: Option<&TSpline>) -> Result<Laid> {
     laid_out_on(rim, None, given)
 }
 
-/// [`laid_out`], or with `face` given, Replace's (design §2.2, §2.3): the loops are that face's
+/// [`laid_out`], or with `face` given, Replace's: the loops are that face's
 /// own, as its record gives them (its outer loop the rim, its inner loops the holes), so the
 /// nesting is not asked; each vertex's turn is measured in the face's tangent plane about its
 /// natural normal (the kernel's `face_chart::natural_normal`, which the face's loops run round:
@@ -919,7 +919,7 @@ fn laid_out_on(rim: &FillRim<'_>, face: Option<u32>, given: Option<&TSpline>) ->
         .collect();
     let area =
         loop_area(per_loop.first().map(Vec::as_slice).unwrap_or_default()).map_err(status)?;
-    // the holes lie in the rim, the rim first and each hole the other way round (design §2.1)
+    // the holes lie in the rim, the rim first and each hole the other way round
     // each loop's first vertex, which refusals name it by
     let at = |l: usize| {
         bounds
@@ -989,8 +989,8 @@ fn laid_out_on(rim: &FillRim<'_>, face: Option<u32>, given: Option<&TSpline>) ->
                 )))
             }
             (RimTurn::Corner { theta }, g) => (g.unwrap_or(Class::Corner), theta),
-            // a hole's corner may be the island's: the opening turns reflex there (design §3.3)
-            // a corner given where the opening does not turn is a turn of the grid (step 2)
+            // a hole's corner may be the island's: the opening turns reflex there
+            // a corner given where the opening does not turn is a turn of the grid
             (RimTurn::Straight { theta }, Some(Class::Corner)) if theta >= 180.0 => {
                 (Class::Turn, theta)
             }
@@ -1015,7 +1015,7 @@ fn laid_out_on(rim: &FillRim<'_>, face: Option<u32>, given: Option<&TSpline>) ->
         .iter()
         .map(|&[a, z]| vertices.get(a..z).unwrap_or_default().to_vec())
         .collect();
-    // the seams' ends: the ring's start pair, or the seams O–H1, …, Hh–O (design §3.3)
+    // the seams' ends: the ring's start pair, or the seams O–H1, …, Hh–O
     let seams: Vec<Seam> = if rim.holes.is_empty() {
         Vec::new()
     } else {
@@ -1482,7 +1482,7 @@ fn sheet_of(rim: &FillRim<'_>) -> Result<Filled> {
 /// A rim filled on `cage`, a cage of the rim's layout as the user has shaped and edited it (its
 /// free points moved, its T-mesh split or merged): the start is laid out and solved as
 /// [`filled_sheet`]'s, for its ties, and the attachment is made on `cage` with them, so its locked
-/// points are fitted to the rim again (step 1) and its free points kept. Deterministic.
+/// points are fitted to the rim again and its free points kept. Deterministic.
 ///
 /// `rim`'s marks are cut in (no mark left).
 ///

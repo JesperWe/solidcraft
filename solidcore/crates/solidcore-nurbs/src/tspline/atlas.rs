@@ -1,5 +1,5 @@
-//! T-spline atlases: a cage of several rectangular charts glued side to side (T-spline Surface,
-//! step 2 design §2, §3.1, §4.1, §4.4). [`TSpline::from_charts`] checks one as data and builds its
+//! T-spline atlases: a cage of several rectangular charts glued side to side.
+//! [`TSpline::from_charts`] checks one as data and builds its
 //! surface. A cage of one chart and no joins is the plain T-spline of [`TSpline::new`], bit for bit,
 //! and keeps no atlas.
 //!
@@ -47,7 +47,7 @@
 //! The charts round each chart corner make one fan: a closed cycle of four inside the sheet, or an
 //! open fan of one or two on its side. A closed fan of 3, or of 5 to [`MAX_VALENCE`], is a star
 //! point (the `star_atlas` module), which needs degree 3 or 1 both ways; an open fan of three or
-//! more is a slit or a reflex corner, refused as not yet built (step 3), naming its point. A star
+//! more is a slit or a reflex corner, refused as not yet built, naming its point. A star
 //! point's sectors are read round it anticlockwise: a chart corner's first side is its spoke `k`
 //! and the side the walk crosses its spoke `k + 1` (`corner_sides`). A *ring* is a cycle of joins
 //! round a hole. A blending function
@@ -79,7 +79,7 @@
 //! join the two charts' intervals are one class, so the surface is C² across joins to the rounding
 //! of the sums. A ring's unfolding holds copies of a chart, which is fine in a working copy.
 //!
-//! # Star points in the extended chart (design §3.1, §4.1)
+//! # Star points in the extended chart
 //!
 //! Round a star point the charts do not lie in rows and columns. The copy's blocks are still a
 //! grid, placed as before (the centre's row, then each column up and down from it), but a block
@@ -109,7 +109,7 @@
 //! one-tensor form ([`TSpline::as_one_tensor`]: today's rule and work limit) to the chart's domain.
 //! Its corners are cage points, keyed by their sheet-wide classes, and each side by its sheet line's
 //! class (the lines across joins and the joined sides' own lines identified), so an edge is `(key,
-//! key, line)` (design §4.4, rev 3 F). A chart whose copy cannot be made one tensor is refused as
+//! key, line)`. A chart whose copy cannot be made one tensor is refused as
 //! not yet built: its Bézier elements would meet a join at points that are not cage points, which
 //! have no sheet-wide key yet.
 //!
@@ -122,9 +122,9 @@
 //! builds or is too large on every run and every machine; an atlas whose copies pass them is
 //! refused as too large, by name, never cut short.
 //!
-//! Not built here (named refusals): slits and reflex corners (step 3), closed sheets and Bézier
+//! Not built here (named refusals): slits and reflex corners, closed sheets and Bézier
 //! elements of an atlas. Sides of an atlas attach along their runs (the `attach` module's `run`
-//! notes, M3), and an atlas refines across its joins (the `cage` module's `refine_atlas` notes,
+//! notes), and an atlas refines across its joins (the `cage` module's `refine_atlas` notes,
 //! `extended_with` and `line_maps` here).
 
 use std::collections::btree_map::Entry;
@@ -150,7 +150,7 @@ pub const MAX_CHARTS: usize = 64;
 /// Most charts round one point: a star point's largest valence (a format limit).
 pub const MAX_VALENCE: usize = 16;
 /// Most control points of a cage: the saved format's limit, which the n-gon start and the ring
-/// splits an edit needs are held to (design §6.2, §8.1).
+/// splits an edit needs are held to.
 pub const MAX_POINTS: usize = 1 << 14;
 /// The sheet-wide point of a stand-in vertex of an extended chart (module notes): none.
 pub(super) const STAND_IN: usize = usize::MAX;
@@ -284,7 +284,7 @@ fn in_chart(k: usize, e: SplineError) -> SplineError {
     }
 }
 
-/// The partners of every side, after checking the joins (design §2.2): indices in range, each side
+/// The partners of every side, after checking the joins: indices in range, each side
 /// joined once, a chart joined to itself only across opposite sides (which needs no turn), and a
 /// quarter turn only with one degree both ways.
 fn check_joins(degree: [usize; 2], count: usize, joins: &[Join]) -> SplineResult<Vec<Sides>> {
@@ -563,7 +563,7 @@ const CORNERS: [(Side, Side); 4] = [
 ];
 
 /// A chart corner's first side and the side its fan is walked across, anticlockwise round the
-/// corner (module notes, Star points): corner 0 (S0, T0) has `T0` then `S0`, corner 1 `S1` then
+/// corner (module notes, Star points): corner 0 has `T0` then `S0`, corner 1 `S1` then
 /// `T0`, corner 2 `T1` then `S1`, corner 3 `S0` then `T1`. The first side is the corner's spoke `k`
 /// and the side crossed its spoke `k + 1`, so a star square's corner `c` is its chart's corner `c`.
 pub(super) fn corner_sides(corner: usize) -> (Side, Side) {
@@ -604,7 +604,7 @@ pub(super) struct Fan {
 /// number of charts at it.
 type Fans = (Vec<Fan>, Vec<(usize, usize, usize)>);
 
-/// The fans round the chart corners (module notes, design §2.2): each closed fan of 3, or of 5 to
+/// The fans round the chart corners (module notes): each closed fan of 3, or of 5 to
 /// [`MAX_VALENCE`], charts is a star point, listed once; each open fan of three or more is a slit or
 /// a reflex corner, refused once its point is known. A closed fan of fewer than three charts, or of
 /// more than [`MAX_VALENCE`], is malformed.
@@ -964,7 +964,7 @@ struct Layout {
 }
 
 impl Layout {
-    /// Every structural check of design §2.2 but the star rule, which needs the extended charts
+    /// Every structural check but the star rule, which needs the extended charts
     /// (checked in [`assemble`]); slits and reflex corners are refused there too, by their point.
     fn new(degree: [usize; 2], defs: &[ChartDef], joins: &[Join]) -> SplineResult<Layout> {
         check_degree(degree)?;
@@ -1254,7 +1254,7 @@ fn assemble(layout: Layout, ctrl: Vec<HPoint>) -> SplineResult<TSpline> {
     };
     if let Some(&(c, corner, n)) = layout.slits.first() {
         return Err(SplineError::Unsupported(format!(
-            "{n} charts meet at {} on the sheet's side: a slit or a reflex corner, which is not yet built (step 3)",
+            "{n} charts meet at {} on the sheet's side: a slit or a reflex corner, which is not yet built",
             name(c, corner)
         )));
     }
@@ -1880,7 +1880,7 @@ struct Unfolded {
 }
 
 impl Unfolded {
-    /// Chart `c`'s copy with blocks reaching `reach` charts each way (S1, T1, S0, T0) where the
+    /// Chart `c`'s copy with blocks reaching `reach` charts each way where the
     /// charts go on.
     fn new(
         layout: &Layout,
@@ -2325,7 +2325,7 @@ fn chart_def(mesh: &TMesh, saved: Option<&[Vec<bool>; 2]>) -> ChartDef {
 impl TSpline {
     /// A T-spline atlas (module notes) from its charts, its joins, a bi-degree and the sheet-wide
     /// control points (homogeneous, in the order the points first appear). Refused, naming the
-    /// cause, unless every structural check of step 2 design §2.2 holds; star points, slits, rings
+    /// cause, unless every structural check (module notes) holds; star points, slits, rings
     /// that turn and closed sheets are refused as not yet built. One chart without joins is
     /// [`TSpline::from_homogeneous`]'s T-spline, bit for bit.
     pub fn from_charts(
@@ -2380,7 +2380,7 @@ impl TSpline {
         }
     }
 
-    /// Chart `chart`'s frame counts (S0, S1, T0, T1): 0 on a joined side.
+    /// Chart `chart`'s frame counts: 0 on a joined side.
     pub fn chart_frames(&self, chart: usize) -> Option<[usize; 4]> {
         self.chart_mesh(chart).map(|m| m.grid.frames)
     }
@@ -2464,7 +2464,7 @@ impl TSpline {
         let (mesh, ext) = atlas.chart(chart)?;
         let domain = grid_domain(&mesh.grid);
         let sides = sides_in(domain, s, t)?;
-        // A star square is its star face (design §4.1): evaluation and faces agree.
+        // A star square is its star face: evaluation and faces agree.
         if let Some(sums) = atlas.star.sums(chart, domain, s, t, n) {
             return Ok(sums);
         }
@@ -2494,8 +2494,9 @@ pub(super) fn sheet_faces(atlas: &Atlas, count: usize) -> SplineResult<Vec<Sheet
         }
         let rect = grid_domain(&mesh.grid);
         // Declared, not yet counted: the face's net is cut from the copy's one-tensor form, whose
-        // rounding has no counted bound yet (as for step 1's strips), so its `rounding` is `None`
-        // and an edge it shares takes the body's tolerance, not design §4.3's γ_K floor.
+        // rounding has no counted bound yet (as for the attachment's strips), so its `rounding` is
+        // `None`
+        // and an edge it shares takes the body's tolerance, not a γ_K floor of its own.
         let piece = restrict(&one.tensor_form()?.clamped()?, rect)?;
         let surface = NurbsSurface::from_homogeneous(piece.degree, piece.knots, piece.ctrl)
             .map_err(from_surface)?;

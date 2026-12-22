@@ -1,5 +1,5 @@
 [
-  {"note": "T-spline Surface step 2: Sides 5 makes a pentagon of five kites round one star point of valence 5. In the cage editor the star point is drawn with a ring round it, and a right-click on a square at it (chart 0's first square, [0.5, 0.5]) offers Split Round Star Point and Merge Round Star Point beside Split in Four. Finish closes the editor."},
+  {"note": "T-spline Surface: Sides 5 makes a pentagon of five kites round one star point of valence 5. In the cage editor the star point is drawn with a ring round it, and a right-click on a square at it (chart 0's first square, [0.5, 0.5]) offers Split Round Star Point and Merge Round Star Point beside Split in Four. Finish closes the editor."},
   {"call": "engine.execute", "params": {"command": "surface.tspline", "params": {"size": [120, 90], "spans": [3, 3], "sides": 5, "name": "Pentagon"}}},
   {"expect": {"query": {"command": "surface.tspline.net", "params": {"feature": "Pentagon"}, "path": ["stars", 0, "valence"], "value": 5}}},
   {"expect": {"query": {"command": "surface.tspline.net", "params": {"feature": "Pentagon"}, "path": ["stars", 1], "value": null}}},

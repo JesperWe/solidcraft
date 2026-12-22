@@ -14,7 +14,7 @@
 //! T-spline after it; the timeline is never reordered for the user.
 //!
 //! `surface.tspline.edge_order` gives one edge of an attached side's chain of edges its own
-//! continuity (per-edge orders, step 3 design §5.3): the side is then tangent along some edges and
+//! continuity (per-edge orders): the side is then tangent along some edges and
 //! only touching along others, eased from one order to the next over about one cage square. The
 //! edge is kept by its persistent name, as the chain's are; the side's own order takes the edge's
 //! away again. A side along sketch curves takes Touch only. The net lists every edge of the
@@ -28,7 +28,7 @@
 //! saves nothing), saves the cage as fitted after it, and a move refuses the points the
 //! attachment locks; the net shows that same fitted cage.
 //!
-//! A cage may have several charts (T-spline Surface step 2): its squares are named in their chart
+//! A cage may have several charts: its squares are named in their chart
 //! (`{chart, at}`, as the net lists them), and a side is a chart's side. A side of such a sheet is
 //! a run of chart sides between two corners of the sheet (a polygon's side is two kites' sides):
 //! attach, detach and continue take any chart side of it (`chart` beside `side`) and name it as it
@@ -40,7 +40,7 @@
 //! square in a star point's rings splits the rings round it, and the reply names that star point
 //! (`round_star`).
 //!
-//! `surface.tspline.fill` fills an opening (step 3 design §9.1): the picked edges' loop laid out as
+//! `surface.tspline.fill` fills an opening: the picked edges' loop laid out as
 //! a cage by the kernel, started smooth inside, met at each edge at its order and, with `join` (the
 //! default), sewn into their body, which keeps its name. It is checked by building it before the
 //! feature is added, so a refusal leaves the design as it was, in the kernel's words. A fill saves
@@ -54,7 +54,7 @@
 //! side's, or all of them. The cage keeps its layout and, once shaped, its points
 //! (`write_reordered`); an unshaped one takes the start of its new orders.
 //!
-//! `surface.tspline.replace` replaces a face (design §7, §9.1): the kernel lays a cage out on the
+//! `surface.tspline.replace` replaces a face: the kernel lays a cage out on the
 //! face's loops, fits it to the face and sews it back in its place; the reply adds how closely it
 //! follows the old face (`fit`). It is saved and edited as a fill is, always sewn in (its face kept
 //! by name in `sewn.face`), so `surface.tspline.join` refuses it.
@@ -386,7 +386,7 @@ fn write_fill(
 }
 
 /// Write `edited`, the cage of fill `fill` after an edit of its grid (a split, a merge, a weight
-/// change), into feature `f`, rebased (design §4.3): closed under its sides' rule, its absolute
+/// change), into feature `f`, rebased: closed under its sides' rule, its absolute
 /// points kept and its offsets taken from the start on the new grid, so the shape does not move.
 /// It is saved as fitted, as an attached cage is: the rim rows the edit added are fitted to the rim
 /// (the free points and their offsets are the rebase's). `besides` is what the edit did besides;
@@ -424,7 +424,7 @@ fn rebased(s: &mut Session, cmd: &str, f: &Found, fill: &Fill, edited: &Definiti
 
 /// `surface.tspline.edge_order` on a fill or a replacement: the edge at `edge`, every edge along
 /// `side`, or with neither all of them, met at `order`. The cage as built is rebased for the new
-/// orders (design §4.3) on its own layout: a shaped one keeps every free point where it is, one the
+/// orders on its own layout: a shaped one keeps every free point where it is, one the
 /// new orders hold is fitted to the edges (the reply counts those the user had placed); an unshaped
 /// one takes the new orders' start, as a fill made at them does. A change that changes nothing
 /// writes nothing.
@@ -917,7 +917,7 @@ fn reply(cmd: &str, f: &Found, definition: &Definition, besides: &Besides) -> Re
 }
 
 /// Write `definition` and `attached` into feature `f`: with a side attached, the cage as the
-/// kernel fits it to the chains (the saved cage keeps the last fit, design §1). `attached` is
+/// kernel fits it to the chains (the saved cage keeps the last fit). `attached` is
 /// written when `changed`; `besides` is what the edit did besides, for the reply.
 fn write_fitted(
     s: &mut Session,
@@ -1001,7 +1001,7 @@ fn fill_held(made: &TFilled<solidcraft_kernel::Body>) -> Vec<bool> {
     (0..made.cage.points.len()).map(|k| made.locked.get(k).copied().unwrap_or(true) || !made.free.get(k).copied().unwrap_or(false)).collect()
 }
 
-/// `surface.tspline.move_points` on a fill (design §4.3): the picks take the cage as built, a point
+/// `surface.tspline.move_points` on a fill: the picks take the cage as built, a point
 /// the rim locks is refused, and each moved free point's offset from the start changes by its
 /// move, saved with the cage. The rebuild then puts each free point at the start plus its offset.
 fn move_fill_points(s: &mut Session, cmd: &str, f: &Found, fill: &Fill, q: &MovePointsParams) -> Result<Value> {
@@ -1417,8 +1417,8 @@ fn band(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 /// `surface.tspline.detach`: untie an attached side. The cage keeps its points as the sheet shown
-/// is built from them, fitted to the chains as they are now, a thin band's lines included (the thin
-/// band design, Q6: the shape is kept exactly).
+/// is built from them, fitted to the chains as they are now, a thin band's lines included (the
+/// shape is kept exactly).
 fn detach(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "surface.tspline.detach";
     let q: DetachParams = serde_json::from_value(p.clone()).map_err(|e| bad(cmd, e.to_string()))?;
@@ -1431,8 +1431,7 @@ fn detach(s: &mut Session, p: &Value) -> Result<Value> {
     // Fitted with every side still attached: the saved cage keeps only the last edit's fit, and a
     // chain may have moved since. A sheet that does not build keeps the saved cage, so a broken
     // attachment can still be detached.
-    // The cage the sheet is built from, thin bands' lines included, so the shape is kept exactly
-    // (the thin band design, Q6).
+    // The cage the sheet is built from, thin bands' lines included, so the shape is kept exactly.
     let definition = build(s, cmd, &f, &f.definition, &f.attached)
         .and_then(|made| f.definition.fitted(made.banded).map_err(|e| bad(cmd, e.to_string())))
         .unwrap_or_else(|_| f.definition.clone());
@@ -1505,7 +1504,7 @@ fn edge_order(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// The body whose edges the fill's picks `edges` (in the active component's frame) lie on, as that
 /// component sees the model `shown`: the one body with an edge at every pick. Picks on edges of
-/// several bodies are refused (design D13), as are picks on no body's edge.
+/// several bodies are refused, as are picks on no body's edge.
 fn rim_body(shown: &solidcraft_doc::ModelState, edges: &[Vec3], cmd: &str) -> Result<String> {
     let mut owners: Vec<String> = Vec::new();
     for &at in edges {
@@ -1563,7 +1562,7 @@ fn fill(s: &mut Session, p: &Value) -> Result<Value> {
     if !DEGREES.contains(&degree) {
         return Err(bad(cmd, "`degree` must be 1 or 3"));
     }
-    // Tangent by default (design D4); a linear cage meets its rim at Touch only.
+    // Tangent by default; a linear cage meets its rim at Touch only.
     let order = match p.get("order") {
         None | Some(Value::Null) => {
             if degree == 1 {
@@ -1684,7 +1683,7 @@ fn face_body(shown: &solidcraft_doc::ModelState, at: Vec3, cmd: &str) -> Result<
     }
 }
 
-/// `surface.tspline.replace`: replace the face at `face` with a T-spline Surface (design §7),
+/// `surface.tspline.replace`: replace the face at `face` with a T-spline Surface,
 /// laid out on its loops, fitted to it, met at its edges and sewn back in its place. Every
 /// parameter is checked, and the replacement built, before the feature is added: a refusal leaves
 /// the design as it was.
@@ -1699,7 +1698,7 @@ fn replace(s: &mut Session, p: &Value) -> Result<Value> {
     if !DEGREES.contains(&degree) {
         return Err(bad(cmd, "`degree` must be 1 or 3"));
     }
-    // As the old face met its neighbours by default (design D7); a linear cage at Touch only.
+    // As the old face met its neighbours by default; a linear cage at Touch only.
     let order = match p.get("order") {
         None | Some(Value::Null) => (degree == 1).then_some(Continuity::G0),
         v => Some(crate::params::continuity(cmd, v, "`order`", Construction::TsplineAttach)?),
@@ -1758,7 +1757,7 @@ fn mark_class(word: &str) -> Option<MarkClass> {
 
 /// `surface.tspline.mark`: add a mark on a fill's rim where there is none, change the one there,
 /// take it away (`none`), or move it (`to`; a layout's own turn moved becomes a mark). A mark changes the layout, so the fill is laid out again from its rim, its
-/// cage the new start: shaping it had is lost (design D6), as filling the opening again loses it.
+/// cage the new start: shaping it had is lost, as filling the opening again loses it.
 fn mark(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "surface.tspline.mark";
     let q: MarkParams = serde_json::from_value(p.clone()).map_err(|e| bad(cmd, e.to_string()))?;
@@ -1825,8 +1824,8 @@ fn mark(s: &mut Session, p: &Value) -> Result<Value> {
     write_fill(s, cmd, &f, &definition, &start, None, &Besides::default())
 }
 
-/// `surface.tspline.join`: sew a fill into the body of its rim, or keep it a sheet of its own
-/// (design §8). The body takes the sewn body's place under its name, or gets its opening back.
+/// `surface.tspline.join`: sew a fill into the body of its rim, or keep it a sheet of its own.
+/// The body takes the sewn body's place under its name, or gets its opening back.
 /// Asking for what the fill already is changes nothing.
 fn join(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "surface.tspline.join";

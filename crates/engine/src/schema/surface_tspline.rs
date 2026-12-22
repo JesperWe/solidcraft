@@ -10,7 +10,7 @@
 //! `surface.tspline.weight_range` reads the factors those weights may take
 //! ([`TsplineWeightRange`]).
 //!
-//! A cage may have several charts (T-spline Surface step 2): a square is then named in its chart,
+//! A cage may have several charts: a square is then named in its chart,
 //! `{chart, at}`, as `surface.tspline.net` lists it, and a plain `[s, t]` is chart 0's. Where 3, or
 //! 5 and more, charts meet the cage has a star point: `surface.tspline` makes one with `sides`, the
 //! net lists them (`stars`) and the sheet's sides (`sides`), and a split reply names the star
@@ -19,7 +19,7 @@
 //! `side`, and name it as it is saved, by the run's lowest chart (the reply's `side`, a net side's
 //! `run`).
 //!
-//! `surface.tspline.fill` fills an opening (T-spline Surface step 3): a cage laid out for one
+//! `surface.tspline.fill` fills an opening: a cage laid out for one
 //! closed loop of a body's edges, started smooth inside it and met at each edge, by default sewn
 //! into the body. It returns `add_feature`'s reply with the layout and how each side meets the rim
 //! ([`TsplineFillResult`]). `surface.tspline.join` sews a fill into its body or takes it out

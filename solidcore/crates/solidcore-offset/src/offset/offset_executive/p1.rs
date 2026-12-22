@@ -1410,7 +1410,7 @@ impl OffsetExecutive {
         // a margin made an extension thinner than the face's own snapping, whose joint a face
         // then strayed past by rounding: the shell of the offset sheet, whose offset of that
         // face drops the extension, met a face domain 3.3e-12 past its surface's end, and its
-        // edge curves came out with spans that thin (the owner's pipe-e2e.sc, 2026-12-20).
+        // edge curves came out with spans that thin.
         let margin = if margin < self.approximation_tol_3d {
             0.0
         } else {
@@ -1503,7 +1503,7 @@ impl OffsetExecutive {
     /// thicken moved back by half, copied into the shell after the shell's offsets were
     /// replaced, whose implicit offsets the body's writer otherwise certifies again at every
     /// export, within half the face's tolerance, and fits densely where that net is refused or
-    /// has a `C0` knot (the owner's `pipe-e2e.sc`: minutes, then no fit within 5e-6).
+    /// has a `C0` knot (minutes on a sheet of a few dozen star faces, then no fit within 5e-6).
     ///
     /// # Errors
     ///
@@ -1537,7 +1537,7 @@ impl OffsetExecutive {
             // a finished body is not shrunk (its other faces and trims stay), but the sliver
             // sides of its implicit offsets' surfaces are cut off before their nets are made
             // (`cut_net_slivers`): the symmetric thicken's back skin, whose cap faces kept an
-            // extension of rounding size and gave a net a span 1.19e-6 wide (pipe-e2e.sc)
+            // extension of rounding size and gave a net a span 1.19e-6 wide
             let mut implicit = Vec::new();
             for f in bp1::faces(brep, None)? {
                 if matches!(

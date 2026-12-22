@@ -1,6 +1,6 @@
 //! A T-spline sheet's keyed faces (`solidcore_nurbs::tspline::sheet`) as one record: the one
-//! assembly every T-spline sheet goes through, plain or attached (T-spline Surface, step 2 design
-//! §4.4), which the kernel adapter makes its sheet bodies of and Fill sews (step 3 design §6).
+//! assembly every T-spline sheet goes through, plain or attached, which the kernel adapter makes
+//! its sheet bodies of and Fill sews.
 //!
 //! Vertices by point key, edges by their two point keys and their line (two pieces with the same
 //! ends on different lines are two edges), each edge's curve cut from the first face that meets it

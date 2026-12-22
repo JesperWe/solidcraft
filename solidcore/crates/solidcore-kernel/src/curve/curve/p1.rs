@@ -603,7 +603,7 @@ impl Curve {
         // its neighbour (at the curve's end, the break before the end), whose accuracy is
         // tested as any span's. Kept, its Hermite piece had a triple knot at each end and four
         // coincident control points: a face domain 3.3e-12 past its surface's end gave an iso
-        // curve's fit a break that far before the end (the owner's pipe-e2e.sc, 2026-12-20).
+        // curve's fit a break that far before the end.
         let merged = if self.dim() == 3 {
             let range = (last - first).abs();
             resolvable_breaks(k, self, breaks, approx_tol_3d / 100.0, range / FIT_MIN_STEP)?
@@ -2904,8 +2904,8 @@ mod tests {
     }
 
     /// A break a rounding hair (3e-12) beside the curve's end or start, as a face domain 3.3e-12
-    /// past its surface's end put at the end of an iso curve's breaks (the owner's pipe-e2e.sc,
-    /// 2026-12-20): the fit's pieces are cubic Hermite spans with a triple knot at each break,
+    /// past its surface's end put at the end of an iso curve's breaks: the fit's pieces are cubic
+    /// Hermite spans with a triple knot at each break,
     /// so kept, that break made a span 3e-12 wide whose four control points coincide (the
     /// check's cusp and repeated control points). Its span lies within a hundredth of the
     /// tolerance of its start, so the break goes: the fit spans the curve's own ends, its

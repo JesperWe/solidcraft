@@ -23,7 +23,7 @@
 //! `dt/ds = 4 tan(Δ/4) / ((1 + x^2) Δ)` and `d²t/ds² = -16 tan²(Δ/4) x / ((1 + x^2)^2 Δ^2)`.
 //!
 //! **Which way the side runs** ([`runs_with_chain`]): the pairing of the side's ends with the
-//! chain's ends whose distances add up to less (design §3.3).
+//! chain's ends whose distances add up to less.
 //!
 //! **A piece's end on a knot** ([`onto_knot`]). A side's piece ends at a parameter of its
 //! curve that is read from the record or mapped onto the curve: an edge's interval from a split
@@ -39,22 +39,22 @@
 //! bit for bit.
 //!
 //! **Where the vertices fall** ([`split_points`]): proportional to arc length along the side's
-//! range, each edge then an affine change of parameter of its piece (design §3.3). The lengths
+//! range, each edge then an affine change of parameter of its piece. The lengths
 //! need only be close: the faces are exact whatever the split. With stops
-//! ([`split_points_pinned`]; T-spline Surface step 3 design §5.4) some vertices are pinned to given
+//! ([`split_points_pinned`]) some vertices are pinned to given
 //! parameters of the side and arc length is proportional between consecutive stops.
 //!
-//! **Which way a side runs round a closed chain** ([`runs_with_cycle`]; step 3 design §5.1): a
+//! **Which way a side runs round a closed chain** ([`runs_with_cycle`]): a
 //! closed chain has no ends to pair, its start being the side's anchor; the chain's points at
 //! eighths of each edge are paired with the side's points where the split puts them, once for
 //! each way round, and the way whose distances add up to less is taken, as [`runs_with_chain`]
-//! pairs ends. Its check is the loops' turning ([`cycles_turn_alike`], design §2.3's vector area):
+//! pairs ends. Its check is the loops' turning ([`cycles_turn_alike`], by vector area):
 //! the side's and the chain's sampled loops have vector areas `A = ½ Σ (p_i − p_0) × (p_(i+1) − p_0)`
 //! whose dot product is positive when they go round the same way. Either can be fooled by a side
 //! far from its loop or turned against it, in different ways, so the caller refuses where they
 //! disagree.
 //!
-//! **Picked curves in order** ([`curve_order`]; attach to curves, design Part 1 §5.1). Curves a
+//! **Picked curves in order** ([`curve_order`]). Curves a
 //! user picks one by one, in any order and either way round, are put end to end: two curves'
 //! ends meet when they are within the chain's tolerance (the sketch's own joins, which a solve
 //! leaves within rounding). Each end meets at most one other curve's end; the chain is walked from
@@ -272,7 +272,7 @@ fn euclidean(p: CPoint) -> Option<Vec3> {
 
 /// Whether a side runs along a chain: its start `side[0]` paired with the chain's start
 /// `chain[0]` and its end with the chain's end, when those distances add up to no more than the
-/// crossed pairing's (design §3.3).
+/// crossed pairing's.
 #[must_use]
 pub fn runs_with_chain(side: [Vec3; 2], chain: [Vec3; 2]) -> bool {
     let [p0, p1] = side;

@@ -1,6 +1,7 @@
-//! Attached sides of an atlas (T-spline Surface, step 2 design §7, milestone M3): a side of the
+//! Attached sides of an atlas: a side of the
 //! sheet is a *run* of chart sides between two sheet corners, through the straight points where
-//! two charts meet on the sheet's side. What step 1 does along one chart's side (the band rule,
+//! two charts meet on the sheet's side. What the `attach` module does along one chart's side (the
+//! band rule,
 //! the fit, the locked rows, the free row, the pieces) is read here along the whole run.
 //!
 //! # Runs
@@ -13,10 +14,10 @@
 //! run ends. A run is named by its part in its lowest chart (the lowest side on a tie): any part
 //! of a run names the same run, so an attachment saved as `(chart, side)` is normalised to it. A
 //! side that comes back to itself goes round a ring of charts with no sheet corner: it is a closed
-//! run ([`SheetRun::closed`], T-spline Surface step 3, the `loops` module notes), from its anchor,
+//! run ([`SheetRun::closed`], the `loops` module notes), from its anchor,
 //! where its named part starts, round to the anchor. A run whose two ends are one sheet corner of
 //! one chart, both of its sides there being parts of the run, meets itself
-//! ([`SheetRun::meets_itself`], step 3 design §5.2): it is an open run, fitted once, its last
+//! ([`SheetRun::meets_itself`]): it is an open run, fitted once, its last
 //! columns written last.
 //!
 //! **The run's parameter `u`.** On the named part it is the chart's own value along the side,
@@ -26,50 +27,53 @@
 //! exactly. Away from the anchors the map rounds, so a quantity is computed once in one of the two
 //! parameters and carried, never mapped there and back where its bits matter.
 //!
-//! # The band rule on a run (design §7, (B1) and (B2))
+//! # The band rule on a run
 //!
-//! Step 1's rule (the `attach` module notes) asks that over the first span next to the side the
-//! sheet be one tensor B-spline whose rows are cage rows. On a run it is checked part by part, on
-//! the part's chart's extended chart (the `atlas` module notes), where rays run on through joins by
-//! knot intervals and through star points by even steps: a planar T-spline whose surface over the
-//! chart's domain, star squares aside, is the sheet's. The part's side is a sheet side of its
+//! The one-chart rule (the `attach` module notes) asks that over the first span next to the side
+//! the sheet be one tensor B-spline whose rows are cage rows. On a run it is checked part by part,
+//! on the part's chart's extended chart (the `atlas` module notes), where rays run on through joins
+//! by knot intervals and through star points by even steps: a planar T-spline whose surface over
+//! the chart's domain, star squares aside, is the sheet's. The part's side is a sheet side of its
 //! chart, so nothing is unfolded beyond it: the copy's outermost lines there are the chart's frame,
 //! and the copy's side goes on along the run into the neighbours unfolded beside the chart. Over
 //! the part's strip (the chart's domain along the side by its first span across), every blending
 //! function of the copy that meets it in an area must be anchored on rows `0..=p` at a column of
 //! the edge row, be no stand-in, have as knots along the window of the copy side's padded knot
-//! vector at its column (B2, along) and knots across that are one vector per row (B2, across); and
-//! each anchor on rows `0..=p` at a column whose functions reach the part must be a cage point
-//! (B1). That is step 1's `strip` kept to the functions that shape the part, compared exactly in the
+//! vector at its column (along) and knots across that are one vector per row (across); and
+//! each anchor on rows `0..=p` at a column whose functions reach the part must be a cage point.
+//! That is the one-chart `strip` kept to the functions that shape the part, compared exactly in the
 //! copy's own values; then over the part's strip the sheet is `Σ_a N_a(u) Σ_c R_c(x) P_ac`. All
 //! parts' copies read one knot interval per line class through the joins, so the run's knot vector
 //! `U` (the edge row's values in `u`, padded at the run's two ends, which are sheet corners with
 //! frames) is each copy's along its part in exact arithmetic. Rule (Z) keeps star squares out of
 //! every strip and corner face, and at `D ≥ 2` the anchors in a star point's rings read even knots,
-//! so the check holds there as anywhere (design §7, the reviewer's derivation); stand-ins meet a
+//! so the check holds there as anywhere (the reviewer's derivation); stand-ins meet a
 //! chart only in its star square.
 //!
 //! **The attach rule on a run** ([`TSpline::attach_rule_report`]) closes a cage that is not
-//! analysis-suitable first ([`TSpline::closed_to_suitable_report`], its ring splits counted first,
-//! design §6.4 and D8), then checks the band on every part and step 1's spacing between attached sides
+//! analysis-suitable first ([`TSpline::closed_to_suitable_report`], its ring splits counted first),
+//! then checks the band on every part and the one-chart spacing between attached sides
 //! that share no corner, read on their rows' sheet-wide points so it holds through joins too (two
 //! runs in different charts can come as close through a thin chart as opposite sides of one). Where
-//! they do not hold, it makes them as step 1 does, by refinement (knot insertion: the surface stays):
+//! they do not hold, it makes them as the one-chart rule does, by refinement (knot insertion: the
+//! surface stays):
 //! the rows to the depth `p + h + 1` that are not complete lines of a part's chart are cut across it
 //! (and, where the chart is shallower, the rows of the chart beyond its far side), the part's
 //! columns that meet the band are cut out to the frame, and the spacing cuts are walked straight
 //! across the charts from one side to the other; then [`TSpline::refine_report`] refines the atlas,
 //! carrying each cut across the joins it reaches, splitting rings first where a cut would cross a
-//! cluster (D8, counted before anything changes and reported in `round_star`), and closing what its
+//! cluster (counted before anything changes and reported in `round_star`), and closing what its
 //! T-junctions make. The rounds repeat until no cut is needed, and the band is then checked on every
 //! part as above.
 //!
 //! # The fit on a run
 //!
-//! The fit is step 1's (the `attach` module notes, The fit) on the run's strip: `U` along; the
+//! The fit is the one-chart fit (the `attach` module notes, The fit) on the run's strip: `U` along;
+//! the
 //! columns the edge row's points in run order (a join's once); each column's rows `0..=p` the
 //! sheet-wide points the copy has there; each point's cross function from its own knots, read on
-//! its part's copy. Jets are given in the named part's own cross parameter, as step 1 gives them in
+//! its part's copy. Jets are given in the named part's own cross parameter, as the one-chart fit
+//! gives them in
 //! its side's own. A part whose side is high where the named part's is low (or the other way) has
 //! its cross parameter the other way round: with `x_part = τ_p + ε_p δ` and `x_named = τ_n + ε_n δ`
 //! for the depth `δ` (`ε = −1` at a high side), `d/dx_named = ε_p ε_n d/dx_part`, so a cross
@@ -79,15 +83,16 @@
 //!
 //! Two attached runs that meet at a sheet corner both fit the points where their rows cross. The
 //! sides are fitted one after the other in a fixed order (order descending, then the named part's
-//! S sides before T sides, then by name), so the result is deterministic. Step 1's tie rule (the T
+//! S sides before T sides, then by name), so the result is deterministic. The one-chart tie rule
+//! (the T
 //! side wins) cannot hold at every corner of an atlas: round an n-gon every run is a T side at one
 //! of its corners and an S side at the other, so the cage's winner at a corner may differ from
-//! the kernel's `corner_block`'s. The cage only has to be close; the faces are exact either way
-//! (step 1 design §4.2, §5).
+//! the kernel's `corner_block`'s. The cage only has to be close; the faces are exact either way.
 //!
 //! # Pieces and faces
 //!
-//! [`TSpline::attached_pieces_on`] cuts each chart as step 1 cuts its one chart: strips along its
+//! [`TSpline::attached_pieces_on`] cuts each chart as [`TSpline::attached_pieces`] cuts its one:
+//! strips along its
 //! attached sides, corner faces where two of them meet (a sheet corner lies in one chart), and the
 //! rest less its star squares (the `star_atlas` module notes, Faces), each from the chart's
 //! extended chart's one-tensor form cut to its rectangle. A run's split points (its chain's
@@ -99,7 +104,7 @@
 //! one face). [`TSpline::keyed_chart_faces`] keys such a list sheet-wide as the atlas's own faces are,
 //! its star faces added: cage points by their classes, other corners by keys shared through the
 //! joins, and a face side on no cage line (a strip's cut at a chain vertex) on a line of its own,
-//! `(chart, direction, value)` (design §4.4, rev 3 F).
+//! `(chart, direction, value)`.
 //!
 //! Not upstream. Deviations: the corner tie as said above;
 //! spacing cuts are found by a straight walk across the charts, and two sides too close by any
@@ -239,7 +244,7 @@ impl SheetRun {
             .find(|p| p.chart == chart && p.side == side)
     }
 
-    /// Whether the run's two ends are one sheet corner (step 3 design §5.2): each end's side across
+    /// Whether the run's two ends are one sheet corner: each end's side across
     /// is a part of the run, so it goes from that corner round to it. Not a closed run.
     pub fn meets_itself(&self) -> bool {
         let [(c0, y0), (c1, y1)] = self.ends;
@@ -248,7 +253,8 @@ impl SheetRun {
 }
 
 /// One chart's rectangles of an attached sheet ([`TSpline::attached_pieces_on`]), each in the
-/// chart's own parameters: step 1's [`super::Pieces`], the rest cut round the chart's star squares.
+/// chart's own parameters: the one-chart [`super::Pieces`], the rest cut round the chart's star
+/// squares.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ChartPieces {
     /// The chart.
@@ -266,8 +272,8 @@ pub struct ChartPieces {
 /// per station of [`TSpline::side_stations_on`], across in the named part's own parameter.
 pub type RunFit<'a> = (usize, Side, usize, &'a [[[f64; 3]; 3]]);
 
-/// One run's fit with an order per piece for [`TSpline::fit_sides_pieces_on`] (T-spline Surface,
-/// step 3 design §5.3): the chart and side of its name, its pieces `(interval of the run's
+/// One run's fit with an order per piece for [`TSpline::fit_sides_pieces_on`] : the chart and side
+/// of its name, its pieces `(interval of the run's
 /// parameter, order)`, and one Cartesian jet per station of [`TSpline::side_stations_on`].
 pub type RunFitPieces<'a> = (usize, Side, &'a [PieceOrder], &'a [[[f64; 3]; 3]]);
 
@@ -506,7 +512,8 @@ impl TSpline {
         })
     }
 
-    /// The runs of `sides` (`(chart, side, order)`) with their orders, after step 1's checks: a run
+    /// The runs of `sides` (`(chart, side, order)`) with their orders, after the one-chart checks:
+    /// a run
     /// attached twice, an order above G2, G1 or G2 on a linear cage, a degree across other than 1
     /// or 3.
     fn runs_of(&self, sides: &[(usize, Side, usize)]) -> SplineResult<Vec<(SheetRun, usize)>> {
@@ -618,7 +625,7 @@ impl TSpline {
         Ok((padded(&values, p), p))
     }
 
-    /// The run's strip, after (B1) and (B2) on every part (module notes, The fit).
+    /// The run's strip, after and on every part (module notes, The fit).
     fn run_strip(&self, run: &SheetRun) -> SplineResult<RunStrip> {
         let atlas = self.atlas.as_deref().ok_or_else(lost)?;
         for part in &run.parts {
@@ -679,12 +686,12 @@ impl TSpline {
         })
     }
 
-    /// Step 1's attach rule along whole runs (module notes, The band rule on a run): `sides` are
+    /// The attach rule along whole runs (module notes, The band rule on a run): `sides` are
     /// `(chart, side, order)`, a side named by any part of its run. A cage that is not
     /// analysis-suitable is closed first ([`TSpline::closed_to_suitable_report`]), the report naming
     /// the star points of the ring splits that closure made and the lines it added; then every run
     /// keep the band and the sides their spacing, which refinement across the charts makes where
-    /// they do not (module notes), the report naming the star points of D8's ring splits for its
+    /// they do not (module notes), the report naming the star points of the ring splits for its
     /// cuts too and the lines its closures added. On a
     /// T-spline of one chart (every chart 0) this is [`TSpline::attach_rule_closed`], with no ring
     /// splits.
@@ -759,7 +766,7 @@ impl TSpline {
         ))
     }
 
-    /// Step 1's tensor cuts along whole runs (the `attach` module notes, The rule), each chart's in
+    /// The tensor cuts along whole runs (the `attach` module notes, The rule), each chart's in
     /// its own values, the rows first: in each part's chart the rows to the depth `p + h + 1` that
     /// are not complete lines of it, cut across the whole chart (the cut's carries take them on
     /// across the joins along the run), and where the chart is shallower than that, the rows of the
@@ -816,14 +823,14 @@ impl TSpline {
         Ok(rows)
     }
 
-    /// Step 1's spacing cuts between attached runs that share no corner and come too close
+    /// The spacing cuts between attached runs that share no corner and come too close
     /// ([`TSpline::check_spacing`]'s test), for the first such pair: walked straight across from a
     /// part of one, chart by chart through the joins, to the other's edge row, the missing lines
     /// added in the spans between, each to the span whose pieces are longest (the first on a tie),
     /// each span cut evenly (the `attach` module notes). None when every pair keeps its spacing, or
     /// no straight walk joins a pair that does not (which [`TSpline::check_spacing`] then refuses).
     /// A star point between two sides stands 2 squares from each, so 4 lines lie between their edge
-    /// rows and no spacing cut is made (design §6.2).
+    /// rows and no spacing cut is made.
     fn spacing_cuts_on(&self, runs: &[(SheetRun, usize)]) -> SplineResult<Vec<(usize, Cut)>> {
         let atlas = self.atlas.as_deref().ok_or_else(lost)?;
         for (i, (a, ka)) in runs.iter().enumerate() {
@@ -880,7 +887,7 @@ impl TSpline {
     }
 
     /// Attached runs that share no sheet corner keep their locked rows and their strips apart,
-    /// through any joins between them (the `attach` module notes, step 1's spacing): with `d` the
+    /// through any joins between them (the `attach` module notes, spacing): with `d` the
     /// inner rows a side locks (1 at G2, else 0) and `L` the lines between the two edge rows,
     /// `L ≥ max(1, d_a + d_b)`. Read on the points: `a`'s rows to the depth `h + d_a` and `b`'s to
     /// `h + d_b` share no point exactly when `d_a + d_b ≤ L`, and `a`'s to `h + 1` and `b`'s to `h`
@@ -1048,8 +1055,8 @@ impl TSpline {
         TSpline::from_charts(self.degree, &self.chart_defs(), self.joins(), ctrl)
     }
 
-    /// [`TSpline::fit_sides_on`] with an order per piece of each run (T-spline Surface, step 3
-    /// design §5.3, per-edge orders): `(chart, side, pieces, jets)`, `pieces` the run's pieces in
+    /// [`TSpline::fit_sides_on`] with an order per piece of each run (per-edge orders): `(chart,
+    /// side, pieces, jets)`, `pieces` the run's pieces in
     /// its parameter with their orders. Each column is fitted to its lock depth, the highest order
     /// of the pieces its function's support meets; a station's jet rows above the order of the
     /// piece it lies on (the highest of those that hold it) are not read: the cage's own rows there
@@ -1133,8 +1140,8 @@ impl TSpline {
         TSpline::from_charts(self.degree, &self.chart_defs(), self.joins(), ctrl)
     }
 
-    /// [`TSpline::try_locked_on`] with an order per piece of each run (`(chart, side, pieces)`;
-    /// step 3 design §5.3): a run whose pieces share one order locks as [`TSpline::locked_on`]
+    /// [`TSpline::try_locked_on`] with an order per piece of each run (`(chart, side, pieces)`): a
+    /// run whose pieces share one order locks as [`TSpline::locked_on`]
     /// locks it; any other its frame and edge rows along its whole length, and its first inner row
     /// at the columns of lock depth 2 (those whose function's support meets a G2 piece), as its
     /// fit sets them ([`TSpline::fit_sides_pieces_on`]).
@@ -1511,7 +1518,7 @@ impl TSpline {
     }
 
     /// The sheet with the attached `sides` (`(chart, side, order)`) cut into its faces' rectangles
-    /// chart by chart (module notes, Pieces and faces): on every chart step 1's strips, corner faces
+    /// chart by chart (module notes, Pieces and faces): on every chart the strips, corner faces
     /// and the rest, the rest less its star squares, each from the chart's extended chart's
     /// one-tensor form. `splits` are per part of an attached run (its chart and side) the chain's
     /// vertices in that chart's own values, the values its strip is cut at: the caller maps each
@@ -1591,7 +1598,7 @@ impl TSpline {
     }
 }
 
-/// (B1) and (B2) on one part, read on its chart's extended chart (module notes, The band rule
+/// and on one part, read on its chart's extended chart (module notes, The band rule
 /// on a run).
 fn check_part(atlas: &Atlas, part: &RunPart) -> SplineResult<()> {
     let (mesh, e) = atlas.chart(part.chart)?;

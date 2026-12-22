@@ -3,17 +3,17 @@
 //! joints (each face's offset certified, as thickening asks), a chain across a crease whose strips share
 //! their column (G1 exact on each side: the planes share the free row's direction), a corner face
 //! split at a chain vertex inside it with every two faces meeting along their common side, a
-//! compatible corner of two attached sides holding both orders up to and at the corner (M2),
+//! compatible corner of two attached sides holding both orders up to and at the corner,
 //! and the refusals of a closed chain and of a sheet wrapping a convex corner (naming the
-//! corner). On sheets of several charts (step 2, M3): a polygon's side across its join (S14), a
+//! corner). On sheets of several charts: a polygon's side across its join, a
 //! chain vertex on the join, a compatible corner at a polygon's vertex, and G2 next to a star
-//! point, C2 onto its faces (S13). For filled sheets (step 3): a ring's closed side round a circle,
+//! point, C2 onto its faces. For filled sheets: a ring's closed side round a circle,
 //! its wrap pair one curve, and a stop pinning a chain vertex to a join. A side tied to sketch
-//! curves at Touch beside a Tangent edge side, and its refusal at Tangent (attach to curves, T1).
-//! A hexagon's side to either half of a pipe split along its length, at G0, G1 and G2 (the
-//! owner's report: the halves mirror in shape, not in parametrisation), and with the next side
+//! curves at Touch beside a Tangent edge side, and its refusal at Tangent.
+//! A pentagon's side to either half of a tube split along its length, at G0, G1 and G2 (the halves
+//! mirror in shape, not in parametrisation), and with the next side
 //! tied at its corner too, every face the attachment raised thickening (the corner face's degree).
-//! Per-edge orders (step 3): a side at Touch then Curvature, beside a Tangent side at their corner.
+//! Per-edge orders: a side at Touch then Curvature, beside a Tangent side at their corner.
 
 // Test oracles: closed forms and measures of the result, not ops geometry.
 #![allow(clippy::disallowed_methods)]
@@ -396,7 +396,7 @@ fn a_closed_chain_and_a_wrap_round_a_convex_corner_are_refused() {
         "a closed chain: {refused:?}"
     );
     // T0 on the top front edge and S0 on the top left edge, both tangent: at their corner the
-    // sheet would have to wrap round the box's convex corner (D3)
+    // sheet would have to wrap round the box's convex corner
     let (e3, r3) = edge_between(&rec, [0.0, 0.0, 0.0], [0.0, -10.0, 0.0]);
     let tie = |side: Side, chain: Vec<(usize, bool)>| Tie {
         side,
@@ -555,7 +555,7 @@ fn a_corner_split_at_a_chain_vertex_meets_its_neighbours() {
     }
 }
 
-/// Per-edge orders (step 3 design §5.3, F10): the box [0, 10] x [-5, 0] x [-10, 0], side T0 tied
+/// Per-edge orders: the box [0, 10] x [-5, 0] x [-10, 0], side T0 tied
 /// to the top's short left edge at Touch and then its front edge at Curvature (pinned to the
 /// front), side S0 down the back left edge at Tangent (pinned to the back), so the corner they
 /// share is Touch meeting Tangent and T0's order drops from G2 to G0 at (0, 0, 0), a third of the
@@ -679,12 +679,12 @@ fn notched() -> Brep {
 /// its edge along y, both continuing the top face: the corner the two sides share is
 /// compatible (one plane on both sides), so at G1 and at G2 both seams are exact, every corner
 /// face holds both orders to rounding, and each side reports the corner held fully. So with each
-/// side spread, both thin (at the least and at the most band) and one of each (thin band
-/// design, B2): the corner's targets are planned on the saved cage, so the corner face is the
+/// side spread, both thin (at the least and at the most band) and one of each: the corner's
+/// targets are planned on the saved cage, so the corner face is the
 /// band's (its far sides at the band's first line, `f / (k + 1)` of the cell, 1 here), no face is
 /// thinner than the least band's first span, and the corner holds as without the band. The saved
 /// cage keeps no band line and locks a thin side's frame and edge rows only (its first inner row
-/// is free at G2, as at G1); the band's inner edge, where the sheet is the flat saved cage's (B1),
+/// is free at G2, as at G1); the band's inner edge, where the sheet is the flat saved cage's,
 /// lies `f` cells of 2.5 mm from the side, and the flat band reports no radius below 10⁶ mm (the
 /// faces lie in z = 10 to 10⁻⁹ over spans of 0.25 mm and more, so their second derivatives' normal
 /// parts are at most about 10⁻⁸). With no band given, a side is spread at every order.
@@ -808,7 +808,7 @@ fn a_compatible_corner_holds_both_sides_orders_up_to_and_at_the_corner() {
     }
 }
 
-// ---- sides of a sheet of several charts (step 2 design §7, milestone M3; S13, S14) ----------
+// ---- sides of a sheet of several charts ----------
 
 /// The odd `n`-gon start of `spans` spans per kite inside the 20 × 20 circle, and its bottom side,
 /// from vertex `k = (n − 1)/2` to vertex `k + 1` (along x): the chart of that side's name (kite
@@ -896,7 +896,7 @@ fn assert_join_column(a: &SheetFace, b: &SheetFace) {
     }
 }
 
-/// S14: a pentagon's side attached across its join at G0, G1 and G2 to a box's top edge (X2, a
+/// A pentagon's side attached across its join at G0, G1 and G2 to a box's top edge (a
 /// plane): one chain, one edge; the join (u = 0) is a cage knot of the run; the strips of the two
 /// kites share their column bit for bit; the side passes through the middle of the edge at the
 /// join, the spoke's end; the order holds exactly; every edge has its two faces; and from G1 up the
@@ -975,7 +975,7 @@ fn crease_tie(rec: &Brep, start: [f64; 3], vertex: [f64; 3], depth: f64) -> Tie<
     }
 }
 
-/// S14 with step 1's C10, the crease on the join: the bottom side on the top edge of the box
+/// A crease on the join: the bottom side on the top edge of the box
 /// `[0, 4] × [y₀ − 10, y₀] × [−4, 0]`, from `x = 4` to `x = 0`, then down its edge at `x = 0`. The
 /// two edges have one length (4, exactly), so their arc lengths are one number and the vertex
 /// falls at half the run, `u = −2 + 4 · ½ = 0`: the join. One strip per kite, sharing their column
@@ -987,7 +987,7 @@ fn crease_tie(rec: &Brep, start: [f64; 3], vertex: [f64; 3], depth: f64) -> Tie<
 /// M_{c+1}`; at the join (`u = 0`) that is `M_{c+1}`, the bottom side's middle, along `−y`: the
 /// free row leaves along `+y`, which lies in both the top (`z = 0`) and the wall (`x = 0`). One
 /// cross vector at the vertex lies in both tangent planes, so G1 holds on each side up to it and
-/// nothing fades (as in step 1's C10).
+/// nothing fades (as on a cage of one chart).
 #[test]
 fn a_chain_vertex_on_the_join_holds_g1_on_each_side() {
     crate::test_corpus::rig_fixes();
@@ -1018,20 +1018,19 @@ fn a_chain_vertex_on_the_join_holds_g1_on_each_side() {
     assert!(out.flips.iter().all(|f| f.pinned && f.chart == chart));
 }
 
-/// S14 with step 1's C10, the crease inside a kite: the bottom side along the box's top edge from
+/// A crease inside a kite: the bottom side along the box's top edge from
 /// vertex `k + 1` (the run's start) to vertex `k`, then down the box's left edge, half as long, so
 /// the chain's vertex falls inside kite `k − 1`'s part, at two thirds of the run (`s = 2/3`): one
 /// strip in kite `k` and two in kite `k − 1`, the two kites' strips sharing their column at the join
 /// bit for bit.
-///
-/// Why G1 fades at the vertex (as step 1's `targets` crease case does where the planes share no
+/// Why G1 fades at the vertex (as the kernel's `targets` crease case does where the planes share no
 /// leaving direction): across kite `k − 1`'s side the free row leaves along `−∂/∂v = −(u (V_k −
 /// M_{k−1}) + (1 − u) M_k)` (the kite map above, `u = s/2 = 1/3`), which turns from `+y` at the
 /// join towards the pentagon's next side. With the circle's radius 10, `V_k − M_{k−1} ≈ (1.82,
 /// −5.59)` and `M_k ≈ (0, −8.09)`, so it is `≈ (−0.61, 7.26, 0)`, 4.8° off `+y`: it lies in the top
 /// (`z = 0`) but not in the wall (`x = const`), whose projection drops its `x`. The two sides' cross
 /// vectors at the vertex differ, no surface holds G1 there, and the order fades to G0 over the
-/// element on each side (step 1 design §3.5): G0 everywhere, the vertex included, and the seam not
+/// element on each side: G0 everywhere, the vertex included, and the seam not
 /// exact.
 #[test]
 fn a_chain_vertex_inside_a_kite_fades_to_g0_there() {
@@ -1059,7 +1058,7 @@ fn a_chain_vertex_inside_a_kite_fades_to_g0_there() {
     assert_pairs(&out);
     assert_eq!(out.flips.len(), 2);
     assert!(out.flips.iter().all(|f| f.pinned && f.chart == chart));
-    // T-spline Surface step 3, a stop (design §5.4): the chain's vertex 1 pinned to the join, kite
+    // A stop: the chain's vertex 1 pinned to the join, kite
     // k − 1's corner (s₀, t₁). The top edge then takes the run's first half and the left edge its
     // second, each edge's map affine; the vertex is the join, one strip per kite, and G1 holds
     // there on each side with no fade, as on the join above (the free row leaves along +y, in both
@@ -1167,7 +1166,7 @@ fn tube() -> (Brep, Vec<(usize, bool)>, usize) {
     (rec, chain, seam)
 }
 
-/// T-spline Surface step 3, closed runs (design §5.1; Appendix C, item 1): a ring of four charts of
+/// Closed runs: a ring of four charts of
 /// two spans, three spans up from z = 40 over the tube's circle (each chart a quarter turn, from
 /// angle 0 at chart 0's start), its inner side, a closed run, attached at G0, G1 and G2 to the
 /// tube's top edge, a closed chain from the anchor's vertex, which a stop names. The way round is read from
@@ -1231,8 +1230,8 @@ fn a_ring_s_closed_side_attaches_round_a_circle() {
             )],
             bisect: Vec::new(),
         };
-        // the cage's own reach: this test is about the ring's closed run (a fill's band comes with
-        // the fill's, milestone B5)
+        // the cage's own reach: this test is about the ring's closed run (a fill's own tests
+        // cover its band)
         let tied = [(2, Tied::Edges(tie))];
         let out = attached_sheet_banded(&ts, &tied, &[anchor], &[], &[Band::Spread]).unwrap();
         let seam = &out.seams[0];
@@ -1293,7 +1292,8 @@ fn a_ring_s_closed_side_attaches_round_a_circle() {
 
 /// A pentagon's vertex 2 is kite 1's corner of its sides `S1` (the polygon's side from vertex 1)
 /// and `T1` (to vertex 3). On a block outside the pentagon round that vertex, its top at z = 0, the
-/// two sides attach to the block's two edges there at G1 and at G2: step 1's C11 on a corner of an
+/// two sides attach to the block's two edges there at G1 and at G2: a compatible corner on a corner
+/// of an
 /// atlas. The corner is compatible (one plane on both sides), so both seams are exact and hold
 /// their corner fully, every face (the star faces too) stays in the plane, and the faces pair.
 #[test]
@@ -1378,7 +1378,7 @@ fn two_polygon_sides_hold_a_compatible_corner_at_their_vertex() {
 }
 
 /// S13: G2 to the box's top edge on triangles and pentagons with the star point 2 and 3 squares
-/// from the side: the attach is exact (the enclosed residual of step 1: exact field, no fade, the
+/// from the side: the attach is exact (the enclosed residual: exact field, no fade, the
 /// seam at rounding), spread, and with a thin band asked for: beside this star point the band does
 /// not fit the grid, so the side is built spread; on the sheet with that star point's rings split,
 /// as the refusal's tip says to do first, it fits. Spread, at 2 squares kite `k − 1`'s strip and
@@ -1392,7 +1392,7 @@ fn two_polygon_sides_hold_a_compatible_corner_at_their_vertex() {
 /// window cut in a tube (a stadium, two straight sides and two half circles, and a lens of two
 /// arcs; the windows of `tspline_fill`'s curved-faces test), its sides at G1 with half-cell bands.
 /// Each band's lines come within three ring squares of a star point, so none fits until all four
-/// rings are split, one split each (D8). Each chart split its own squares, so a point on a join
+/// rings are split, one split each. Each chart split its own squares, so a point on a join
 /// was placed twice, by each chart's split rule, and could part by a rounding, which the atlas
 /// refused ("chart 4 gives point …, which a join shares with a chart before it"); each such point
 /// is now the lowest chart's (`cage` notes, `share_joined`).
@@ -1616,11 +1616,11 @@ fn tube_window(profile: &[Profile]) -> (Body, Vec<(usize, bool)>) {
 /// on smoothly into a half circle) filled at G1: its thin bands, beside the line-arc vertices, should
 /// bend no tighter than the other curved windows' bands do (0.95 to 5.6 mm), a tenth of a
 /// millimetre the floor asserted. Ignored: the band still creases there (0.027 mm at the report's
-/// stations; cause under investigation, see `tspline-thin-continuity-band-design.md`, Known limit),
-/// and the owner keeps the thin band in fills meanwhile. With the lean kept at those vertices the
+/// stations): a known limit of fills on such rims, its cause not found yet. With the lean kept at
+/// those vertices the
 /// band bent to 0.002 mm (`targets` notes, No lean at a smooth vertex).
 #[test]
-#[ignore = "G1 thin band on a Fill whose rim joins a line and an arc creases (0.027 mm; cause under investigation, see tspline-thin-continuity-band-design.md)"]
+#[ignore = "G1 thin band on a Fill whose rim joins a line and an arc creases there: a known limit, cause not found yet"]
 fn a_thin_band_on_a_filled_stadium_bends_no_tighter_than_a_tenth_of_a_millimetre() {
     use crate::tspline_fill::{filled_sheet, FillRim};
     crate::test_corpus::rig_fixes();
@@ -1706,7 +1706,8 @@ fn flat_points(def: &ChartDef, at: impl Fn(f64, f64) -> [f64; 2]) -> Vec<HPoint>
     out
 }
 
-/// S14 on a run of a low part and a high part through a quarter-turned join: chart 0 on lines −1 …
+/// A side on a run of a low part and a high part through a quarter-turned join: chart 0 on lines −1
+/// …
 /// 3 each way (its point at `(s, t)` is `(s, t, 0)`), its side `S1` joined to chart 1's `T0`;
 /// chart 1 turned, its `s` on 10 … 14 (`y = 13 − s`) and its `t` on 50 … 53 (`x = 3 + (t − 50)`).
 /// Chart 0's `T0` and chart 1's `S1` are one side of the sheet along `y = 0`, `x ∈ [0, 5]`, the
@@ -1795,7 +1796,7 @@ fn run_strips_of(
     (&out.faces[cores], &out.faces[cores + 1])
 }
 
-/// A chain vertex within the run map's rounding of a join (the review's case): two charts side by
+/// A chain vertex within the run map's rounding of a join : two charts side by
 /// side along s, chart 1's values from 10⁶ (so its value at the join is not 0, and the map from the
 /// run's parameter rounds there: its ulp is 1.2 · 10⁻¹⁰). The side `T0`, x from 0 to 6, attaches at
 /// G0 to a box's top edge, 3 + 10⁻¹¹ long, and then down its right edge, 3 long: the vertex falls at
@@ -2055,10 +2056,11 @@ fn a_split_polygon_side_is_refined_across_its_join_and_attaches_exactly() {
     }
 }
 
-/// T-spline Surface step 3, F30 at kernel level (design §3.1, D17): the open box's top rim, the
+/// The open box's top rim, the
 /// four sides of a flat cage over it attached to the rim's edges, each pinned to its wall. At each
-/// corner side `b`'s edge runs along side `a`'s wall's normal, so D3's `s` is 0 exactly, in the
-/// degenerate band, which builds (the owner kept step 1's refusals, `s` beyond its bound, and
+/// corner side `b`'s edge runs along side `a`'s wall's normal, so the wrap test's `s` is 0 exactly,
+/// in the
+/// degenerate band, which builds (a wrap is refused only with `s` beyond its bound, and
 /// this band): at G0 the rim is planar and so is every face; at G1 every corner holds G0 at its
 /// point and reports the degenerate band, and the sheet meets the rim. The nine faces (four corner
 /// faces, four strips, the core) meet along their twelve common sides.
@@ -2134,7 +2136,7 @@ fn an_open_box_rim_takes_four_corners_in_the_degenerate_band() {
     }
 }
 
-/// T1 (attach to curves, design Part 1 §9). The cage in the plane `x = 0`, its `s` along `+y` and
+/// T1 (attach to curves). The cage in the plane `x = 0`, its `s` along `+y` and
 /// its `t` down `−z`; `S0` at G1 to the box's front left edge, down from its top corner at the
 /// origin, so the sheet continues the box's left face (`x = 0`); `T0` at G0 to two curves picked in
 /// reverse order: a 3D cubic spline of two Bézier pieces (each on `[0, 1]`, so the second is moved
@@ -2453,35 +2455,77 @@ fn attaching_keeps_a_star_sheets_grid_and_smoothness() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
-// ---- the halves of a pipe split along its length (owner's report, 2026-12-20) -----------------
+// ---- the halves of a tube split along its length ------------------------------------------------
 
-/// How far below z = 0 the owner's flat hexagon (`TSpline2`) lies.
-const HEXAGON_DROP: f64 = 4.241948793884578;
-
-/// The owner's hexagon: the cubic hexagon start of 2 spans a kite, its sides 20 long, lowered to
-/// z = −[`HEXAGON_DROP`]. Kite 0's `T1` runs from the side's middle `(−10√3, 0)` to the vertex
-/// `(−10√3, 10)`; its run goes on into kite 1's `S1`, so it is the whole side along x = −10√3, from
-/// y = −10 to 10.
-fn hexagon() -> TSpline {
-    let ts = TSpline::polygon_cage(6, [40.0, 40.0], 2, 3).unwrap();
-    let lowered: Vec<solidcore_record::Vec3> = ts
+/// A flat pentagon cage of 2 spans a kite, inscribed in the circle of radius `radius` round the z
+/// axis, at height `z`. Kite 0's `T1` runs from the middle of a side to a vertex; its run goes on
+/// into kite 1's `S1`, so it is that whole side.
+fn pentagon(radius: f64, z: f64) -> TSpline {
+    let ts = TSpline::polygon_cage(5, [2.0 * radius; 2], 2, 3).unwrap();
+    let moved: Vec<solidcore_record::Vec3> = ts
         .points()
         .iter()
-        .map(|p| solidcore_record::Vec3::new(p.x, p.y, p.z - HEXAGON_DROP))
+        .map(|p| solidcore_record::Vec3::new(p.x, p.y, p.z + z))
         .collect();
-    let ctrl = solidcore_nurbs::tspline::weighted_points(&lowered, &ts.weights()).unwrap();
+    let ctrl = solidcore_nurbs::tspline::weighted_points(&moved, &ts.weights()).unwrap();
     TSpline::from_charts(ts.degree(), &ts.chart_defs(), ts.joins(), ctrl).unwrap()
 }
 
-/// The chain of `rec`'s edges at x = −20 from its vertex at y = 10 to the one at y = −10 (a pipe
-/// half's end arc), each with whether the chain runs along the edge's own direction.
-fn end_arc(rec: &Brep) -> Vec<(usize, bool)> {
+/// `p + a x + b y` coordinate by coordinate.
+fn moved(p: [f64; 3], a: f64, x: [f64; 3], b: f64, y: [f64; 3]) -> [f64; 3] {
+    [0, 1, 2].map(|k| p[k] + a * x[k] + b * y[k])
+}
+
+/// A side of [`pentagon`] in the plane: its ends `v` and `w` (kite 0's vertex and kite 1's), its
+/// length, the unit direction along it from `v` to `w`, and the horizontal unit direction out of
+/// the pentagon across it.
+struct FlatSide {
+    v: [f64; 3],
+    w: [f64; 3],
+    length: f64,
+    along: [f64; 3],
+    out: [f64; 3],
+}
+
+/// The side of `ts` between the vertices of kites 0 and `kite`.
+fn flat_side(ts: &TSpline, kite: usize) -> FlatSide {
+    let at = |chart: usize| {
+        let p = ts.eval_in(chart, 2.0, 2.0).unwrap();
+        [p.x, p.y, p.z]
+    };
+    let (v, w) = (at(0), at(kite));
+    let (dx, dy) = (w[0] - v[0], w[1] - v[1]);
+    let length = dx.hypot(dy);
+    let mut out = [dy / length, -dx / length, 0.0];
+    if out[0] * v[0] + out[1] * v[1] < 0.0 {
+        out = [-out[0], -out[1], 0.0];
+    }
+    FlatSide {
+        v,
+        w,
+        length,
+        along: [dx / length, dy / length, 0.0],
+        out,
+    }
+}
+
+/// The chain of `rec`'s edges from its vertex at `from` to the one at `goal` through edges whose
+/// vertices all lie in the plane through `from` square to `out` (a half tube's end arc), each with
+/// whether the chain runs along the edge's own direction.
+fn end_arc(rec: &Brep, mut from: [f64; 3], goal: [f64; 3], out: [f64; 3]) -> Vec<(usize, bool)> {
     let near = |p: [f64; 3], q: [f64; 3]| (0..3).all(|k| (p[k] - q[k]).abs() < 1e-6);
     let at = |v: u32| rec.vertices[v as usize].point;
+    let end = from;
     let on_end = |e: &Edge| {
-        e.vertices[0] != e.vertices[1] && e.vertices.iter().all(|&v| (at(v)[0] + 20.0).abs() < 1e-6)
+        e.vertices[0] != e.vertices[1]
+            && e.vertices.iter().all(|&v| {
+                (0..3)
+                    .map(|k| (at(v)[k] - end[k]) * out[k])
+                    .sum::<f64>()
+                    .abs()
+                    < 1e-6
+            })
     };
-    let (mut from, goal) = ([-20.0, 10.0, 0.0], [-20.0, -10.0, 0.0]);
     let mut chain: Vec<(usize, bool)> = Vec::new();
     while !near(from, goal) {
         let next = rec.edges.iter().enumerate().find_map(|(i, e)| {
@@ -2500,73 +2544,68 @@ fn end_arc(rec: &Brep) -> Vec<(usize, bool)> {
         let (i, runs, to) = next.unwrap_or_else(|| panic!("no edge of the end arc from {from:?}"));
         chain.push((i, runs));
         from = to;
-        assert!(chain.len() <= 8, "the end arc does not reach y = -10");
+        assert!(chain.len() <= 8, "the end arc does not reach {goal:?}");
     }
     chain
 }
 
-/// The owner's pipe, its two halves: a sheet cylinder of radius 10 round the x axis from x = −50
-/// to −20, extruded from a whole circle drawn from `+y` about `+x` (a sketch circle on a plane
-/// parallel to YZ), split along its length by the plane z = 0, as the owner's Split cut it: both
-/// halves on one cylinder's parametrisation, cut where its circle passes y = ±10 (at its start,
-/// and half way round). Each half's name ("top", "bottom": the side of z = 0 its end arc lies
-/// on), its record and the chain of its end arc at x = −20. Where the split fails, the halves are
-/// the half circles extruded on their own, on the same parametrisation, and the note says so.
-/// Each half of the split pipe: its name, its record and the chain of its end arc.
-type PipeHalf = (&'static str, Brep, Vec<(usize, bool)>);
+/// Each half of the split tube: its name, its record and the chain of its end arc.
+type TubeHalf = (&'static str, Brep, Vec<(usize, bool)>);
 
-fn pipe_halves() -> (Vec<PipeHalf>, String) {
-    let arc = |start: f64, end: f64| Profile::Arc {
-        center: [-50.0, 0.0, 0.0],
-        axis: [1.0, 0.0, 0.0],
-        reference: [0.0, 1.0, 0.0],
-        radius: 10.0,
-        start,
-        end,
+/// The two halves of a sheet cylinder beside `side` of a [`pentagon`]: its axis in the plane z = 0
+/// square to the side through its middle, its radius `2/5` of the side's length, its near end
+/// `3/20` of it outside the pentagon, extruded from a whole circle at its far end drawn from the
+/// side's direction (a sketch circle on a plane square to the axis), then split along its length by
+/// the plane z = 0. Both halves lie on one cylinder's parametrisation, cut where its circle meets
+/// that plane: at its start, and half way round, where the circle's arcs join (so a half's interval
+/// can end a rounding beside the joint's knot). Named by the side of z = 0 their end arcs lie on.
+fn tube_halves(side: &FlatSide) -> Vec<TubeHalf> {
+    let l = side.length;
+    let radius = 0.4 * l;
+    let foot = {
+        let m = moved(side.v, l / 2.0, side.along, 0.15 * l, side.out);
+        [m[0], m[1], 0.0]
     };
-    let wall = |profile: Profile| {
-        extrude(
-            &[profile],
-            [1.0, 0.0, 0.0],
-            30.0,
-            0.0,
-            DraftCorner::Round,
-            false,
-        )
-        .unwrap()
-    };
-    let square = [
-        [-60.0, -20.0, 0.0],
-        [0.0, -20.0, 0.0],
-        [0.0, 20.0, 0.0],
-        [-60.0, 20.0, 0.0],
-    ];
+    let tube = extrude(
+        &[Profile::Arc {
+            center: moved(foot, 2.0 * l, side.out, 0.0, side.along),
+            axis: side.out.map(|x| -x),
+            reference: side.along,
+            radius,
+            start: 0.0,
+            end: 2.0 * PI,
+        }],
+        side.out.map(|x| -x),
+        2.0 * l,
+        0.0,
+        DraftCorner::Round,
+        false,
+    )
+    .unwrap();
+    let corners = [(-1.0, -1.0), (3.0, -1.0), (3.0, 1.0), (-1.0, 1.0)]
+        .map(|(a, b)| moved(foot, a * l, side.out, b * l, side.along));
     let lines: Vec<Profile> = (0..4)
         .map(|i| Profile::Line {
-            start: square[i],
-            end: square[(i + 1) % 4],
+            start: corners[i],
+            end: corners[(i + 1) % 4],
         })
         .collect();
     let plane = crate::sweep::planar_faces(&lines).unwrap();
-    let own = || vec![wall(arc(0.0, PI)), wall(arc(PI, 2.0 * PI))];
-    let (parts, note) = match crate::trim::split_sheet(&wall(arc(0.0, 2.0 * PI)), &plane) {
-        Ok(parts) if parts.len() == 2 => (parts, "the whole pipe split by z = 0".to_string()),
-        Ok(parts) => (
-            own(),
-            format!(
-                "the split gave {} parts, so each half circle is extruded on its own",
-                parts.len()
-            ),
-        ),
-        Err(e) => (
-            own(),
-            format!("the split failed ({e}), so each half circle is extruded on its own"),
-        ),
-    };
+    let parts = crate::trim::split_sheet(&tube, &plane).unwrap();
+    assert_eq!(
+        parts.len(),
+        2,
+        "the plane z = 0 cuts the tube in two halves"
+    );
     let mut out = Vec::new();
     for part in &parts {
         let rec = part.to_record().unwrap().0;
-        let chain = end_arc(&rec);
+        let chain = end_arc(
+            &rec,
+            moved(foot, -radius, side.along, 0.0, side.out),
+            moved(foot, radius, side.along, 0.0, side.out),
+            side.out,
+        );
         let (c, _) = edge_curve(&rec.edges[chain[0].0]).unwrap();
         let (a, b) = c.param_bounds();
         let mid = c.derivs((a + b) / 2.0, Span::Left, 0).unwrap()[0];
@@ -2574,7 +2613,7 @@ fn pipe_halves() -> (Vec<PipeHalf>, String) {
         out.push((name, rec, chain));
     }
     out.sort_by_key(|h| h.0 != "top");
-    (out, note)
+    out
 }
 
 /// The variant name of a record value.
@@ -2660,61 +2699,75 @@ fn arc_record(rec: &Brep, chain: &[(usize, bool)]) -> String {
     out
 }
 
-/// The owner's report (2026-12-20): the hexagon's side attached to the end arc of either half of
-/// a pipe split along its length (X1: an iso line of the cylinder's NURBS form; at G0 the edge's
-/// own curve). The halves are mirror images in shape, though not in parametrisation, and every
-/// half and order must behave alike: one half failed at G0 ("status 1001"), the other at G2 (the
-/// weights' halving bound), while their mirror images built. Each of the six cases must build and
-/// hold exactly; the failure message lists every case's outcome and what the records say of the
-/// end arcs.
+/// A pentagon's side attached to the end arc of either half of a tube split along its length
+/// ([`tube_halves`]; an iso line of the cylinder's NURBS form, at G0 the edge's own curve). The
+/// halves are mirror images in shape, though not in parametrisation, and every half and order must
+/// behave alike. The split computes its cuts, so a half's end arc can stop a rounding beside the
+/// knot where the circle's arcs join; read as it stands, that end left a span of rounding width,
+/// whose derivatives are rounding magnified by its inverse length: one half was refused at every
+/// order, or the other built at G2 without holding it, while their mirror images built
+/// (`chain::onto_knot` moves such an end onto the knot). At two sizes, the sheet lying `1/8` of the
+/// side's length under the tube's axis, each half must build at G0, G1 and G2 and hold exactly (at
+/// circumradius 3 the top half's end is such a hair away, at 13 both halves' are). Not covered:
+/// sizes where the neighbour's field meets the hair first (circumradius 16, say): `field_of` cuts
+/// the iso line at the end as read, before the end is moved, and refuses G1 and G2. The failure
+/// message lists every case's outcome and what the records say of the end arcs.
 #[test]
-fn a_side_attaches_to_either_half_of_a_split_pipe_at_every_order() {
+fn a_side_attaches_to_either_half_of_a_split_tube_at_every_order() {
     crate::test_corpus::rig_fixes();
-    let ts = hexagon();
-    let (halves, note) = pipe_halves();
-    let mut lines = vec![format!("the halves: {note}")];
-    let mut fine = halves.len() == 2;
-    for (name, rec, chain) in &halves {
-        lines.push(format!("{name} half:{}", arc_record(rec, chain)));
-        for order in 0..=2 {
-            let tie = Tie {
-                side: Side::T1,
-                order,
-                target: rec,
-                chain: chain.clone(),
-                pins: Vec::new(),
-            };
-            match attached_sheet_on(&ts, &[(0, tie)]) {
-                Ok(out) => {
-                    let s = &out.seams[0];
-                    let holds = s.exact
-                        && s.gap < 1e-9
-                        // The angle is read from the cosine of two unit normals that agree to
-                        // rounding: acos(1 − u) ≈ √(2u) ≈ 1.5e-8 for u = 2⁻⁵³·2, so no bound below
-                        // that can hold; 1e-7, as the other attach tests use.
-                        && (order < 1 || s.angle < 1e-7)
-                        && (order < 2 || s.curvature < 1e-7);
-                    fine &= holds;
-                    lines.push(format!(
-                        "  G{order}: {} (exact {}, gap {:.1e}, angle {:.1e}, curvature jump {:.1e}, join mismatch {:.1e})",
-                        if holds { "builds and holds" } else { "builds but does not hold" },
-                        s.exact,
-                        s.gap,
-                        s.angle,
-                        s.curvature,
-                        s.join_mismatch
-                    ));
-                }
-                Err(e) => {
-                    fine = false;
-                    lines.push(format!("  G{order}: refused: {e}"));
+    let mut lines = Vec::new();
+    let mut fine = true;
+    for radius in [3.0, 13.0] {
+        let l = flat_side(&pentagon(radius, 0.0), 1).length;
+        let ts = pentagon(radius, -l / 8.0);
+        for (name, rec, chain) in &tube_halves(&flat_side(&ts, 1)) {
+            lines.push(format!(
+                "circumradius {radius}, {name} half:{}",
+                arc_record(rec, chain)
+            ));
+            for order in 0..=2 {
+                let tie = Tie {
+                    side: Side::T1,
+                    order,
+                    target: rec,
+                    chain: chain.clone(),
+                    pins: Vec::new(),
+                };
+                match attached_sheet_on(&ts, &[(0, tie)]) {
+                    Ok(out) => {
+                        let s = &out.seams[0];
+                        let holds = s.exact
+                            && s.gap < 1e-9
+                            // The angle is read from the cosine of two unit normals that agree to
+                            // rounding: acos(1 − u) ≈ √(2u) ≈ 1.5e-8 for u = 2⁻⁵³·2, so no bound
+                            // below that can hold; 1e-7, as the other attach tests use.
+                            && (order < 1 || s.angle < 1e-7)
+                            && (order < 2 || s.curvature < 1e-7);
+                        fine &= holds;
+                        lines.push(format!(
+                            "  G{order}: {} (exact {}, gap {:.1e}, angle {:.1e}, curvature jump {:.1e}, join mismatch {:.1e})",
+                            if holds { "builds and holds" } else { "builds but does not hold" },
+                            s.exact,
+                            s.gap,
+                            s.angle,
+                            s.curvature,
+                            s.join_mismatch
+                        ));
+                    }
+                    Err(e) => {
+                        fine = false;
+                        lines.push(format!(
+                            "  G{order}: refused: {e} ({:?})",
+                            crate::session::take_failure_detail()
+                        ));
+                    }
                 }
             }
         }
     }
     assert!(
         fine,
-        "a side attached to each half of the split pipe:\n{}",
+        "a side attached to each half of the split tube:\n{}",
         lines.join("\n")
     );
 }
@@ -2748,7 +2801,7 @@ fn net_body(net: &Net) -> Body {
 }
 
 /// `net`'s face thickened by `thickness` through the thicken the app uses, and what it cost
-/// (the owner's report, 2026-12-20: a 1 mm thicken of the stitched body ran for minutes): whether
+/// (a corner face's degrees decide it: unbounded, one face ran for minutes): whether
 /// it made a valid solid, and one line saying so with
 /// - the thicken's time, and the work of the kernels it ran on: the boxes its regularity proof
 ///   examined and the patch certificates of its offset sheet;
@@ -2886,8 +2939,8 @@ fn implicit_offsets(body: &Body) -> usize {
 }
 
 /// The faces of `body` whose B-spline fails SMLib's `SmBSplineSurface` test #2, "Bad Internal
-/// Pole" (degree + 1 control points of a span coincident within 1e-6, its tolerance: the owner's
-/// 0.4 mm thicken against the normals of `pipe-e2e.sc` was refused so, 2026-12-20), each with
+/// Pole" (degree + 1 control points of a span coincident within 1e-6, its tolerance: what a span
+/// as thin as a face's stray past its extension's joint gives), each with
 /// its index, whether it is an offset's certified net (it carries an offset definition), its
 /// degrees, its spans and its shortest span in each direction.
 fn internal_poles(body: &Body) -> Vec<String> {
@@ -2943,11 +2996,9 @@ fn internal_poles(body: &Body) -> Vec<String> {
     found.unwrap_or_default()
 }
 
-/// `net`'s face thickened by `d` one way only (negative: against its normals), as the owner's
-/// 0.4 mm thickens of `pipe-e2e.sc` (2026-12-20: +0.4 built in 46 s; -0.4 ran 53 s, then SMLib's
-/// check refused it, "`SmBSplineSurface::Test` #2 Bad Internal Pole"): whether it made a valid solid
-/// with no implicit offset face and no face failing that test ([`internal_poles`]), and one line
-/// saying so with its time.
+/// `net`'s face thickened by `d` one way only (negative: against its normals): whether it made a
+/// valid solid with no implicit offset face and no face failing that test ([`internal_poles`]), and
+/// one line saying so with its time.
 fn one_sided_measured(net: &Net, d: f64) -> (bool, String) {
     use std::time::Instant;
     let body = net_body(net);
@@ -2977,9 +3028,7 @@ fn one_sided_measured(net: &Net, d: f64) -> (bool, String) {
     )
 }
 
-/// `net`'s face thickened by `2 thickness`, half each way, as the owner's 1 mm symmetric thicken of
-/// `pipe-e2e.sc` (2026-12-20: 164 s, then SMLib's export refused the body: "the approximation is
-/// 1.3e-3 from the surface after its last pass, above the tolerance 5e-6"). The skin behind the
+/// `net`'s face thickened by `2 thickness`, half each way. Without its own nets the skin behind the
 /// sheet kept its faces' implicit offsets (the shell certifies its own offsets before it copies
 /// the sheet in), which that export certified again within 5e-6 and fitted where the net was
 /// refused or has a `C0` knot (every star face: seconds each, never within 5e-6). Whether it made
@@ -3027,65 +3076,66 @@ fn symmetric_measured(net: &Net, thickness: f64) -> (bool, String) {
     )
 }
 
-/// The owner's report (2026-12-20, `pipe-e2e.sc`): a hexagon tied at Curvature to a pipe's end arc
-/// and at Tangent to the next side at the arc's end made its sheet, but thickening it by any wall
-/// failed with "Bernstein product degree too large". Where two tied sides meet, the corner face
-/// takes both sides' versions into one homogeneous scale, each times the other side's edge weight;
-/// that weight was read off the version's row 0, which carries the arc's quadratic weight raised to
-/// the face's degree along the side (8 at Curvature), so the corner face came out of degree
-/// `4 + 8 = 12` along the arc's side (`5 + 8` beside a Curvature side), and the offset's regularity
-/// forms, of degree `12 p - 4`, passed their cap of 128. Here kite 0's `T1` at Curvature to the end
-/// arc of a pipe of radius 40 along x, the arc leaving the hexagon's vertex level (the pipe's top
-/// line) and dropping 0.5 rad along the side, and its `S1` at Tangent to the hexagon's next side
-/// itself, the edge of a level plane beyond it: both neighbours' tangent planes are the hexagon's
-/// at the corner, so the corner holds to its twist and every face stays near the cage (with a
-/// wall turned 30 degrees off the pipe's tangent plane the corner fades to Touch there and the
-/// strips, pulled 5 mm off the cage, fold: a refusal that is the fixture's, not the degree's). The
-/// sheet must build and every face the attachment raised (all but the cage's bicubic faces) must
-/// thicken by the owner's 0.5 mm into a valid solid through the thicken the app uses, and so must
-/// the largest rational face raised exactly to the owner's corner degrees (8, 10) (a 1 mm thicken
-/// of the owner's body ran for minutes). Each must also thicken by 1 mm half each way, the owner's
-/// symmetric thicken, into a valid solid with both skins certified nets, none left an implicit
-/// offset for the export to fit ([`symmetric_measured`]), and by 0.4 mm one way, along its normals
-/// and against them, into a valid solid none of whose faces fails SMLib's internal pole test
-/// ([`one_sided_measured`]), and so must every face the owner's own tie raises (`TSpline2`: the flat hexagon at Curvature to the top half of the split pipe, whose
-/// end arc has a knot inside it). All of that spread, the cage's own reach. With a thin band of
-/// half the first cell on both sides (thin band design, B3; at Curvature a side's choice) each
-/// side reports its band's width and tightest radius,
-/// and every face the attachment raised thickens by half the least radius reported. The message
-/// (printed with `--nocapture`, and on failure) lists every face's degrees, whether it is rational,
-/// how it thickened and what that cost, where ([`thicken_measured`]), and each band's report.
+/// A cage side tied at Curvature to a cylinder's end arc and the next side at Tangent, meeting at
+/// the arc's end. Where two tied sides meet, the corner face takes both sides' versions into one
+/// homogeneous scale, each times the other side's edge weight. Read off the version's row 0, that
+/// weight carries the arc's quadratic weight raised to the face's degree along the side (8 at
+/// Curvature), so the corner face came out of degree `4 + 8 = 12` along the arc's side (`5 + 8`
+/// beside a Curvature side), and the offset's regularity forms, of degree `12 p - 4`, passed their
+/// cap of 128: the sheet built, but thickening it by any wall failed with "Bernstein product degree
+/// too large" (`strip::version_scale` keeps the factor's own degree).
+///
+/// Here, with `l` the length of a [`pentagon`]'s side: kite 0's `T1` at Curvature to the end arc of
+/// a cylinder of radius `1.6 l` square to the side, the arc of length `l` leaving the pentagon's
+/// vertex level (the cylinder's top line) and dropping along the side; and its `S1` at Tangent to
+/// the pentagon's next side itself, the edge of a level plane beyond it. Both neighbours' tangent
+/// planes are the pentagon's at the corner, so the corner holds to its twist and every face stays
+/// near the cage (with a neighbour turned off that plane the corner fades to Touch and the strips,
+/// pulled off the cage, can fold: a refusal of the fixture's, not the degree's).
+///
+/// The sheet must build, and every face the attachment raised (all but the cage's bicubic faces)
+/// must thicken into a valid solid: by a wall of `l / 35` ([`thicken_measured`]), by twice that
+/// half each way with both skins certified nets, none left an implicit offset for the export to fit
+/// ([`symmetric_measured`]), and by `l / 45` one way, along its normals and against them, with no
+/// face failing SMLib's internal pole test ([`one_sided_measured`]). So must the largest rational
+/// face raised exactly to degrees (8, 10), those of a corner between an arc side at Curvature and
+/// another sheet's rational edge at Tangent, and every face raised by a tie at Curvature to a half
+/// circle whose NURBS form has a knot inside it ([`tube_halves`]). All of that spread, the cage's
+/// own reach.
+///
+/// With a thin band of half the first cell on both sides (at Curvature a side's choice) each side
+/// reports its band's width and tightest radius, and every face the attachment raised thickens by
+/// half the least radius reported. The message (printed with `--nocapture`, and on failure) lists
+/// every face's degrees, whether it is rational, how it thickened and what that cost, where, and
+/// each band's report.
 #[test]
-fn a_sheet_with_a_corner_beside_a_pipe_arc_at_curvature_thickens() {
+fn a_sheet_with_a_corner_beside_an_arc_at_curvature_thickens() {
     crate::session::set_thread_fixes(solidcore::kernel::UpstreamFixes::NAMES.iter().copied())
         .unwrap();
-    let ts = hexagon();
-    let at = |chart: usize, s: f64, t: f64| {
-        let p = ts.eval_in(chart, s, t).unwrap();
-        [p.x, p.y, p.z]
-    };
-    // kite 0's corner, the middle of its S1 and the next vertex, where S1's run ends (kite 5's T1)
-    let (v, mid, w) = (at(0, 2.0, 2.0), at(0, 2.0, 0.0), at(5, 2.0, 2.0));
-    assert!(
-        (0..3).all(|k| (mid[k] - 0.5 * (v[k] + w[k])).abs() < 1e-9),
-        "S1's run from {v:?} through {mid:?} to {w:?} is one straight side"
-    );
-    // the pipe, outside the hexagon: its end arc in the plane x = v.x, from v (the top of its
-    // circle) 0.5 rad down along -y, beside the cage's side T1 from v to the next vertex
-    let radius = 40.0;
-    let (sn, cs) = det::sin_cos(0.5);
-    let arc_end = [v[0], v[1] - radius * sn, v[2] - radius + radius * cs];
-    let pipe = extrude(
+    let ts = pentagon(15.0, 0.0);
+    // T1's side from kite 0's vertex to kite 1's, and S1's to kite 4's
+    let (arc_side, line_side) = (flat_side(&ts, 1), flat_side(&ts, 4));
+    let (v, l) = (arc_side.v, arc_side.length);
+    let (wall, thin_wall) = (l / 35.0, l / 45.0);
+    let radius = 1.6 * l;
+    let angle = 1.0 / 1.6;
+    let (sn, cs) = det::sin_cos(angle);
+    let center = [v[0], v[1], v[2] - radius];
+    let mut arc_end = moved(center, radius * sn, arc_side.along, 0.0, arc_side.out);
+    arc_end[2] += radius * cs;
+    // the arc's axis: `z × along`, so that it runs from the top towards `along`
+    let axis = [-arc_side.along[1], arc_side.along[0], 0.0];
+    let cylinder = extrude(
         &[Profile::Arc {
-            center: [v[0], v[1], v[2] - radius],
-            axis: [1.0, 0.0, 0.0],
+            center,
+            axis,
             reference: [0.0, 0.0, 1.0],
             radius,
             start: 0.0,
-            end: 0.5,
+            end: angle,
         }],
-        [-1.0, 0.0, 0.0],
-        30.0,
+        arc_side.out,
+        1.5 * l,
         0.0,
         DraftCorner::Round,
         false,
@@ -3094,18 +3144,13 @@ fn a_sheet_with_a_corner_beside_a_pipe_arc_at_curvature_thickens() {
     .to_record()
     .unwrap()
     .0;
-    let arc = edge_between(&pipe, v, arc_end);
-    // the level plane beyond S1: the side's line moved away from the hexagon's centre
-    let (dx, dy) = (w[0] - v[0], w[1] - v[1]);
-    let len = dx.hypot(dy);
-    let mut away = [-dy / len, dx / len, 0.0];
-    if away[0] * v[0] + away[1] * v[1] < 0.0 {
-        away = [-away[0], -away[1], 0.0];
-    }
+    let arc = edge_between(&cylinder, v, arc_end);
+    // the level plane beyond S1
+    let w = line_side.w;
     let plane = extrude(
         &[Profile::Line { start: v, end: w }],
-        away,
-        10.0,
+        line_side.out,
+        l / 2.0,
         0.0,
         DraftCorner::Round,
         false,
@@ -3121,7 +3166,7 @@ fn a_sheet_with_a_corner_beside_a_pipe_arc_at_curvature_thickens() {
             Tie {
                 side: Side::T1,
                 order: 2,
-                target: &pipe,
+                target: &cylinder,
                 chain: vec![arc],
                 pins: Vec::new(),
             },
@@ -3137,11 +3182,11 @@ fn a_sheet_with_a_corner_beside_a_pipe_arc_at_curvature_thickens() {
             },
         ),
     ];
-    // the cage's own reach first: the thicknesses below are the owner's, for the corner as spread
+    // the cage's own reach first
     let out = spread_on(&ts, &ties).unwrap_or_else(|e| panic!("the sheet does not build: {e}"));
     let mut lines = Vec::new();
     let mut fine = true;
-    // the rational face of the most coefficients, for the owner's worst case below
+    // the rational face of the most coefficients, raised further below
     let mut largest: Option<(usize, Net)> = None;
     for (i, f) in out.faces.iter().enumerate() {
         let net = face_net(f);
@@ -3153,10 +3198,10 @@ fn a_sheet_with_a_corner_beside_a_pipe_arc_at_curvature_thickens() {
         };
         let raised = (p, q) != (3, 3) || net.is_rational();
         let outcome = if raised {
-            let (thickens, line) = thicken_measured(&net, 0.5);
-            let (both_ways, symmetric) = symmetric_measured(&net, 0.5);
-            let (out_ok, outward) = one_sided_measured(&net, 0.4);
-            let (in_ok, inward) = one_sided_measured(&net, -0.4);
+            let (thickens, line) = thicken_measured(&net, wall);
+            let (both_ways, symmetric) = symmetric_measured(&net, wall);
+            let (out_ok, outward) = one_sided_measured(&net, thin_wall);
+            let (in_ok, inward) = one_sided_measured(&net, -thin_wall);
             fine &= thickens && both_ways && out_ok && in_ok;
             format!("{line}\n    {symmetric}\n    {outward}\n    {inward}")
         } else {
@@ -3174,8 +3219,8 @@ fn a_sheet_with_a_corner_beside_a_pipe_arc_at_curvature_thickens() {
             largest = Some((i, net));
         }
     }
-    // The owner's worst case: a corner of degree (8, 10) between an arc side at Curvature and
-    // another sheet's rational edge at Tangent (`pipe-e2e.sc`). The proofs' cost follows the
+    // The heaviest corner these ties give: degree (8, 10), between an arc side at Curvature and
+    // another sheet's rational edge at Tangent. The proofs' cost follows the
     // face's degrees, so the largest rational face here, raised exactly to 10 in its lower
     // degree (the same surface), stands for it: its tangent bound's product, of degree
     // `15 * 10 - 5 = 145`, passes the cap of 128.
@@ -3192,24 +3237,22 @@ fn a_sheet_with_a_corner_beside_a_pipe_arc_at_curvature_thickens() {
             net.clone()
         };
         let (p, q) = raised.degrees();
-        let (thickens, line) = thicken_measured(&raised, 0.5);
-        let (both_ways, symmetric) = symmetric_measured(&raised, 0.5);
+        let (thickens, line) = thicken_measured(&raised, wall);
+        let (both_ways, symmetric) = symmetric_measured(&raised, wall);
         fine &= thickens && both_ways;
         lines.push(format!(
-            "  face {i} raised to degrees ({p}, {q}), rational (the owner's corner): {line}\n    \
+            "  face {i} raised to degrees ({p}, {q}), rational: {line}\n    \
              {symmetric}"
         ));
     } else {
         fine = false;
-        lines.push("  no rational face to raise to the owner's corner degrees".to_string());
+        lines.push("  no rational face to raise".to_string());
     }
-    // The owner's own tie (`TSpline2` of pipe-e2e.sc): the flat hexagon's kite 0 `T1` at Curvature
-    // to the end arc of the top half of the owner's split pipe, a half circle whose NURBS form has
-    // a knot inside it, which the faces along it carry
-    let (halves, note) = pipe_halves();
-    lines.push(format!(
-        "the owner's tie, hexagon kite 0 T1 at Curvature to the top pipe half ({note}):"
-    ));
+    // a tie to a half circle, whose NURBS form has a knot inside it, which the faces along it
+    // carry, on the cage lowered under the tube's axis
+    let low = pentagon(15.0, -l / 8.0);
+    let halves = tube_halves(&flat_side(&low, 1));
+    lines.push("kite 0 T1 at Curvature to the top half of a split tube:".to_string());
     if let Some((_, rec, chain)) = halves.iter().find(|h| h.0 == "top") {
         let tie = Tie {
             side: Side::T1,
@@ -3218,17 +3261,17 @@ fn a_sheet_with_a_corner_beside_a_pipe_arc_at_curvature_thickens() {
             chain: chain.clone(),
             pins: Vec::new(),
         };
-        match spread_on(&ts, &[(0, tie)]) {
-            Ok(owner) => {
-                for (i, f) in owner.faces.iter().enumerate() {
+        match spread_on(&low, &[(0, tie)]) {
+            Ok(half) => {
+                for (i, f) in half.faces.iter().enumerate() {
                     let net = face_net(f);
                     let (p, q) = net.degrees();
                     if (p, q) == (3, 3) && !net.is_rational() {
                         continue;
                     }
-                    let (both_ways, symmetric) = symmetric_measured(&net, 0.5);
-                    let (out_ok, outward) = one_sided_measured(&net, 0.4);
-                    let (in_ok, inward) = one_sided_measured(&net, -0.4);
+                    let (both_ways, symmetric) = symmetric_measured(&net, wall);
+                    let (out_ok, outward) = one_sided_measured(&net, thin_wall);
+                    let (in_ok, inward) = one_sided_measured(&net, -thin_wall);
                     fine &= both_ways && out_ok && in_ok;
                     lines.push(format!(
                         "  face {i} over {:?}: degrees ({p}, {q}), {}: {symmetric}\n    \
@@ -3251,9 +3294,9 @@ fn a_sheet_with_a_corner_beside_a_pipe_arc_at_curvature_thickens() {
         fine = false;
         lines.push("  no top half".to_string());
     }
-    // B3, a thin band of half the first cell on both sides (at Curvature it bends tightly): each reports its width and, from exact
-    // derivatives at stations, its tightest radius, and no floor refuses a tight one (the owner's
-    // decision); the side at Curvature beside the arc bends, so a radius is reported. Every face the
+    // a thin band of half the first cell on both sides (at Curvature it bends tightly): each reports
+    // its width and, from exact derivatives at stations, its tightest radius, and no floor refuses a
+    // tight one; the side at Curvature beside the arc bends, so a radius is reported. Every face the
     // attachment raised (its degrees above the cage's bicubic: the strips and the corner face, all
     // inside the bands) thickens by half the least radius reported: the report is measured at
     // stations, so it bounds the true least radius only up to its sampling, and the half is this
@@ -3299,7 +3342,7 @@ fn a_sheet_with_a_corner_beside_a_pipe_arc_at_curvature_thickens() {
         ));
     }
     // (with --nocapture: what each face's thicken cost, and where)
-    println!("the sheet's faces thickened by 0.5:\n{}", lines.join("\n"));
+    println!("the sheet's faces thickened:\n{}", lines.join("\n"));
     assert!(
         fine,
         "the sheet's faces (seams {:?}):\n{}",
@@ -3307,3 +3350,229 @@ fn a_sheet_with_a_corner_beside_a_pipe_arc_at_curvature_thickens() {
         lines.join("\n")
     );
 }
+
+/// A tube capped by a T-spline: a sheet cylinder of radius `r` and height `2 r` whose top rim is
+/// filled at Curvature and sewn on (an O-grid: four star points, whose faces are C2 pieces on
+/// double knots, met by the tube's ruled wall across smooth edges).
+fn capped_tube(r: f64) -> Body {
+    use crate::tspline_fill::{fill, rim_loops, FillRim};
+    let tube = extrude(
+        &[0.0, PI].map(|a| Profile::Arc {
+            center: [0.0; 3],
+            axis: [0.0, 0.0, 1.0],
+            reference: [1.0, 0.0, 0.0],
+            radius: r,
+            start: a,
+            end: a + PI,
+        }),
+        [0.0, 0.0, 1.0],
+        2.0 * r,
+        0.0,
+        DraftCorner::Round,
+        false,
+    )
+    .unwrap();
+    let rec = tube.to_record().unwrap().0;
+    let top: Vec<usize> = (0..rec.edges.len())
+        .filter(|&e| {
+            rec.edges[e]
+                .vertices
+                .iter()
+                .all(|&v| (rec.vertices[v as usize].point[2] - 2.0 * r).abs() < 1e-9 * r)
+        })
+        .collect();
+    let rim = FillRim {
+        body: &tube,
+        chain: rim_loops(&rec, &top).unwrap().rim,
+        holes: Vec::new(),
+        order: 2,
+        orders: Vec::new(),
+        pins: Vec::new(),
+        marks: Vec::new(),
+        classes: Vec::new(),
+        spans: 3,
+        degree: 3,
+    };
+    fill(&rim, true).unwrap().body
+}
+
+/// The sheet of [`capped_tube`] thickened inward by a sixtieth of its radius, and by a fortieth of
+/// it half each way (the dome folds past about a forty-fifth of the radius inward). Each must make
+/// a solid the full check takes, with no implicit offset face left for its writer to fit, none of
+/// whose faces fails SMLib's internal pole test ([`internal_poles`]) and none of whose edges has a
+/// sliver span or ends a hair beside a `C0` knot of its curve or a use's UV trim
+/// ([`edge_sliver_report`], [`c0_knot_slivers`]).
+///
+/// Where a face meets the next across a smooth edge, the offsets' reach into each other is
+/// rounding: an extension that thin, a face straying past the extension's joint by rounding, or an
+/// iso curve's fit given a break that far before its end each leave a span as thin as the stray,
+/// whose control points coincide; and the skin behind a symmetric thicken is copied in after the
+/// shell's own offsets were given nets. Without
+/// `shrink_geometry_for_nets` and `cut_net_slivers` both solids fail the check, without
+/// `resolvable_breaks` the second does, and without `replace_certifiable_offsets_simple` the second
+/// keeps its back skin's implicit offsets.
+#[test]
+fn a_capped_tube_thickens() {
+    crate::session::set_thread_fixes(solidcore::kernel::UpstreamFixes::NAMES.iter().copied())
+        .unwrap();
+    let mut lines = Vec::new();
+    let mut fine = true;
+    for (r, what, thickness, symmetric) in [
+        (4.0, "inward", -4.0 / 60.0, false),
+        (30.0, "half each way", 30.0 / 40.0, true),
+    ] {
+        let body = capped_tube(r);
+        let start = std::time::Instant::now();
+        let made = crate::offset::thicken(&body, thickness, symmetric);
+        let ms = start.elapsed().as_secs_f64() * 1e3;
+        let (valid, outcome) = match &made {
+            Ok(()) => match body.check(crate::check::CheckLevel::All) {
+                Ok(report) if report.is_valid() => (true, "a valid solid".to_string()),
+                Ok(report) => (false, format!("a solid the full check refuses: {report}")),
+                Err(e) => (
+                    false,
+                    format!("a solid the full check could not run on: {e:?}"),
+                ),
+            },
+            Err(e) => (false, format!("refused: {e}")),
+        };
+        let implicit = implicit_offsets(&body);
+        let poles = internal_poles(&body);
+        let slivers = edge_sliver_report(&body);
+        let beside = c0_knot_slivers(&body);
+        fine &=
+            valid && implicit == 0 && poles.is_empty() && slivers.is_empty() && beside.is_empty();
+        lines.push(format!(
+            "radius {r}, {what}: {outcome} in {ms:.0} ms, {} faces, {implicit} implicit \
+             offsets; internal poles: {poles:?}; edges with a sliver span: {slivers:?}; edge \
+             ends beside a C0 knot: {beside:?}",
+            body.counts().map_or(0, |c| c[0]),
+        ));
+    }
+    println!("{}", lines.join("\n"));
+    assert!(fine, "{}", lines.join("\n"));
+}
+
+/// The edges of `body` (in the body's edge order, as the check numbers them) whose B-spline curve
+/// has a span narrower than 1e-5 in its parameter, or whose interval ends within 1e-5 short of an
+/// interior knot (a sliver of curve kept past it): each with its index, degree, interval, every
+/// such span with its knots' multiplicities. What the check's curve cusps and repeated control
+/// points at 1e-6 are made of.
+fn edge_sliver_report(body: &Body) -> Vec<String> {
+    use solidcore::curve::curve::CurveKind;
+    let found = crate::session::read_body("edge_slivers", body, |_, b| {
+        let mut out = Vec::new();
+        for (i, e) in solidcore::topology::brep::p1::edges(b, None)?
+            .into_iter()
+            .enumerate()
+        {
+            let Some(c) = b.edge(e)?.curve.as_ref() else {
+                continue;
+            };
+            let CurveKind::BSpline(bsp) = c.kind() else {
+                continue;
+            };
+            let Ok(n) = bsp.nurb_ref() else { continue };
+            let ivl = solidcore::topology::edge::interval(b, e)?;
+            let knots = n.knots();
+            // the distinct knots and their multiplicities
+            let mut runs: Vec<(f64, usize)> = Vec::new();
+            for &t in knots {
+                match runs.last_mut() {
+                    Some((v, m)) if *v == t => *m += 1,
+                    _ => runs.push((t, 1)),
+                }
+            }
+            let mut thin = Vec::new();
+            for w in runs.windows(2) {
+                let ((a, ma), (z, mz)) = (w[0], w[1]);
+                if z - a < 1e-5 {
+                    thin.push(format!("[{a}, {z}] (x{ma}, x{mz})"));
+                }
+            }
+            for &(t, m) in &runs {
+                let inside = t > ivl.min() && t < ivl.max();
+                if inside && (t - ivl.min() < 1e-5 || ivl.max() - t < 1e-5) {
+                    thin.push(format!("knot {t} (x{m}) within 1e-5 of the interval's end"));
+                }
+            }
+            if thin.is_empty() {
+                continue;
+            }
+            out.push(format!(
+                "edge {i}, degree {}, interval [{}, {}]: {}",
+                n.degree(),
+                ivl.min(),
+                ivl.max(),
+                thin.join(", ")
+            ));
+        }
+        Ok(Some(out))
+    })
+    .unwrap();
+    found.unwrap_or_default()
+}
+
+/// The edges of `body` (by their index in its edge list) whose interval, or a use's UV trim
+/// over its own interval, ends a hair (at most 1e-9 of the curve's interval, not on it) beside
+/// an interior knot of its B-spline curve of multiplicity its degree or more: the curve over the
+/// interval then has an end span that thin, whose control points coincide (the check's cusp and
+/// repeated control points, `SmBSplineCurve` tests #13 to #15).
+fn c0_knot_slivers(body: &Body) -> Vec<String> {
+    use solidcore::curve::curve::{Curve, CurveKind};
+    // each of `ends` a hair beside an interior C0 knot of `c`: (gap, knot, multiplicity)
+    let beside = |c: &Curve, ends: [f64; 2]| -> Vec<(f64, f64, usize)> {
+        let CurveKind::BSpline(bsp) = c.kind() else {
+            return Vec::new();
+        };
+        let Ok(n) = bsp.nurb_ref() else {
+            return Vec::new();
+        };
+        let (lo, hi) = n.param_bounds();
+        let hair = 1e-9 * (hi - lo);
+        let mut runs: Vec<(f64, usize)> = Vec::new();
+        for &t in n.knots() {
+            if t <= lo || t >= hi {
+                continue;
+            }
+            match runs.last_mut() {
+                Some((v, m)) if *v == t => *m += 1,
+                _ => runs.push((t, 1)),
+            }
+        }
+        let mut out = Vec::new();
+        for (t, mult) in runs.into_iter().filter(|&(_, m)| m >= n.degree()) {
+            for end in ends {
+                let gap = (end - t).abs();
+                if gap > 0.0 && gap <= hair {
+                    out.push((gap, t, mult));
+                }
+            }
+        }
+        out
+    };
+    crate::session::read_body("c0_knot_slivers", body, |_, b| {
+        let mut out = Vec::new();
+        for (i, e) in solidcore::topology::brep::p1::edges(b, None)?.into_iter().enumerate() {
+            let ivl = solidcore::topology::edge::interval(b, e)?;
+            if let Some(c) = solidcore::topology::edge::curve(b, e)? {
+                for (gap, t, mult) in beside(c, [ivl.min(), ivl.max()]) {
+                    out.push(format!("edge {i}: interval ends {gap:.1e} beside the knot {t} (x{mult})"));
+                }
+            }
+            for (n, eu) in solidcore::topology::edge::edgeuses(b, e, None, None)?.into_iter().enumerate() {
+                if let (Some(c), _) = solidcore::topology::edgeuse::p1::uv_trim_curve(b, eu)? {
+                    let ivl = c.natural_interval();
+                    for (gap, t, mult) in beside(c, [ivl.min(), ivl.max()]) {
+                        out.push(format!("edge {i}, use {n}: UV trim ends {gap:.1e} beside the knot {t} (x{mult})"));
+                    }
+                }
+            }
+        }
+        Ok(Some(out))
+    })
+    .unwrap()
+    .unwrap_or_default()
+}
+
+mod probe;

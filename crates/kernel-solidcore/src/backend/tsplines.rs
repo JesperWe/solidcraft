@@ -4,7 +4,7 @@
 //! theirs, and its faces built by `solidcore_ops::tspline_attach` and assembled here, by the one
 //! assembly every T-spline sheet goes through (`crate::tspline::sheet_body`).
 //!
-//! A cage of several charts (an atlas: T-spline Surface step 2 design §2.4) is read through
+//! A cage of several charts (an atlas) is read through
 //! `TSpline::from_charts`, chart 0 from the definition's own grid and the rest from its `charts`,
 //! and written back through `TSpline::chart_defs`, whose derived knot values are `None`. A cage of
 //! one chart takes the path it always took, so its plain form is what it was.
@@ -19,7 +19,7 @@
 //! to `solidcore_ops::tspline_attach::attached_sheet_ordered` by its place in the chain; one that
 //! names no edge of the chain is refused. With no such edge every side is built as before.
 //!
-//! A fill (`tspline_fill`, step 3 design §2–§6) is solidcore-ops' `tspline_fill::fill_on` once:
+//! A fill (`tspline_fill`) is solidcore-ops' `tspline_fill::fill_on` once:
 //! the picks' edges made the opening's loops there (`rim_loops`: the rim and its holes), laid out,
 //! started, attached and, with Join, sewn with its history. Its refusals keep solidcore's words. The offsets a design saves are taken
 //! from the start on the cage's own grid (`fill_start_on`, at unit weights: a weight is the user's
@@ -34,9 +34,9 @@
 //!
 //! An attached side is `(chart, side)`. On an atlas it is the whole side of the sheet that chart
 //! side lies on (a run of chart sides through the points where two charts meet on the sheet's
-//! side, `TSpline::sheet_run`, step 2 design §7), named by the run's lowest chart; solidcore's
+//! side, `TSpline::sheet_run`), named by the run's lowest chart; solidcore's
 //! calls take any part of a run and name it so in what they give back. On a cage of one chart every
-//! side is chart 0's, and the calls are step 1's.
+//! side is chart 0's, and the calls are the one-chart ones.
 
 use solidcore_nurbs::layout::{Class, Family};
 use solidcore_nurbs::tspline::attach::Side;
@@ -175,7 +175,7 @@ fn sheet_sides(ts: &TSpline) -> Vec<TSheetSide> {
     ts.sheet_sides()
         .into_iter()
         .map(|s| {
-            // A loop round a ring (a closed run) offers no attach until Fill (step 3, F1) gives
+            // A loop round a ring (a closed run) offers no attach until Fill gives
             // closed sides their anchor and stops.
             let run = ts.sheet_run(s.chart, s.side).ok().filter(|r| !r.closed).map(|r| (r.chart, plain_side(r.side)));
             TSheetSide { chart: s.chart, side: plain_side(s.side), run, points: s.points }
@@ -564,7 +564,7 @@ fn rim_picks(fill: &TFill<'_, Body>) -> Result<RimPicks> {
     Ok(RimPicks { form, chain, holes, marks, orders, order: derivatives_of(fill.order)? })
 }
 
-/// The start on `cage`'s grid (ops' `fill_start_on`, design §4.3): one point per cage point, with
+/// The start on `cage`'s grid (ops' `fill_start_on`): one point per cage point, with
 /// their roles. The start is solved at unit weights: a cage point's weight is the user's shaping,
 /// as its offset is, and the start's points are read from the grid alone.
 fn start_on(rim: &FillRim<'_>, cage: &TSpline) -> Result<(Vec<Vec3>, Vec<Role>)> {
@@ -585,7 +585,7 @@ fn start_by(cage: &TSpline, solve: impl FnOnce(&TSpline) -> solidcore_ops::Resul
     Ok((start, roles))
 }
 
-/// A replacement's face read and checked (step 3 design §7): the target's kernel form, the face,
+/// A replacement's face read and checked: the target's kernel form, the face,
 /// and each own order by its link's number in Replace's numbering (the face's loops as the record
 /// lists them, the outer first, each run as the record runs it).
 struct FacePicks {
@@ -752,8 +752,8 @@ impl TSplines for Solidcore {
 
     fn tspline_attach_rule(&self, ts: &TSplineDef, sides: &[(usize, TSide, Continuity)]) -> std::result::Result<TRuled, TSplineError> {
         let sides = sides_of(sides)?;
-        // On a cage of one chart (every side chart 0's) this is step 1's rule, which closes the cage
-        // itself and splits no ring; on an atlas the closure's ring splits give `round_star`. A
+        // On a cage of one chart (every side chart 0's) this is the one-chart rule, which closes
+        // the cage itself and splits no ring; on an atlas the closure's ring splits give `round_star`. A
         // run that would need the cage refined across its joins is refused by solidcore, naming it.
         let (ruled, report) = spline(ts)?.attach_rule_report(&sides).map_err(invalid)?;
         Ok(TRuled { cage: plain(&ruled), closed: report.closed.iter().map(added).collect(), round_star: report.round_star })
@@ -1007,7 +1007,7 @@ mod tests {
 
     /// The uncut cubic cage over grid lines −1…7 each way (unit knots), its points `(10 s, 10 t, z)`
     /// with an uneven `z`, and the same cage cut along the full column s = 3 into two charts joined
-    /// there (T-spline Surface step 2, case S2): chart 0 is lines −1…3 along s, chart 1 lines 3…7
+    /// there: chart 0 is lines −1…3 along s, chart 1 lines 3…7
     /// with its rows carried from chart 0 (`None` but its first), and the 9 points on the join
     /// listed once, so both list the 81 points of the grid.
     fn uncut_and_cut() -> (TSplineDef, TSplineDef) {
@@ -1053,7 +1053,7 @@ mod tests {
         (uncut, cut)
     }
 
-    /// A cage of two charts through the interface (case S2): its plain form round-trips, derived
+    /// A cage of two charts through the interface: its plain form round-trips, derived
     /// knots `None`; its squares name their charts; its sheet is one face per chart, passes the
     /// B-rep check, and is the uncut sheet's surface at sampled points. A split in chart 1 and the
     /// merge of its quarters give the cage back; hostile charts are refused.
@@ -1119,7 +1119,7 @@ mod tests {
         }
     }
 
-    /// A pentagon start through the interface (T-spline Surface step 2, case S3): five kites round
+    /// A pentagon start through the interface: five kites round
     /// one star point, so chart 0 and four more, each kite joined to the next. Its plain form
     /// round-trips; it has one star point of valence 5 at the origin, with no note (its ring is the
     /// flat polygon's, not degenerate), the squares at it name it, and the sheet has ten sides,
@@ -1226,8 +1226,8 @@ mod tests {
             let f = body.record().faces[0].clone();
             (ExactSurface::new(f.parameters()).unwrap(), f.domain)
         };
-        // The split leaves the cage short of analysis-suitability, so the rule closes it first (T-spline
-        // Surface step 2 design §6.4), placing the closure's points by the split rule: the sheet the
+        // The split leaves the cage short of analysis-suitability, so the rule closes it first,
+        // placing the closure's points by the split rule: the sheet the
         // rule's knot insertion keeps is the closed cage's.
         let closed = plain(&spline(&def).unwrap().closed_to_suitable().unwrap().0);
         let ((before, domain), (after, other)) = (face(&closed), face(&ruled));
@@ -1349,7 +1349,7 @@ mod tests {
         assert_eq!(stale.form.record(), out.form.record());
     }
 
-    /// A pentagon start's bottom side (step 2 design §7, case S14 through the interface), the side
+    /// A pentagon start's bottom side (through the interface), the side
     /// from kite 1's far corner to kite 2's: kite 1's `T1` from the spoke's end to vertex 2, and
     /// kite 2's `S1` on from it, one side of the sheet named `(1, T1)`. Attached at G1 to the top
     /// front edge of a box under it, the sheet is one shell of faces joined edge to edge that passes
@@ -1397,7 +1397,8 @@ mod tests {
         let seam = &out.seams[0];
         assert_eq!((seam.chart, seam.side), (1, TSide::T1), "the seam is named by the run");
         assert_eq!(seam.join_mismatch, 0.0, "the two kites' strips agree at the join to the tolerance");
-        // As step 1's box edge: the strip's edge row is the edge's line and its next row lies in the
+        // As at a box edge on a cage of one chart: the strip's edge row is the edge's line and its
+        // next row lies in the
         // top face's plane, so the gap and the angle are rounding (1e-9 leaves room for the query).
         assert!(seam.exact, "a plane's field is exact");
         assert!(seam.gap < 1e-9 && seam.angle < 1e-9, "gap {} angle {}", seam.gap, seam.angle);
@@ -1438,7 +1439,7 @@ mod tests {
         assert!(Solidcore.tspline_locked(&flat, &[(1, TSide::T0, Continuity::G0)]).is_err(), "no chart 1");
     }
 
-    /// An attached sheet keeps its record (T-spline Surface step 2, case S1): its faces, keyed and
+    /// An attached sheet keeps its record: its faces, keyed and
     /// assembled by the one assembly, give, tolerance fields aside, the record the rectangle
     /// assembly gave before it (`crate::tspline::before_keys`), its strip's T-points included.
     #[test]

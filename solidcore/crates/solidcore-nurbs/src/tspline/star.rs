@@ -1,5 +1,5 @@
 //! Star points: one bicubic spline face per square of a quad cage round its extraordinary
-//! vertices, by Fan and Peters' construction (T-spline Surface, step 2 design §3.2, §4.2, §5, §9),
+//! vertices, by Fan and Peters' construction,
 //! built standalone from the cage points each face reads. Fitting it into the atlas (rule (Z),
 //! ring splits, the n-gon start) belongs to the atlas: this module takes points and gives faces.
 //!
@@ -62,7 +62,7 @@
 //!   `s^l = sin 2πl/n`, `e_i = σ_n / (3(2 + ω_n)) Σ_l (δ_i p^l + β_i p^(n+l))`, `δ1 = ω_n c^l`,
 //!   `β1 = c^l + c^(l+1)`, `δ2 = ω_n s^l`, `β2 = s^l + s^(l+1)`, `ω_n = 16 λ_n − 4`,
 //!   `λ_n = (c_n + 5 + √((c_n + 9)(c_n + 1)))/16`, `σ_3 = 0.53` (FP's choice), `σ_n = 1/(4λ_n)`
-//!   above (design §5). `b11` per sector `(6(b10 + b01) − 4 b00 + q11)/9`, `b01` the next spoke's
+//!   above. `b11` per sector `(6(b10 + b01) − 4 b00 + q11)/9`, `b01` the next spoke's
 //!   `b10`.
 //! - **Per edge** (FP §2.6, §2.7): the boundary `b0 … b9` (Greville labels) and, when an end is
 //!   extraordinary, both faces' first inner rows. `b0`, `b1`, `b8`, `b9` are the ends' `b00`,
@@ -118,7 +118,7 @@
 //! - FP states the `b44` rule without a condition; it is applied to the four centre coefficients of
 //!   every face. Where both lines through a centre coefficient are single cubics (a square with four
 //!   valence-4 corners) it gives the knot-insertion value in exact arithmetic.
-//! - Otherwise the design's §4.2 formulas are the paper's, checked against its rendered pages:
+//! - Otherwise the formulas are the paper's, checked against its rendered pages:
 //!   (5)'s numerator is the sum over `l` of `n p + 4 p^l + p^(n+l)`, that is `n² p + …`.
 //!
 //! # Rational cages
@@ -132,7 +132,7 @@
 //! negative factors, so positive cage weights do not make the weight function positive: every
 //! face's weight coefficients are compared with 0 as they are (they are the face's own numbers, so
 //! the comparison is exact), and a face with one `≤ 0` is refused, naming its star point: "not
-//! provably positive", since coefficients only bound the function (design §4.2).
+//! provably positive", since coefficients only bound the function.
 //!
 //! # Rounding
 //!
@@ -174,17 +174,17 @@
 //! `C`), together with `u1 + u4 = 2u3`, which 3b's `b40` and `b50` give; 3c's joins need only its
 //! `b40`, `b50` and `λ1 = λ0/2` (exact).
 //!
-//! **The tangent plane.** A star point has one where `e1 × e2 ≠ 0` (design §9). With the cage's
+//! **The tangent plane.** A star point has one where `e1 × e2 ≠ 0`. With the cage's
 //! weights the plane's directions are `t_i = e_i,xyz W − X e_i,w`, `(X, W) = b00`; `t1 × t2` is
 //! computed with a running bound on each value (each product and difference adding its operands'
 //! bounds and one rounding), and the plane is certified only where a component exceeds its bound.
-//! Otherwise the star point is reported as having no tangent plane (S16): it builds, G1 holds as a
+//! Otherwise the star point is reported as having no tangent plane: it builds, G1 holds as a
 //! parametric identity, and geometric G1 there is not claimed.
 //!
 //! # Linear cages
 //!
-//! Degree `[1, 1]` cages are bilinear and C0 everywhere; FP does not apply and neither does (Z)
-//! (design §3.3). [`build_linear`] gives each square its bilinear face, on `[0, 9]²` like the
+//! Degree `[1, 1]` cages are bilinear and C0 everywhere; FP does not apply and neither does (Z).
+//! [`build_linear`] gives each square its bilinear face, on `[0, 9]²` like the
 //! cubic faces, from the same [`StarNet`].
 //!
 //! Not upstream (SMLib has no star-point faces). Deviations: none. No recursion.
@@ -409,7 +409,7 @@ pub struct StarSurface {
 }
 
 impl StarSurface {
-    /// The points of the star points that have no tangent plane (design S16).
+    /// The points of the star points that have no tangent plane.
     pub fn without_tangent_plane(&self) -> Vec<usize> {
         self.vertices
             .iter()
@@ -1368,7 +1368,7 @@ fn normal(e: [HPoint; 2], size: [Size; 2], b00: (HPoint, Size)) -> Option<Vec3> 
 }
 
 /// Bilinear faces for a linear (`[1, 1]`) cage: each square's four corner points, on `[0, 9]²`,
-/// C0 and no FP (design §3.3). The net is checked as [`build`] checks it.
+/// C0 and no FP. The net is checked as [`build`] checks it.
 pub fn build_linear(net: &StarNet) -> SplineResult<Vec<Tensor>> {
     topology(net)?;
     let mut out = Vec::new();
@@ -1391,7 +1391,7 @@ pub fn build_linear(net: &StarNet) -> SplineResult<Vec<Tensor>> {
 // Checks
 // ---------------------------------------------------------------------------------------------
 
-/// The G1 residual of one spoke (design §9): per piece `ℓ` of the edge (`u ∈ [3ℓ, 3ℓ + 3]`), the
+/// The G1 residual of one spoke: per piece `ℓ` of the edge (`u ∈ [3ℓ, 3ℓ + 3]`), the
 /// degree-4 Bernstein coefficients of `∂2 b^k(u, 0) + ∂1 b^(k−1)(0, u) − α^k(u) ∂1 b^k(u, 0)`, in the
 /// edge's frame and its `[0, 9]` parameter, with each coefficient's floor.
 #[derive(Clone, Debug, PartialEq)]
@@ -1417,7 +1417,7 @@ impl SpokeResidual {
     }
 }
 
-/// The G1 residual of every edge with a star end whose two faces are both built (design §9).
+/// The G1 residual of every edge with a star end whose two faces are both built.
 pub fn g1_residual(surface: &StarSurface) -> SplineResult<Vec<SpokeResidual>> {
     let mut out = Vec::new();
     for (ei, e) in surface.edges.iter().enumerate() {
@@ -1643,7 +1643,7 @@ fn jet_of<T: Lin>(net: &[[T; 8]; 8], c: usize) -> SplineResult<[[T; 8]; 3]> {
     Ok(out)
 }
 
-/// The C2 jump between two faces across a shared side (design §9): order `r`,
+/// The C2 jump between two faces across a shared side: order `r`,
 /// `jump[r][a] = a_jet[r][a] − (−1)^r b_jet[r][7 − a]` (the second face runs the side the other
 /// way and its inward direction is the first's outward one), with floors.
 #[derive(Clone, Debug, PartialEq)]

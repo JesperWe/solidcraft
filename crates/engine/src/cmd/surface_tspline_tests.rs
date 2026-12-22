@@ -138,8 +138,8 @@ fn the_net_lists_points_lines_and_squares_in_the_world() {
 }
 
 /// A cubic cage over grid lines −1…7 along s and −1…5 along t (unit knots), its points
-/// `(10 s, 10 t, 0)`, cut along the full column s = 3 into two charts joined there (T-spline
-/// Surface step 2, case S2): chart 1's rows are carried from chart 0 (`null` but its first), and
+/// `(10 s, 10 t, 0)`, cut along the full column s = 3 into two charts joined there : chart 1's rows
+/// are carried from chart 0 (`null` but its first), and
 /// the 7 points on the join are listed once, chart 0's first: 35 + 28 = 63 points, chart 0's
 /// domain s 0…3 and chart 1's 3…6, t 0…4 in both.
 fn two_charts() -> solidcraft_doc::tspline_surface::Definition {
@@ -239,7 +239,7 @@ fn squares_are_split_and_merged_in_their_chart() {
     assert_eq!(s.doc, before, "the refusals changed the design");
 }
 
-/// A pentagon start (`sides: 5`, step 2 design §8.1): five kites of 3 × 3 squares round one star
+/// A pentagon start (`sides: 5`): five kites of 3 × 3 squares round one star
 /// point of valence 5 at the plane's origin (centred by default), flat, its outline the regular
 /// pentagon inscribed in the 40 × 30 ellipse with a corner on +y. Its area is that pentagon's,
 /// the affine image of the unit circle's: 20 · 15 · (5/2) sin 72°. Its sheet is three faces per
@@ -605,7 +605,7 @@ fn a_locked_point_does_not_move_and_a_linear_cage_takes_no_g1() {
     assert_eq!(s.doc, before, "a refused attachment changes nothing");
 }
 
-/// Side t0 attached at G0 to a 3D control point spline drawn before the sheet (curve attach, T3).
+/// Side t0 attached at G0 to a 3D control point spline drawn before the sheet.
 /// A cubic control point spline starts on its first control point and ends on its last, and at G0
 /// the side is the curve itself, one strip for one curve: so the sheet has an edge from
 /// (0, −10, 10) to (120, −10, 10). The net says the side runs along curves and lists the sketch as
@@ -659,7 +659,7 @@ fn a_side_attached_to_a_3d_spline_follows_it_at_touch_only() {
     let before = s.doc.clone();
     let refused = s.execute("surface.tspline.attach", &json!({"feature": "Sheet", "side": "t0", "order": "g1"}));
     assert!(refused.as_ref().is_err_and(|e| e.to_string().contains("Side t0 is attached to sketch curves")), "{refused:?}");
-    // Nor does one of its curves take Tangent of its own (per-edge orders, step 3 design §5.3).
+    // Nor does one of its curves take Tangent of its own (per-edge orders).
     let refused = s.execute("surface.tspline.edge_order", &json!({"feature": "Sheet", "side": "t0", "edge": [60, -20, 20], "order": "g1"}));
     assert!(refused.as_ref().is_err_and(|e| e.to_string().contains("Tangent and Curvature need a body's edges")), "{refused:?}");
     assert_eq!(s.doc, before, "a refused order change changes nothing");
@@ -754,8 +754,8 @@ fn a_weight_pulls_the_sheet_towards_its_point_and_only_it_changes() {
     assert_eq!(s.doc, design, "a refused weight changes nothing");
 }
 
-/// A pentagon's bottom side attached at G1 to the top front edge of a box under it (step 2 design
-/// §7, case S14). The pentagon of 2 × 2 kites is inscribed in the 20 mm circle round the origin, a
+/// A pentagon's bottom side attached at G1 to the top front edge of a box under it. The pentagon
+/// of 2 × 2 kites is inscribed in the 20 mm circle round the origin, a
 /// corner on +y, so its bottom side runs from (−10 sin 36°, −10 cos 36°) to (10 sin 36°, −10 cos 36°),
 /// along x, and the box [−10 sin 36°, 10 sin 36°] × [−10 cos 36° − 10, −10 cos 36°] × [−10, 0] has that
 /// side as its top front edge. The side is kite 1's `t1` and kite 2's `s1` joined at the middle:
@@ -872,7 +872,7 @@ fn a_pentagons_side_attaches_by_either_of_its_kites() {
     }
 }
 
-/// Per-edge orders (step 3 design §5.3), on the block [0, 10] × [−5, 0] × [−10, 0] of solidcore's
+/// Per-edge orders, on the block [0, 10] × [−5, 0] × [−10, 0] of solidcore's
 /// own case: side t0 of a flat 15 × 5 sheet attached at Touch to the top's short left edge, from
 /// (0, −5, 0) to (0, 0, 0), and on to its front edge, to (10, 0, 0). The front edge set to Tangent
 /// alone (continuing the top face, the one the sheet points away from, as solidcore's case pins the
@@ -953,7 +953,7 @@ fn an_edge_of_a_chain_takes_its_own_order_and_the_side_eases_between() {
     assert_eq!((one.ease_angle, one.ease_curvature), (0.0, 0.0), "a side of one order has no ease: {one:?}");
 }
 
-/// Fill (T-spline Surface step 3, design §9.1; cases F15, F20 and §4.3's offsets and rebase). A
+/// Fill, its offsets and their rebase. A
 /// lid on the rim of a pocket 20 × 20 × 10 in a block 40 × 40 × 20, joined (the default), fills the
 /// pocket: the block stays one body under its name, now 40 · 40 · 20 = 32000 mm³ in place of 28000,
 /// its six outer faces keep their names through the fill's history, the pocket's five go, and the
@@ -967,9 +967,9 @@ fn an_edge_of_a_chain_takes_its_own_order_and_the_side_eases_between() {
 /// the split worked out on its own, so the shape does not move at the edit. Join off gives the block its pocket back
 /// and Join on sews the shaped lid in again. Saved offsets that are not one per free point are
 /// refused as malformed, naming the fill. A pocket round an island, its rim and the island's top
-/// edges picked together, fills as a ring round the island (F2), joined into a closed block of
+/// edges picked together, fills as a ring round the island, joined into a closed block of
 /// 32000 mm³. A square pocket's corners marked straight fill as an O-grid, and two marks taken away
-/// lay it out again. A block's top face replaced (F3) stays closed at its volume, fitted to rounding, the
+/// lay it out again. A block's top face replaced stays closed at its volume, fitted to rounding, the
 /// old face gone and the saved form read back as written. Two openings picked together are
 /// refused; each refusal
 /// leaves the design as it was. How a fill and a replacement meet their edges changes after
@@ -1140,7 +1140,7 @@ fn a_fill_lids_a_pocket_keeps_its_offsets_through_a_split_and_refuses_two_openin
     assert!(e.as_ref().is_err_and(|e| e.to_string().contains("Lid: the saved fill is malformed")), "{e:?}");
     assert_eq!(s.doc, design, "malformed offsets change nothing");
 
-    // A hole (F2): a pocket 20 × 20 × 10 round an island 6 × 6, both up to the top, the pocket's
+    // A hole: a pocket 20 × 20 × 10 round an island 6 × 6, both up to the top, the pocket's
     // rim and the island's top edges picked together. The island is the opening's hole, so the
     // layout is a ring round it, and the lid joined over the pocket closes it: the block is whole
     // again, 40 · 40 · 20 = 32000 mm³ in place of 32000 − 4000 + 360 = 28360.
@@ -1161,9 +1161,9 @@ fn a_fill_lids_a_pocket_keeps_its_offsets_through_a_split_and_refuses_two_openin
     assert_eq!(b["closed"], json!(true), "{b}");
     assert!((f(&b["volume_mm3"]) - 32000.0).abs() < 32e-3, "the pocket filled round its island: {b}");
 
-    // Replace (F3): a block's top face replaced by a T-spline Surface laid out on its loop, fitted
+    // Replace: a block's top face replaced by a T-spline Surface laid out on its loop, fitted
     // to it and sewn back in its place. Its edges meet the sides at right angles, so as the old face
-    // did is Touch (g0) on all four, and a plane with G0 edges is fitted to rounding (design §10):
+    // did is Touch (g0) on all four, and a plane with G0 edges is fitted to rounding:
     // the cage is the flat start in z = 20, so each fit distance is the rounding of points of size
     // at most 360 mm through some thousand operations, under 360 · 1e3 · 2.2e-16 ≈ 8e-11 mm, so
     // 1e-9 mm holds it. The block stays closed at 40 · 40 · 20 = 32000 mm³, and the top face's name
@@ -1293,7 +1293,7 @@ fn a_fill_lids_a_pocket_keeps_its_offsets_through_a_split_and_refuses_two_openin
     run(&mut s, "surface.tspline.edge_order", json!({"feature": "Cap", "side": own["side"], "order": "g1"}));
     assert_eq!(orders(&s, "Cap"), (Value::Null, json!("g1"), 0), "the edge's own order is taken away");
 
-    // Marks on the rim (design §9.1's `corners`): a square pocket's four corners marked straight
+    // Marks on the rim: a square pocket's four corners marked straight
     // leave a rim with no corner, so the layout is an O-grid, joined over the pocket as before
     // (40 · 40 · 20 = 32000 mm³); the marks are saved by their edges' names. Two opposite marks
     // taken away (surface.tspline.mark) give back two corners: the fill is laid out again, with
@@ -1353,7 +1353,7 @@ fn a_fill_lids_a_pocket_keeps_its_offsets_through_a_split_and_refuses_two_openin
     assert!(e.is_err(), "no mark there: {e:?}");
     assert_eq!(s.doc, design, "a refused mark changes nothing");
 
-    // Two openings picked together (R10).
+    // Two openings picked together.
     run(&mut s, "solid.box", json!({"corner": [100, 0, 0], "length": 60, "width": 30, "height": 20, "body_name": "Plate"}));
     for x in [110, 140] {
         run(&mut s, "solid.box", json!({"corner": [x, 10, 10], "length": 10, "width": 10, "height": 10, "operation": "cut", "targets": ["Plate"]}));

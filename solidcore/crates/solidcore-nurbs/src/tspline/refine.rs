@@ -18,7 +18,7 @@
 //! handled as line references, so every comparison is exact; no new index line appears after
 //! the cuts, so the work is bounded by the grid.
 //!
-//! A record's knots are keyed by `(chart, line)` (T-spline Surface, step 2 design §2.3): the
+//! A record's knots are keyed by `(chart, line)`: the
 //! chart a line is in and its index there, so a record whose rays cross a join names lines of
 //! two charts. A T-spline of one chart has chart 0 only, and records are ordered by chart first,
 //! so they are visited, split and summed in the order of their line indices, as before the
@@ -108,7 +108,7 @@ impl TSpline {
     /// t-extension; Scott et al. 2012).
     ///
     /// On an atlas the cuts are chart 0's ([`TSpline::refine_report`], which may split star points'
-    /// rings first, design §6.2 D8).
+    /// rings first).
     pub fn refine(&self, cuts: &[Cut]) -> SplineResult<TSpline> {
         if self.atlas.is_some() {
             let on: Vec<(usize, Cut)> = cuts.iter().map(|&c| (0, c)).collect();

@@ -773,7 +773,7 @@ pub fn proved_bounding_box(
     // narrows that box is done (the trims made on the copy, the strips classified). It was done
     // for nothing on every face of an offset at each of its merge's booleans: on a stitched
     // T-spline sheet thickened, 126 booleans, each making the trims of its implicit offset
-    // faces on a fresh copy of the offset (the owner's pipe-e2e.sc, 2026-12-20)
+    // faces on a fresh copy of the offset
     if !surface.has_certified_net() {
         return Ok(None);
     }

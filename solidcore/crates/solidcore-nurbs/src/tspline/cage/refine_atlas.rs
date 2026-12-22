@@ -1,5 +1,5 @@
-//! Refinement of an atlas (T-spline Surface, step 2 design §2.3 "one refine", §6.2–§6.4, §7;
-//! milestone M3c): knot insertion that keeps the surface, chart by chart and across the joins.
+//! Refinement of an atlas : knot insertion that keeps the surface, chart by chart and across the
+//! joins.
 //!
 //! # The grid after
 //!
@@ -7,18 +7,20 @@
 //! range, carried on each way until a line across meets it, so that every face it crosses is split
 //! whole. A line that then meets a join from one side only is carried across it, as a split's line
 //! is (the `cage` module notes, Atlases: `carry_all`), so the joins stay conforming. A cut that would
-//! cross a star point's rings first makes D8's ring splits, counted before anything changes
+//! cross a star point's rings first makes the ring splits that clear it, counted before anything
+//! changes
 //! (`ring_splits_in`, the `star_atlas` module notes): inside a cluster the surface is Fan and
-//! Peters' construction from the cage points, which no knot insertion keeps (design §6.2), so the
+//! Peters' construction from the cage points, which no knot insertion keeps, so the
 //! rings are split (an edit, which the report names) and the cut passes outside them. A cut at
 //! `x ≥ 3d` from the star point changes no point Fan and Peters read: inserting a knot in the span
 //! `[3d, 4d]` (step `d`) keeps every coefficient anchored at or below `2d` (Boehm insertion, The
 //! NURBS Book §5.2: only those anchored from `3d` on are made anew), and the points Fan and Peters
 //! read lie within `2d`; the functions that meet a star square keep their pieces there, which depend
-//! on the knots up to `3d` only (rule (Z), design §3.3). Last, the new grid is closed to analysis-suitability, only the conflicts its new
-//! T-junctions make (`close_report` with the points before, as a ring split closes itself), so the
-//! spaces before and after nest (Scott, Li, Sederberg, Hughes 2012). The grid's new points are
-//! placed by the split rule only for the moment: all of them are replaced below.
+//! on the knots up to `3d` only (rule (Z)). Last, the new grid is closed to analysis-suitability,
+//! only the conflicts its new T-junctions make (`close_report` with the points before, as a ring
+//! split closes itself), so the spaces before and after nest (Scott, Li, Sederberg, Hughes 2012).
+//! The grid's new points are placed by the split rule only for the moment: all of them are replaced
+//! below.
 //!
 //! # The points after
 //!
@@ -42,7 +44,8 @@
 //! area: every vertex of the chart has a function after that meets the domain in an area, and a
 //! function's pieces lie inside its support, so no other function reaches the chart's points. A
 //! stand-in's function is no record: it is no point of the sheet, it meets the chart only in its
-//! star square (the `atlas` module notes), and by (Z) and D8 no cut comes near enough to split it.
+//! star square (the `atlas` module notes), and by (Z) and the ring splits no cut comes near enough
+//! to split it.
 //! An edge the records need on a line of the copy that the block holding it does not have (a line of
 //! another block merged into the copy) becomes a line of that block's chart, placed by the block's
 //! turn and shift (`grown_cuts`). Summed per vertex they are the copy after's points for the same surface, exactly in exact
@@ -52,8 +55,8 @@
 //! do the star faces. The atlas is rebuilt from its charts with those points.
 //!
 //! A line the closure of the refined grid would carry across a cluster asks for ring splits too:
-//! they are made on the cage before (where the sheet is), counted and reported as D8's for the cuts
-//! are, and the round starts again.
+//! they are made on the cage before (where the sheet is), counted and reported as those for the
+//! cuts are, and the round starts again.
 //!
 //! Not upstream. Deviations: none.
 
@@ -82,7 +85,7 @@ impl TSpline {
     /// The same surface with `cuts` refined in (module notes), each cut a chart and a line in that
     /// chart's own parameters, carried across the joins it reaches and closed to
     /// analysis-suitability; first, where a cut would cross a star point's rings, the ring splits
-    /// that clear it (design §6.2 D8), which do move the sheet there. The report names the star
+    /// that clear it, which do move the sheet there. The report names the star
     /// points of those ring splits, once per split, as numbered in the result, and the lines the
     /// closure added. Refused past [`super::super::MAX_POINTS`], naming the size. On a T-spline of
     /// one chart (every cut chart 0), [`TSpline::refine`] with an empty report.
@@ -196,10 +199,10 @@ impl TSpline {
         Ok(())
     }
 
-    /// One round of [`TSpline::refine_report`] (module notes): the cuts `all` with D8's ring splits
-    /// first, for the cuts and for the lines the closure carries (made on this cage, their star
-    /// points added to `refs`), carried and closed, its work counted in `work`. The cage the round
-    /// was made on (this one, ring-split where it had to be) and the grid after, its points
+    /// One round of [`TSpline::refine_report`] (module notes): the cuts `all` with their ring
+    /// splits first, for the cuts and for the lines the closure carries (made on this cage, their
+    /// star points added to `refs`), carried and closed, its work counted in `work`. The cage the
+    /// round was made on (this one, ring-split where it had to be) and the grid after, its points
     /// placeholders, with the lines the closure added.
     fn refine_round(
         &self,
@@ -285,8 +288,9 @@ impl TSpline {
         for (c, (old, new)) in before.ext.iter().zip(&copies).enumerate() {
             let [ms, mt] = line_maps(before, after, old, new)?;
             // The records (module notes, The points after): the functions of the copy before that
-            // are real points' (a stand-in's is no point of the sheet, and by (Z) and D8 no cut comes
-            // near enough to split one, so it would only stay a stand-in's) and whose support meets
+            // are real points' (a stand-in's is no point of the sheet, and by (Z) and the ring
+            // splits no cut comes near enough to split one, so it would only stay a stand-in's) and
+            // whose support meets
             // the chart's domain in an area. Every vertex of the chart, its frame and join points
             // included, has a function after that meets the domain in an area, and a function's
             // pieces lie inside its support, so no other function reaches the chart's points.

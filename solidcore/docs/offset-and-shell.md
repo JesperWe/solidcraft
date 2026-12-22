@@ -1086,7 +1086,7 @@ local operation.
   its parameter at a breakpoint it misses (a knot of multiplicity `p - 1` or `p`), the offset's
   derivatives jump there, so the fit's error only halves with each level and can stop above the
   tolerance after its five. A star face (bicubic over `[0, 9]`, double knots at 3 and 6) is one:
-  on `pipe-e2e.sc` (2026-12-20) its fit went from 1.3e-3 to 1.8e-5 over levels 0 to 6, never
+  on one such face its fit went from 1.3e-3 to 1.8e-5 over levels 0 to 6, never
   within 5e-6, while its certified net was within 4e-6 in milliseconds but has `C0` knots there,
   which the export does not write for a face with no offset definition (a later offset of that
   bare net would have to prove it tangent continuous at them).
@@ -1095,16 +1095,14 @@ local operation.
   face with one creased edge is extended on its tangent sides too, and a margin between the
   tolerance and what the shrink's snapping tolerance (a thousandth of the face's domain) spans
   makes an extension thinner than that snap. A face's trims then stray past the extension's
-  joint by rounding, and its certified net would carry a span as thin as the stray: on
-  `pipe-e2e.sc` (2026-12-20) spans of 1.02e-6 and 1.19e-6, which SMLib's test #2 refuses as
+  joint by rounding, and its certified net would carry a span as thin as the stray: on a stitched sheet with G2 T-spline caps, spans of 1.02e-6 and 1.19e-6, which SMLib's test #2 refuses as
   internal poles. Before the nets are made such a bound runs on past the joint where the surface
   goes that far, and else stops at the joint, trims kept (`shrink_geometry_for_nets`; on a
   finished body, a symmetric thicken's back skin, `cut_net_slivers`), for strays up to
-  `SLIVER_STRAY` of the snap, a judgement argued at the constant. Without the stop (tried on
-  2026-12-21) the poles came back on that body.
+  `SLIVER_STRAY` of the snap, a judgement argued at the constant. Without the stop the poles come back on such a body.
 - The merge of an extended offset (`piecewise_merge_related`) runs two booleans per offset
   face over a growing result: about 126 on a stitched T-spline sheet of 57 faces
-  (`pipe-e2e.sc`, 2026-12-20), 25 to 45 s of a 0.4 mm thicken. Most face pairs are mated and
+  , most of the time of a thin thicken. Most face pairs are mated and
   skipped; those left are offsets of faces that touch only at a shared vertex (a star point's
   fan), each ~94 ms to intersect without a march, and each boolean copies the other operand's
   kept faces (`make_other_faces`). Two follow-ups: a proof that the offsets of faces round a

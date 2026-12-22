@@ -6,7 +6,7 @@
 //! call with [`TSplineError::Unsupported`].
 //!
 //! A cage may be several charts, rectangles of grid lines glued side to side ([`TSplineDef::charts`],
-//! [`TSplineDef::joins`]; T-spline Surface step 2 design §2): chart 0 is the definition's own grid,
+//! [`TSplineDef::joins`]): chart 0 is the definition's own grid,
 //! and its control points are listed once for the whole sheet.
 
 use cad_values::Vec3;
@@ -24,7 +24,7 @@ pub const MAX_VALENCE: usize = solidcore_nurbs::tspline::MAX_VALENCE;
 /// ([`TSplines::tspline_polygon_cage`]) and the ring splits of an edit are held to.
 pub const MAX_POINTS: usize = solidcore_nurbs::tspline::MAX_POINTS;
 /// The least weight an edit may give a cage point, the hidden frame points included: the kernel's
-/// own limit ([`TSplines::tspline_weighted`]), the owner's range of 1/8 to 8.
+/// own limit ([`TSplines::tspline_weighted`]): the range is 1/8 to 8.
 pub const MIN_WEIGHT: f64 = solidcore_nurbs::tspline::MIN_WEIGHT;
 /// The greatest weight an edit may give a cage point, the hidden frame points included, as
 /// [`MIN_WEIGHT`].
@@ -36,7 +36,7 @@ pub const BAND_LEAST: f64 = solidcore_nurbs::tspline::attach::BAND_LEAST;
 pub const BAND_MOST: f64 = solidcore_nurbs::tspline::attach::BAND_MOST;
 
 /// How far an attached side's change of tangent (and curvature) reaches into the sheet
-/// ([`TTie::band`], the thin continuity band design).
+/// ([`TTie::band`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum TBand {
     /// The cage's own reach: about two cells in from the side at G1, three at G2.
@@ -451,7 +451,7 @@ pub enum TRowCut {
 /// layout needs more (an O-grid or a lens takes 3 for a cubic).
 pub const FILL_SPANS: std::ops::RangeInclusive<usize> = 2..=16;
 
-/// An opening to fill ([`TSplines::tspline_fill`], T-spline Surface step 3 design §2–§6): the closed
+/// An opening to fill ([`TSplines::tspline_fill`]): the closed
 /// loops of a body's edges round it, its rim and any holes in it, picked by points on them, laid
 /// out as a cage, started smooth inside and met at its edges.
 #[derive(Clone, Debug)]
@@ -480,7 +480,7 @@ pub struct TFill<'a, F> {
     pub marks: Vec<TRimMark>,
 }
 
-/// A mark on an edge of an opening to fill ([`TFill::marks`], step 3 design §9.1's `corners`).
+/// A mark on an edge of an opening to fill ([`TFill::marks`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TRimMark {
     /// A point on the edge: the edge nearest it, the mark at its point nearest it.
@@ -499,7 +499,7 @@ pub enum TMarkClass {
     Straight,
 }
 
-/// A saved fill ([`TFill::saved`], design §4.3): the cage as saved, in the targets' coordinates,
+/// A saved fill ([`TFill::saved`]): the cage as saved, in the targets' coordinates,
 /// and one offset per free point of the start on its grid, in point order. Each free point is
 /// rebuilt as the start plus its offset, every other point and every weight kept; the locked points
 /// are fitted to the rim again.
@@ -512,7 +512,7 @@ pub struct TFillSaved<'a> {
     pub offsets: &'a [Vec3],
 }
 
-/// The kind of layout a Fill made ([`TFillLayout::family`], design §3.3).
+/// The kind of layout a Fill made ([`TFillLayout::family`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TFillFamily {
     /// No corner: a square in the middle with four round it.
@@ -610,8 +610,8 @@ pub struct TFilled<F> {
     pub layout: TFillLayout,
 }
 
-/// A face to replace with a T-spline sheet ([`TSplines::tspline_replace`], T-spline Surface step 3
-/// design §7): laid out on the face's loops, fitted to the face, met at its edges and sewn back
+/// A face to replace with a T-spline sheet ([`TSplines::tspline_replace`]): laid out on the face's
+/// loops, fitted to the face, met at its edges and sewn back
 /// into the body in the face's place.
 #[derive(Clone, Debug)]
 pub struct TReplace<'a, F> {
@@ -620,7 +620,7 @@ pub struct TReplace<'a, F> {
     /// The face, by its index among the body's faces.
     pub face: usize,
     /// How the sheet meets the faces beside every edge not in `orders`; `None` as the old face met
-    /// them (design D7: G1 where it met its neighbour smoothly, G0 elsewhere).
+    /// them (G1 where it met its neighbour smoothly, G0 elsewhere).
     pub order: Option<Continuity>,
     /// Edges of the face with their own order: each by its index among the body's edges. An edge
     /// the face's loops do not hold, and two orders on one edge, are refused.
@@ -634,7 +634,7 @@ pub struct TReplace<'a, F> {
     pub saved: Option<TFillSaved<'a>>,
 }
 
-/// How closely a replacing sheet follows the old face (design §7.3), in the targets' units (mm):
+/// How closely a replacing sheet follows the old face, in the targets' units (mm):
 /// the distance from the sheet to its foot on the old face's surface, measured at stations.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TReplaceFit {
@@ -659,8 +659,8 @@ pub struct TReplaced<F> {
     pub fit: TReplaceFit,
 }
 
-/// A fill's cage after an edit of its grid, rebased ([`TSplines::tspline_fill_rebase`], design
-/// §4.3): the absolute points kept, the start solved on the new grid, the offsets taken from it.
+/// A fill's cage after an edit of its grid, rebased ([`TSplines::tspline_fill_rebase`]): the
+/// absolute points kept, the start solved on the new grid, the offsets taken from it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TFillRebased {
     /// The edited cage closed under its sides' attach rule: the cage to save.
@@ -884,7 +884,7 @@ pub trait TSplines: Backend {
     ///
     /// As [`TSplines::tspline_sheet`].
     fn tspline_sheet_noted(&self, ts: &TSplineDef, one_face: bool) -> Result<(Self::Form, Vec<String>), Self::Error>;
-    /// The opening `fill` names filled with a T-spline sheet (step 3 design §2–§6): its rim read as
+    /// The opening `fill` names filled with a T-spline sheet: its rim read as
     /// one loop, laid out as a cage, started smooth inside, met at each edge at its order, and,
     /// with [`TFill::join`], sewn into the target. A saved fill ([`TFill::saved`]) is built again
     /// from the start the rim gives now plus its offsets, so the inside follows the rim.
@@ -898,16 +898,16 @@ pub trait TSplines: Backend {
     /// corners changed upstream), an offset count other than the free points'.
     fn tspline_fill(&self, fill: &TFill<'_, Self::Form>) -> Result<TFilled<Self::Form>, Self::Error>;
     /// `cage`, the cage of the fill `fill` names (its `saved` not read) after an edit of its grid (a
-    /// split, a split in two, a merge, a weight change) or a change of the orders `fill` names, rebased (design §4.3): closed under its
-    /// sides' attach rule at their orders, the start solved on it, and each free point's offset its
-    /// absolute point less the start's, so the shape does not move at the edit.
+    /// split, a split in two, a merge, a weight change) or a change of the orders `fill` names, rebased:
+    /// closed under its sides' attach rule at their orders, the start solved on it, and each free
+    /// point's offset its absolute point less the start's, so the shape does not move at the edit.
     ///
     /// # Errors
     ///
     /// As [`TSplines::tspline_fill`]'s rim; a cage not of the rim's layout (another degree, other
     /// charts, a side of the layout it has not), in the kernel's words.
     fn tspline_fill_rebase(&self, fill: &TFill<'_, Self::Form>, cage: &TSplineDef) -> Result<TFillRebased, Self::Error>;
-    /// The face `replace` names replaced by a T-spline sheet (step 3 design §7): laid out on its
+    /// The face `replace` names replaced by a T-spline sheet: laid out on its
     /// loops, started, fitted to the face, met at its edges at their orders and sewn back into the
     /// body in its place, with the fit's report. A saved replacement ([`TReplace::saved`]) is built
     /// again from the start and fit on its grid plus its offsets, with no fit of its own.

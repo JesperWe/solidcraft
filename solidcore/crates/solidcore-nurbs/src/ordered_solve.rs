@@ -9,7 +9,7 @@
 //! ([`LinearSolveFailure`]); the kernel re-exports both and turns the refusal into its
 //! `SolidError` (`NurbsFailure::LinearSolve`) where it propagates one.
 //!
-//! **Several right-hand sides** ([`Normal::solve_columns`]; T-spline Surface, step 3 design §4.2,
+//! **Several right-hand sides** ([`Normal::solve_columns`],
 //! where x, y and z share one matrix): each solve is split into its factorisation, which does not
 //! read the right-hand side, and its substitution; the factorisation is made once and the
 //! substitution per column, each with the operations of the one-column solve in their order, so
@@ -463,8 +463,8 @@ impl Normal {
         }
     }
 
-    /// [`Normal::solve`] for several right-hand sides with one factorisation (T-spline Surface,
-    /// step 3 design §4.2: x, y and z share one matrix). The matrix, and for the blocks every
+    /// [`Normal::solve`] for several right-hand sides with one factorisation (x, y and z share one
+    /// matrix). The matrix, and for the blocks every
     /// interior block, its couplings and the dense Schur complement, is factored once; each column
     /// is then substituted with the same operations in the same order as [`Normal::solve`] makes
     /// them, so each column of the result equals the one-column solve bit for bit (the factor does

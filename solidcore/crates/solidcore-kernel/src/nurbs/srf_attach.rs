@@ -8,13 +8,13 @@
 //! - [`chain`]: the chain as the side reads it: a circle or ellipse edge as an exact rational
 //!   quadratic spline, which way the side runs along the chain, and where its vertices fall on
 //!   the side.
-//! - [`corner`]: a corner where two attached sides meet (M2): one corner point, both sides'
+//! - [`corner`]: a corner where two attached sides meet: one corner point, both sides'
 //!   corner values and slopes from the conditions the two neighbours share there, and C2 fades
 //!   of what no surface can hold, with a report of what holds at the corner.
 //! - [`field`]: the neighbour's cross-boundary field along one curve, as homogeneous splines,
 //!   exact where the neighbour allows it, and the neighbour's quantities a caller decides the
 //!   field with (a plane's normal, the way into a face, a cone's apex, a sampled station).
-//! - [`loops`]: what a filled sheet adds (T-spline Surface, step 3): a closed run's targets round
+//! - [`loops`]: what a filled sheet adds: a closed run's targets round
 //!   its loop, its anchor's constant `K` and the wrap pair's scaled column, and the bisector at a
 //!   kink of the loop.
 //! - [`targets`]: the cross-derivative targets `T_0..T_k` of one side, one strip piece per curve

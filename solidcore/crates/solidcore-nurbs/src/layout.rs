@@ -1,6 +1,6 @@
-//! Quad layouts of an opening (T-spline Surface, step 3 design §3): which regions a loop, or a loop
+//! Quad layouts of an opening: which regions a loop, or a loop
 //! with holes, is cut into, where their corners and split points are, and which inner points they
-//! meet at. Shared by Fill (`tspline::atlas_layout`) and Patch (`fill_iso`, F4), so it computes
+//! meet at. Shared by Fill (`tspline::atlas_layout`) and Patch (`fill_iso`), so it computes
 //! nothing from coordinates: its inputs are numbers the kernel measured.
 //!
 //! # Input
@@ -9,16 +9,16 @@
 //! holes, each a cyclic list of vertices ([`LoopVertex`]), each with its class ([`Class`]), its
 //! turn θ in degrees about the opening, and the arc length of the loop from it to the next (the
 //! kernel's edge lengths). Each loop runs with the opening on its left, so a hole runs the other
-//! way round from the rim. A loop may visit a vertex twice (design §2.1): it is then two entries.
+//! way round from the rim. A loop may visit a vertex twice: it is then two entries.
 //! The loops' vertices are numbered one after the other, the rim's first ([`Layout::loops`]), and
 //! every vertex index here is that number. The caller's policy: which vertices are corners is
-//! already in the classes (Fill: θ < 135° per §3.1, a class the user forces included, and on a hole
+//! already in the classes (Fill: θ < 135°, a class the user forces included, and on a hole
 //! also the corners of the hole's own outline; Patch: turn > `corner_turn`), and the largest fan
 //! (Fill 8, Patch 16). With holes, the caller gives the seams' ends ([`Seam`], the kernel's
 //! `opening_seams`): for one hole the ring's start pair, for more the seams O–H₁, …, `H_h`–O. And
 //! a question the layout asks of the caller: where a cut at a place of a loop would fall
 //! ([`Lands`], the kernel's `edge_cut_lands` for Fill), so a split point that would fall on a
-//! vertex is that vertex (rule F25).
+//! vertex is that vertex.
 //!
 //! # Output
 //!
@@ -29,7 +29,7 @@
 //! and the loops' runs (between corners, a run meeting itself, or closed), each its loop points in
 //! order.
 //!
-//! # The layouts (design §3.3)
+//! # The layouts
 //!
 //! **One loop.** With `c` corners: 0 the O-grid (four ring regions `(S_k, S_k+1, C_k+1, C_k)`
 //! and the centre `(C_0 … C_3)`, the four `C` of valence 3), 1 the corner ring
@@ -43,7 +43,7 @@
 //! lie on a loop, else the nearest to that with both on a loop (a piece of the two-piece layout
 //! has seams between its loop sides), each part keeping at least one side fewer.
 //!
-//! **One hole: the ring** (design §3.3, R22). Every point of both loops has r = 2: `k` regions in
+//! **One hole: the ring**. Every point of both loops has r = 2: `k` regions in
 //! a ring, `(O_j, O_j+1, I_j+1, I_j)`, with no inner point, and each loop one closed run. The
 //! seams start at the caller's start pair `(O_0, I_0)` (the kernel's nearest pair of vertices).
 //! Each loop's fixed ends are its start and its corners, at their arc-length fractions from the
@@ -52,11 +52,11 @@
 //! (the rim's on a tie), or quarters where both have fewer. Each loop's fixed ends go into the
 //! slots in order, the start into slot 0, with the sum of the distances between each end's
 //! fraction and its slot's the least (the first such on a tie): so a loop with fewer corners gets
-//! its extra ends where the other loop's corners are (F22: a hexagon hole in a square rim, `k` = 6,
+//! its extra ends where the other loop's corners are (a hexagonal hole in a square rim, `k` = 6,
 //! two extra rim ends). An extra end is a split point placed by count between the fixed ends
 //! round it. Seam `j` joins the two loops' ends in slot `j`.
 //!
-//! **More holes: two pieces** (design §3.3). The caller's seams O–H₁, H₁–H₂, …, `H_h`–O cut the
+//! **More holes: two pieces**. The caller's seams O–H₁, H₁–H₂, …, `H_h`–O cut the
 //! opening into two discs. Piece A runs along the rim from `H_h`–O's end to O–H₁'s, along
 //! O–H₁, along H₁ from that seam's end to H₁–H₂'s, and so on round; piece B takes the other arcs and the seams
 //! the other way. A seam end is a split point of r = 2 (a corner of each piece), on its vertex or,
@@ -78,7 +78,7 @@
 //! region side `q_e q_e+1` starts at `q_e` on `T0` and `S1`, at `q_e+1` on `T1` and `S0`,
 //! `atlas_layout`): the region the anchor starts goes first, the others keep their order.
 //!
-//! # Split points (design §3.1)
+//! # Split points
 //!
 //! A side's split point, where it is the one split point of its interval (a fan's side, the
 //! O-grid's halves and quarters, a cut's seam ends and their halves), goes at the reflex vertex
@@ -86,7 +86,7 @@
 //! interval's arc-length middle. The lens's and the corner ring's split points go at thirds and
 //! sixths of their run, the ring's extra ends and a free seam end by count between the fixed points
 //! round them. The O-grid's first split point is the loop's first marked turn, else its vertex 0,
-//! the anchor of its closed run (design §5.1: a closed chain of several edges needs its anchor on
+//! the anchor of its closed run (a closed chain of several edges needs its anchor on
 //! a vertex).
 //!
 //! **Marked turns** ([`Class::Turn`]; Fill: a corner the user marks where the rim runs on smoothly
@@ -101,7 +101,7 @@
 //! which place theirs by count) is refused naming its vertex, with a tip (`Unsupported`).
 //!
 //! **Positions are the attachment's.** A split point on a vertex is a stop of its run: the
-//! attachment pins it there (design §5.4). Every other split point lies where the attachment's
+//! attachment pins it there. Every other split point lies where the attachment's
 //! own map puts the join between two charts: the run's arc length is proportional between stops,
 //! so a split point that is not a stop is placed by chart sides counted between the stops round
 //! it. A split point at the middle of its interval is that place whenever its interval's halves
@@ -114,14 +114,13 @@
 //!
 //! Each layout is checked before it is returned, exactly, on integers:
 //! - **the index sum** (Bommes et al. 2013): Σ over loop points of (2 − r) plus Σ over inner points
-//!   of (4 − valence) equals 4(1 − h) for `h` holes, with r = 1 at corners and 2 at split points
-//!   (design §3.2);
+//!   of (4 − valence) equals 4(1 − h) for `h` holes, with r = 1 at corners and 2 at split points;
 //! - **the chart-corner count**: Σ over points of the regions meeting there equals 4 × regions;
 //! - **pairing**: every interior side lies in exactly two regions, traversed opposite ways, and
 //!   every loop side in exactly one, along its loop. With the count above this excludes T-points:
 //!   a point inside another region's side would leave that side unpaired;
 //! - **(Z) room**: no inner point is a loop point, so with `n ≥ 2` spans per region side every
-//!   star point stands at least two squares from the loop (design §3.4);
+//!   star point stands at least two squares from the loop;
 //! - **anchors**: each closed run's lowest region starts its side on the run at the run's anchor.
 //!
 //! A failed check is a defect, never a refusal: every family is derived to pass.
@@ -173,7 +172,7 @@ pub const MAX_PIECES: usize = 64;
 /// (`tspline::MAX_VALENCE`).
 pub const FANS: std::ops::RangeInclusive<usize> = 5..=16;
 
-/// A loop vertex's class (design §3.1): the caller's corner rule's answer.
+/// A loop vertex's class: the caller's corner rule's answer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Class {
     /// A corner of one region, a sheet corner (r = 1); on a ring, a seam end.
@@ -198,7 +197,7 @@ pub struct LoopVertex {
 
 /// A place on a loop: on edge `edge` (from vertex `edge` to the next of its loop), at the fraction
 /// `at` of it, `0 ≤ at < 1`; `at = 0` is vertex `edge`. The fraction is of the edge's arc length,
-/// which the attachment's map makes the fraction of the edge's parameter too (design §5.4: arc
+/// which the attachment's map makes the fraction of the edge's parameter too (arc
 /// length proportional between stops, each edge's map affine).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LoopPos {
@@ -230,7 +229,7 @@ pub enum Point {
     Inner(usize),
 }
 
-/// The layout's family (design §3.3).
+/// The layout's family.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Family {
     /// No corner.
@@ -284,7 +283,7 @@ pub struct Split {
     pub arc: f64,
 }
 
-/// A passed reflex vertex (design §3.1): inside one region's side.
+/// A passed reflex vertex: inside one region's side.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Passed {
     /// The loop vertex.
@@ -802,7 +801,7 @@ fn place_run(
             *slot = Some((rv, Some(v)));
         }
     }
-    // the snap (rule F25), pass after pass while a split point moves
+    // the snap, pass after pass while a split point moves
     let l = loops.loop_of(from);
     for _ in 0..=m {
         let mut moved = false;

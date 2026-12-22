@@ -9,7 +9,7 @@
 //! Each side reads its own frame count ([`TSpline::frames`]): the frame points, the edge shares,
 //! a split's carry across the frame band and a merge's removal of it are per side, and a side
 //! with no frame lines has none of them. With `(p−1)/2` on every side each function computes what
-//! it computed when the count came from the degree (step 2 design §2.3).
+//! it computed when the count came from the degree.
 //!
 //! # Atlases
 //!
@@ -19,7 +19,7 @@
 //! and the edge shares run chart by chart (rows of every chart, then columns), each frame point
 //! taking its share once from each line through it.
 //!
-//! A split whose new line reaches a join is one edit with its carry (step 2 design §6.3): the line
+//! A split whose new line reaches a join is one edit with its carry: the line
 //! goes on across the join, through the neighbour's face beside it, to that face's far side, and on
 //! across the frame band when that far side is a sheet side's edge row, as a split's line does. Its
 //! point on the join is the split's; its points on the far side are placed by the split rule
@@ -32,7 +32,7 @@
 //! into the next chart. Squares of two charts are not merged across their join. A merge that
 //! leaves a ring fewer than `p + 2` squares round is refused by the ring rule.
 //!
-//! # Closing to analysis-suitability (step 2 design §6.4)
+//! # Closing to analysis-suitability
 //!
 //! [`TSpline::closed_to_suitable`]: while an extension along s meets one along t (on an atlas, on a
 //! chart's extended chart), the T-junction of the one along s has its line carried across the face
@@ -41,19 +41,19 @@
 //! point is left without its blending function. Every round adds an edge, so it ends within the
 //! grid. The lines added are reported. The surface shifts slightly near them, as on a split.
 //!
-//! # Star rings (step 2 design §6.1, §6.2)
+//! # Star rings
 //!
 //! The squares of a star point's rings (its 3 × 3 squares in each sector, the `star_atlas` module)
-//! are its cluster's: a split of one of them is a *ring split* (D2): every square within two rings
+//! are its cluster's: a split of one of them is a *ring split*: every square within two rings
 //! of every star point of the cluster is split in four, as one edit with its carries, so the new
-//! spacing is `d/2`, the new points are midpoints (D4), the crosses meet across the spokes, the new
+//! spacing is `d/2`, the new points are midpoints, the crosses meet across the spokes, the new
 //! 3 × 3 rings lie inside the split region and its T-junctions outside them, and rule (Z) holds
-//! again. The ring split then closes its own T-junctions in the same edit (§6.4): only conflicts
+//! again. The ring split then closes its own T-junctions in the same edit: only conflicts
 //! with an extension from a cage point the edit made are closed, so plain splits elsewhere, which
 //! stay unclosed by design, are left as they are. Every edit round a star point counts its real
 //! points after it against [`MAX_POINTS`](super::MAX_POINTS).
 //!
-//! The closure never carries a line into a cluster (D8): where a T-junction's line would cross a
+//! The closure never carries a line into a cluster: where a T-junction's line would cross a
 //! square of a star point's rings, it first splits the rings as many times as the line needs, the
 //! count taken before anything changes along the line's whole carried path (the `star_atlas`
 //! module notes), and refuses early past [`MAX_POINTS`](super::MAX_POINTS). It then reads the cage
@@ -61,7 +61,7 @@
 //! (Extensions are not clipped at the clusters' borders: a line that would enter one is cleared by
 //! these ring splits instead.)
 //!
-//! A merge of a square of a cluster restores its last ring split (D3): the lines at odd multiples
+//! A merge of a square of a cluster restores its last ring split: the lines at odd multiples
 //! of `d` within the two rings of spacing `2d` round each star point go, and with them, when the
 //! split's own lines alone do not give the cage back, the lines its closure carried on from there.
 //! The merge is taken only when ring-splitting its result again gives this cage's lines back
@@ -106,7 +106,7 @@ pub struct CageSquare {
     /// The chart it is in, whose parameters `at` is in: 0 on a plain T-spline.
     pub chart: usize,
     /// The star point in whose rings it lies (the lowest, when several): a square of a cluster,
-    /// which splits and merges as its cluster's rings (step 2 design §6.1).
+    /// which splits and merges as its cluster's rings.
     pub star: Option<usize>,
 }
 
@@ -360,8 +360,8 @@ impl TSpline {
     /// rings). A square in a star point's rings is not split alone: every square within two rings
     /// of every star point of its cluster is split in four (a ring split: the spacing halves, the
     /// new points at the midpoints, the crosses meeting across the spokes), and the cage is closed
-    /// to analysis-suitability in the same edit, with any ring splits the closure needs first
-    /// (step 2 design §6.1 D2, §6.2 D8, §6.4). The report names each star point ring-split, once per
+    /// to analysis-suitability in the same edit, with any ring splits the closure needs first.
+    /// The report names each star point ring-split, once per
     /// ring split, as numbered in the result, and the closure's lines.
     pub fn split_squares_report(
         &self,
@@ -470,8 +470,8 @@ impl TSpline {
         )))
     }
 
-    /// The inverse of the cluster `stars`' last ring split (module notes, Star rings; step 2
-    /// design §6.1 D3): the split's lines taken out round each of its star points, and those its
+    /// The inverse of the cluster `stars`' last ring split (module notes, Star rings): the split's
+    /// lines taken out round each of its star points, and those its
     /// closure carried on beyond them when the split's own lines alone do not give it back. Taken
     /// only when splitting the result again gives this cage back exactly; otherwise refused,
     /// naming the star point.
@@ -715,7 +715,7 @@ impl TSpline {
             .unwrap_or_else(|| self.clone())
     }
 
-    /// This T-spline closed to analysis-suitability (module notes, step 2 design §6.4), with the
+    /// This T-spline closed to analysis-suitability (module notes), with the
     /// lines it added in the order it added them: itself and none when it is suitable already. A
     /// cage that cannot be closed is refused, naming the cause.
     pub fn closed_to_suitable(&self) -> SplineResult<(TSpline, Vec<AddedLine>)> {
@@ -723,7 +723,7 @@ impl TSpline {
     }
 
     /// [`TSpline::closed_to_suitable`] with the ring splits it made first where a line it carries
-    /// would cross a cluster (module notes, Star rings; step 2 design §6.2 D8): the report names
+    /// would cross a cluster (module notes, Star rings): the report names
     /// their star points, once per ring split, as numbered in the result, and the lines added.
     pub fn closed_to_suitable_report(&self) -> SplineResult<(TSpline, SplitReport)> {
         let (out, closed, refs) = self.close_report(None)?;
@@ -750,7 +750,7 @@ impl TSpline {
     }
 
     /// [`TSpline::close_report`] on a work count shared with the caller (`work`, the grid points
-    /// rebuilt, against `MAX_CLOSE_WORK`). With `rings` false it does not make D8's ring splits
+    /// rebuilt, against `MAX_CLOSE_WORK`). With `rings` false it does not make the ring splits
     /// itself: where a line it carries would cross a cluster it stops, before anything changes, with
     /// the cluster's star points (by their first chart corners) and the number of ring splits that
     /// clear the line, for a caller that must make them on another cage (a refinement's, whose
@@ -837,7 +837,8 @@ impl TSpline {
         None
     }
 
-    /// D8 (step 2 design §6.2): when the line the closure would carry from the T-junction `from` of
+    /// The ring splits a carry needs: when the line the closure would carry from the T-junction
+    /// `from` of
     /// chart `chart`, along its whole path through the joins, crosses squares of a cluster, the
     /// cluster and the ring splits that clear it, counted before anything changes (the
     /// `star_atlas` module notes). The carry is made on a copy of the grids and every chart's edges
@@ -859,7 +860,8 @@ impl TSpline {
         self.ring_splits_in(atlas, &edits)
     }
 
-    /// D8's count for an edit not yet built (`edits`, this atlas's grids changed): the first edge of
+    /// The ring splits' count for an edit not yet built (`edits`, this atlas's grids changed): the
+    /// first edge of
     /// any chart inside a square of a star point's rings (an edge inside a square can only be the
     /// edit's, since a square is a face), the cluster it enters and the ring splits that clear its
     /// line, counted before anything changes (the `star_atlas` module notes).
@@ -1477,7 +1479,7 @@ fn between(on: &[(f64, (Vec3, f64))], x: f64) -> SplineResult<(Vec3, f64)> {
 /// (row edge `(i, j)` from line `i` to `i + 1` on row `j`, column edge `(i, j)` from row `j` to
 /// `j + 1` on column `i`), and each vertex's point and weight by its parameters. On an atlas, one
 /// per chart, each in its own parameters, so a join's points are found in the chart that holds the
-/// line (step 2 design §2.3).
+/// line.
 struct Edges {
     s: Vec<f64>,
     t: Vec<f64>,

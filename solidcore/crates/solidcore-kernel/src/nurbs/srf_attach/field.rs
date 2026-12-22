@@ -18,9 +18,9 @@
 //! non-rational input reads `w = 1`, a 2D one `z = 0`); the cross derivatives of the analytic
 //! cases have `w = 0` (directions).
 //!
-//! **The cases** (design §3.1). `ẽ = w P' - w' P` is `w^2 E'` (`P'` itself when every weight
+//! **The cases**. `ẽ = w P' - w' P` is `w^2 E'` (`P'` itself when every weight
 //! is 1: then `w' ≡ 0`, and the product form would only raise the degree), `r̃ = P - w c`.
-//! - [`iso`] (X1): the curve is an iso line `u = u_0` of the neighbour's own (rational) tensor
+//! - [`iso`]: the curve is an iso line `u = u_0` of the neighbour's own (rational) tensor
 //!   surface. The knot `u_0` is inserted to multiplicity `p` (Boehm's insertion, Piegl and
 //!   Tiller, *The NURBS Book*, §5.2), so the face on either side is a clamped B-spline in `u`
 //!   whose first rows are the net rows `R_0, R_1, R_2` from the iso line into the face. With
@@ -32,15 +32,15 @@
 //!   `N^h_us` is the hodograph of `N^h_u`. This generalises
 //!   [`cross_bound_deriv_crv_non_rat_srf`](crate::nurbs::crv_basic::cross_bound_deriv_crv_non_rat_srf)
 //!   to rational surfaces, interior iso lines and the second order.
-//! - [`plane`] (X2): `N^h = (P + u n × ẽ, w)`, the plane ruled across the curve.
-//! - [`ruled`] (X3): `N^h = (P + u a, w)` on a cylinder of axis `a`, `N^h = (P + u r̃, w)` on a
+//! - [`plane`]: `N^h = (P + u n × ẽ, w)`, the plane ruled across the curve.
+//! - [`ruled`]: `N^h = (P + u a, w)` on a cylinder of axis `a`, `N^h = (P + u r̃, w)` on a
 //!   cone of apex `c`: its rulings, straight, so `N^h_uu = 0`.
-//! - [`sphere`] (X4): rotation about the curve's tangent through the centre,
+//! - [`sphere`]: rotation about the curve's tangent through the centre,
 //!   `N^h = (w c + exp(u [ẽ]×) r̃, w)`: `N^h_u = (ẽ × r̃, 0)`,
 //!   `N^h_uu = (ẽ × (ẽ × r̃), 0)`, `N^h_us = ∂_s N^h_u`. In Euclidean terms
 //!   `N_u ∝ E' × r`, `N_uu ∝ -|E'|^2 r` (the curve's tangent `E'` is square to `r` on the
 //!   sphere), never along `E'`.
-//! - [`revolution`] (X5): rotation about the axis `(c, a)`,
+//! - [`revolution`]: rotation about the axis `(c, a)`,
 //!   `N^h = (w c + exp(u [a]×) r̃, w)`: `N^h_u = (a × r̃, 0)`, `N^h_uu = (a × (a × r̃), 0)`,
 //!   `N^h_us = (a × r̃', 0)`. Linear in `E^h`.
 //! - [`sampled`] (F): the face's own derivatives at stations, made homogeneous as
@@ -70,7 +70,7 @@
 //!
 //! **The predicates** ([`on_plane`], [`on_cylinder`], [`on_cone`], [`on_sphere`],
 //! [`on_torus`], [`ruling_crosses`], [`crosses_parallels`]) let the caller decide an edge's case
-//! from the record before anything is built (design §3.1, R9). An on-surface predicate writes
+//! from the record before anything is built. An on-surface predicate writes
 //! the surface's implicit equation in the curve's homogeneous coordinates, a polynomial spline
 //! that is identically 0 exactly when the curve lies on the surface, and tests every Bernstein
 //! coefficient against the rounding bound of its computation (below). A crossing predicate
@@ -129,7 +129,7 @@ fn poll(cancel: Option<&CancelToken>) -> Result<()> {
 /// [`iso`] the surface parameter across the curve increasing; for [`plane`] `n × E'`; for
 /// [`ruled`] along the axis, or away from the apex; for [`sphere`] `E' × (E - c)`; for
 /// [`revolution`] `a × (E - c)`. The caller picks the one that points into the neighbour face,
-/// from the face's loop orientation (design §3.1, R9).
+/// from the face's loop orientation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Sense {
     /// `u` runs the natural way.
@@ -806,7 +806,7 @@ pub fn on_torus(e: &Curve, center: Vec3, axis: Vec3, major: f64, minor: f64) -> 
 
 // ---- the crossing predicates ------------------------------------------------------------
 
-/// Whether the rulings cross the curve `e` everywhere (X3): `L × ẽ` has no zero, `L` the
+/// Whether the rulings cross the curve `e` everywhere: `L × ẽ` has no zero, `L` the
 /// ruling (`a`, or `P - w c` for a cone). This also rules out a cone's apex on the curve.
 pub fn ruling_crosses(e: &Curve, ruling: Ruling, cancel: Option<&CancelToken>) -> Result<bool> {
     let eh = homog(e)?;
@@ -828,7 +828,7 @@ pub fn ruling_crosses(e: &Curve, ruling: Ruling, cancel: Option<&CancelToken>) -
 }
 
 /// Whether the curve `e` crosses the parallels of the revolution about `(point, axis)`
-/// everywhere (X5): `(a × r̃) × ẽ` has no zero. This also rules out a point of the curve on
+/// everywhere: `(a × r̃) × ẽ` has no zero. This also rules out a point of the curve on
 /// the axis.
 pub fn crosses_parallels(
     e: &Curve,
@@ -888,7 +888,7 @@ fn field(
     })
 }
 
-/// The field of the neighbour's own tensor surface along its iso line (X1): `across` names
+/// The field of the neighbour's own tensor surface along its iso line: `across` names
 /// the surface parameter that is constant on the curve (`U`: the line `u = value`, along v),
 /// `range` the curve's interval of the other parameter, and `sense` whether the face lies on
 /// the side where `across` increases ([`Sense::Natural`]) or decreases. The rows are one-sided
@@ -1046,7 +1046,7 @@ fn regular_along(e: &Curve, nu: &Curve, cancel: Option<&CancelToken>) -> Result<
     }
 }
 
-/// The field of a plane of normal `normal` along the curve `e` lying on it (X2):
+/// The field of a plane of normal `normal` along the curve `e` lying on it:
 /// `N^h_u = ±(n × ẽ, 0)`, `N^h_uu = 0`. The caller checks [`on_plane`] first.
 pub fn plane(e: &Curve, normal: Vec3, sense: Sense, order: usize) -> Result<CrossField> {
     check_order(order)?;
@@ -1057,7 +1057,7 @@ pub fn plane(e: &Curve, normal: Vec3, sense: Sense, order: usize) -> Result<Cros
     field(FieldKind::Plane, eh, &nu, nuu, sense, order)
 }
 
-/// The field of a cylinder's or a cone's rulings along the curve `e` lying on it (X3):
+/// The field of a cylinder's or a cone's rulings along the curve `e` lying on it:
 /// `N^h_u = ±(a, 0)` or `±(P - w c, 0)`, `N^h_uu = 0`. The caller checks the on-surface
 /// predicate and [`ruling_crosses`] first.
 pub fn ruled(e: &Curve, ruling: Ruling, sense: Sense, order: usize) -> Result<CrossField> {
@@ -1071,7 +1071,7 @@ pub fn ruled(e: &Curve, ruling: Ruling, sense: Sense, order: usize) -> Result<Cr
     field(FieldKind::Ruled, eh, &nu, nuu, sense, order)
 }
 
-/// The field of a sphere of centre `center` along the curve `e` lying on it (X4): rotation
+/// The field of a sphere of centre `center` along the curve `e` lying on it: rotation
 /// about the curve's tangent, `N^h_u = ±(ẽ × r̃, 0)`, `N^h_uu = (ẽ × (ẽ × r̃), 0)`. The caller
 /// checks [`on_sphere`] first.
 pub fn sphere(e: &Curve, center: Vec3, sense: Sense, order: usize) -> Result<CrossField> {
@@ -1088,7 +1088,7 @@ pub fn sphere(e: &Curve, center: Vec3, sense: Sense, order: usize) -> Result<Cro
 }
 
 /// The field of a surface of revolution about the axis through `point` along `axis` along the
-/// curve `e` lying on it (X5): rotation about the axis, `N^h_u = ±(a × r̃, 0)`,
+/// curve `e` lying on it: rotation about the axis, `N^h_u = ±(a × r̃, 0)`,
 /// `N^h_uu = (a × (a × r̃), 0)`. The caller checks the on-surface predicate and
 /// [`crosses_parallels`] first.
 pub fn revolution(

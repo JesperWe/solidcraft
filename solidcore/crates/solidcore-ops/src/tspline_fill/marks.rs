@@ -1,4 +1,4 @@
-//! Marks on a Fill's rim (T-spline Surface, step 3 design §9.1 `corners`, §9.2): places the user
+//! Marks on a Fill's rim : places the user
 //! marks on the rim's edges, each a corner or a straight point, made loop vertices of that class
 //! before the layout (the parent's module notes, step 0).
 //!
@@ -31,7 +31,7 @@
 //! the split kept it) and the classes by loop vertex follow them, the marks' classes first.
 //!
 //! **A straight mark inside an edge cuts nothing**: the rim is straight there already, so it
-//! asks for nothing (a corner's marker switched to straight, design §9.2, comes back to the rim as
+//! asks for nothing (a corner's marker switched to straight, comes back to the rim as
 //! it was). Its cut is made with the others, to read where it lands, and the copy is cut again
 //! without it. Cut, it would be a vertex passed inside a side of the sheet between two pieces of
 //! one edge on one neighbour face, which the attachment does not take yet (it fails with the
@@ -51,7 +51,7 @@ use crate::history::{Change, FaceHistory, FaceOrigin, History};
 use crate::trim::{split_edges, CutAt, CutMade, EdgeCut};
 use crate::{Error, Result};
 
-/// A mark on the rim (design §9.1 `corners`; module notes): a place on an edge of the opening
+/// A mark on the rim (module notes): a place on an edge of the opening
 /// made a loop vertex of its class.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RimMark {

@@ -1,5 +1,5 @@
 //! Which of an opening's picked loops is its rim and which are its holes, and where the seams
-//! between them end (T-spline Surface, step 3 design §2.1 R10, §3.3): how Fill reads several loops
+//! between them end: how Fill reads several loops
 //! picked together.
 //!
 //! Upstream: none (not in SMLib).
@@ -37,20 +37,21 @@
 //!    rim's projected outline is wide (the smaller side of its box in the frame): every loop lies
 //!    within one rim's width of the rim along the direction it is filled across. Else deep: a
 //!    tube drilled across from both sides projects as nested circles, rim and hole, but the
-//!    holes lie a tube's width apart, two openings. The ratio 1 is the provisional band (the
-//!    owner's rule: refuse clearly first, loosen after testing). Rounding: both sides are widened
+//!    holes lie a tube's width apart, two openings. The ratio 1 is the provisional band (an
+//!    undecided nesting is refused clearly rather than guessed). Rounding: both sides are widened
 //!    as the boxes are, against the refusal.
 //! 5. **Holes within holes.** A hole whose first vertex another hole's outline holds lies inside
 //!    that hole.
-//! 6. **Ways round.** A hole runs the other way round from the rim, the opening on its left
-//!    (design §2.1, R19): a hole whose `A` points the rim's way (`A_h · A_rim > 0`) is to be walked
+//! 6. **Ways round.** A hole runs the other way round from the rim, the opening on its left:
+//!    a hole whose `A` points the rim's way (`A_h · A_rim > 0`) is to be walked
 //!    the other way round; `A_h · A_rim = 0` gives it no way round: undecided.
 //!
 //! With the outlines apart, every hole held by the rim and by no other hole, and the opening
 //! shallow, the loops bound one region of the projection's plane, the rim's inside less the
 //! holes': one opening with holes, which Fill lays out. The rim's projection is not shown free of
 //! crossing itself: a saddle's is, and a loop round more than half a ball, whose projection folds
-//! over, has its holes read by the even–odd rule (the design's F37 sphere). Not guarded: a rim
+//! over, has its holes read by the even–odd rule (a rim round a ball past its equator). Not
+//! guarded: a rim
 //! round more than half a cylinder whose hole's `|A|` is larger outranks it, and is then read as
 //! a hole outside the other (separate openings, refused).
 //!
@@ -66,7 +67,7 @@
 //!
 //! # Seams ([`opening_seams`])
 //!
-//! Where the seams between the loops end (design §3.3), at the loops' vertices: record points, so
+//! Where the seams between the loops end, at the loops' vertices: record points, so
 //! each seam end is a stop of the attachment's runs (a closed run's anchor must be a chain vertex).
 //! These are choices of quality, not certificates: the distances are compared as computed, the
 //! first on a tie.
@@ -101,13 +102,11 @@
 //! clearance as step 2's. At most [`MAX_LOOPS`] loops. The cancel token is polled per loop and per
 //! box pair. No recursion: the halvings work on an explicit stack.
 //!
-//! Not upstream. Deviations from the design: the seam ends are the loops' vertices, not their
+//! Not upstream. Choices: the seam ends are the loops' vertices, not their
 //! nearest points (a point inside an edge is no stop of a run), chosen by the seams' least whole
-//! length rather than seam by seam, and the holes' order is the one above, which the design leaves
-//! open; whether these are good on real parts is the design's open question Q3. A pick the
+//! length rather than seam by seam, and the holes' order is the one above. A pick the
 //! projection cannot decide, a deep one, and a seam across an island are refused (by the caller,
-//! with a tip), where the design takes the pick as given: the owner's rule, refuse clearly first
-//! and loosen after testing.
+//! with a tip) rather than taken as given: a wrong layout is worse than a clear refusal.
 
 use crate::error::{Result, SolidError};
 use crate::eval::query::{bezier_spans, halves, ray_crossings, HALVING_UNDERFLOW};

@@ -1,4 +1,4 @@
-//! A corner where two attached sides meet (T-spline connect, milestone M2: smooth corners): one
+//! A corner where two attached sides meet smoothly: one
 //! corner point, the corner values and slopes of both sides' targets, and the fades of what no
 //! surface can hold, so the two versions of the corner face agree and the sheet holds as much
 //! as the two neighbours allow at the corner.
@@ -36,7 +36,8 @@
 //!
 //! | `(l, m)` | geometric condition | unknowns |
 //! |---|---|---|
-//! | (0,1) | `E_b' ∈ T_P N^a` (into the neighbour: D3) | `a`'s `α, β, ρ`, from `a`'s decomposition |
+//! | (0,1) | `E_b' ∈ T_P N^a` (into the neighbour: a wrap) | `a`'s `α, β, ρ`, from `a`'s
+//! decomposition |
 //! | (1,0) | `E_a' ∈ T_P N^b` | `b`'s `α, β, ρ` |
 //! | (0,2), (2,0) | `II_a(E_b', E_b') = n · E_b''`, mirrored | that side's `γ, δ, κ` |
 //! | (1,1) | `II_a(E_a', E_b') = II_b(E_b', E_a')` (Gregory) | `β'_a, ρ'_a, β'_b, ρ'_b`; `α' = 0` |
@@ -50,7 +51,8 @@
 //! flat to second order at the corner): the `l`-th hodograph's end control point, the clamped
 //! end value, times `(-1)^l` at a side's end.
 //!
-//! **The corner point first** (M2 §1, also the M1 G0 fix). The winner's point (the lower order;
+//! **The corner point first** (what keeps both edges unbent at G0 too). The winner's point (the
+//! lower order;
 //! `a`, the T side, on a tie: the attachment's one tie rule) is written into both sides' `T_0`
 //! end control points, each side receiving it in its own weight, `P^h_y = (w_y / w_x) P^h_x`, so
 //! `ω^a_0 P^h_a = ω^b_0 P^h_b` to rounding; the curve's derivatives are taken again from the
@@ -60,8 +62,8 @@
 //! for `m > l`, `D^a` for `l > m`: an edge always wins). For (0,1), side `a`'s `T_1(0)` must be
 //! `t_1 = (J - ω_1 T_0(0)) / ω_0`; its decomposition on `{N^h_u, E^h', E^h}` gives `α = -a`,
 //! `β`, `ρ`, unique, and the rest, the normal part, is faded (below). `α > 0` follows: `a > 0`
-//! beyond its rounding bound is D3, refused ([`super::targets::WRAP_START`]); `|a|` within it is
-//! the degenerate band (below). For (0,2) `T_2(0)` must be
+//! beyond its rounding bound is a wrap, refused ([`super::targets::WRAP_START`]); `|a|` within it
+//! is the degenerate band (below). For (0,2) `T_2(0)` must be
 //! `t_2 = (J - 2 ω_1 T_1(0) - ω_2 T_0(0)) / ω_0`, and `t_2 - (α^2 N_uu - 2αβ N_us + β^2 E'')`
 //! decomposes to `δ, γ, κ`.
 //!
@@ -115,8 +117,8 @@
 //! compatible; G2 where (0,2), (2,0) and (1,1) are too; on `(0, h)` below the order of the first
 //! condition that fails, in solve order, and the full order from the corner face's far edge on.
 //!
-//! **The degenerate band** (`E_b'` along `E_a'`, the D3 test's `|s|` within its bound): every
-//! condition takes M1's path. Each side keeps its own `α` (from its free row, as at a free end),
+//! **The degenerate band** (`E_b'` along `E_a'`, the wrap test's `|s|` within its bound): no
+//! condition is solved. Each side keeps its own `α` (from its free row, as at a free end),
 //! its `β, ρ` and `γ, δ, κ` are the decomposition of the other's edge jet, every slope and second
 //! derivative is 0, and each residual is faded as above. The hold reports G0 at `P`.
 //!
@@ -197,7 +199,7 @@ pub struct CornerHold {
     /// face's far edge on. `None` when every condition holds.
     pub first_failure: Option<(usize, usize)>,
     /// Whether the corner is in the degenerate band (one edge along the other at the corner):
-    /// every condition took M1's path.
+    /// every order above G0 fades out there, as beside a free end.
     pub degenerate: bool,
 }
 
@@ -281,8 +283,8 @@ impl<'p> Work<'p> {
         Ok(Self {
             plan,
             at_end: side.at_end,
-            // the corner's order is its end piece's (step 3 design §5.3, rev 4.4): the side's
-            // own on a side of one order, so D17's refusals are today's
+            // the corner's order is its end piece's: the side's
+            // own on a side of one order, so a side of one order is refused as it always is
             order: plan.stretch_order(index)?,
             rows,
             near: EndValues {
@@ -396,8 +398,7 @@ impl<'p> Work<'p> {
         Ok(())
     }
 
-    /// This side's own `α` at the corner from its free row, as at a free end (the degenerate
-    /// band, M1's path).
+    /// This side's own `α` at the corner from its free row, as at a free end (the degenerate band).
     fn own_alpha(&self, f: &Frame) -> Result<f64> {
         let d_free = self
             .plan
@@ -526,7 +527,7 @@ fn value2(x: &mut Work<'_>, other: &Work<'_>) -> Result<bool> {
 ///
 /// # Errors
 /// [`WRAP_START`] or [`WRAP_END`] (the corner at `a`'s start or end) for a sheet that would
-/// wrap around a convex corner (D3); `InvalidInput` for a plan that does not name the corner, a
+/// wrap around a convex corner; `InvalidInput` for a plan that does not name the corner, a
 /// side whose two corners share one stretch, a weight that is not positive at the corner, a
 /// free row on the edge in the degenerate band; the rows' construction's refusals; `Cancelled`.
 pub fn corner_solve(
@@ -538,7 +539,7 @@ pub fn corner_solve(
     let wrap = if a.at_end { WRAP_END } else { WRAP_START };
     let (mut wa, mut wb) = (Work::new(a)?, Work::new(b)?);
     let (ka, kb) = (wa.order, wb.order);
-    // §1: one corner point, the winner's, in each side's own weight
+    // one corner point, the winner's, in each side's own weight
     let a_wins = ka <= kb;
     let px = if a_wins { wa.end.e } else { wb.end.e };
     let wx = px.w;
@@ -559,7 +560,7 @@ pub fn corner_solve(
     let (ob, nb) = weight_jet(&wa.rows, wa.at_end)?;
     (wa.omega, wa.omega_ops, wb.omega, wb.omega_ops) = (oa, na, ob, nb);
     let exists = |(l, m): (usize, usize)| l <= kb && m <= ka;
-    // D3 and the degenerate band, from the first-order conditions
+    // the wrap and the degenerate band, from the first-order conditions
     let mut degenerate = false;
     for (x, other) in [(&wa, &wb), (&wb, &wa)] {
         if x.order == 0 {

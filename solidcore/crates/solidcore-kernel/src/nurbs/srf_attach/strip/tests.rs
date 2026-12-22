@@ -260,14 +260,14 @@ fn partials(s: &Surface, u: f64, v: f64, su: Side) -> Vec<Vec<Vec3>> {
     s.derivs(u, v, su, side(v, r.vt), false, 2, 2).unwrap()
 }
 
-/// Per-edge orders (step 3 design §5.3, rev 4.4.1): a G2 face on `[0, 2]` (a cage knot at 1) and a
+/// Per-edge orders: a G2 face on `[0, 2]` (a cage knot at 1) and a
 /// G0 face on `[2, 3]` along one straight edge, the order dropping at `u = 2`, the ease ending on
 /// the knot at 1. The G0 face holds `T_0`; the G2 face holds `T_0` all along and `T_1`, `T_2`
 /// exactly on `[0, 1]`; over `[1, 2]` its rows are its targets plus the quintic Hermite ease of
 /// the residuals `r_k` of the lower face's jet extended to second order (checked at the ease's
 /// middle against the Bernstein form), C2 at the ease's end; and across the vertex's column the
 /// two faces meet C2 (every partial up to second order, so the normal and the curvature, the
-/// same both sides), the column one, bit for bit. With a band (thin band design, B2: an adjacent
+/// same both sides), the column one, bit for bit. With a band (an adjacent
 /// side's thin band ends its corner face at `u = 1/4` on the higher face), the targets are
 /// regrouped onto the band's faces (`targets::regrouped`) and made exact with the same ease, ending
 /// on the saved cage's line at 1: the two faces are the higher face above, cut (every partial to
@@ -397,7 +397,7 @@ fn an_order_change_eases_to_the_lower_jet_and_meets_it_c2() {
     }
     assert!(out.drop_mismatch < 1e-12, "{}", out.drop_mismatch);
 
-    // B2: a band's corner face on [0, 1/4] of the higher face
+    // a band's corner face on [0, 1/4] of the higher face
     let cut = 0.25;
     let patch = |a: f64, b: f64| {
         crate::nurbs::srf_tool::p1::extract_patch(
@@ -612,8 +612,7 @@ fn square(f: &dyn Fn(f64, f64) -> [f64; 3]) -> Surface {
 /// A corner face as side `a` (rows) and side `b` (columns, with a knot more along `u`) left it:
 /// the block keeps `a`'s edge and `b`'s edge (G0 on both sides), takes `Q_00` and the overlap's
 /// inner entries from the winner (the lower order, `a` on a tie) and reports the versions'
-/// largest difference there. Rebaselined for M2 (design A5: every corner of two attached sides):
-/// the inner block was M1's translational patch `Q_i0 + Q_0j - Q_00`.
+/// largest difference there. The inner block is not the translational patch `Q_i0 + Q_0j - Q_00`.
 #[test]
 fn a_corner_block_keeps_both_edges_and_the_winners_overlap() {
     let a = square(&|i, j| [i, j, 0.1 * i * j]);

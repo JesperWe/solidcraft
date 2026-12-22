@@ -1,4 +1,4 @@
-//! The start of a filled cage (T-spline Surface, step 3 design §4): the free points that minimise
+//! The start of a filled cage: the free points that minimise
 //! the squared discrete Laplacian of the cage, in two fixed passes, and the offsets the feature
 //! saves from them.
 //!
@@ -18,7 +18,7 @@
 //! - **Pass 1** ([`TSpline::start_roles`]), on a cage just fitted at G0 along every run by
 //!   `fit_sides_on`, weights 1, on the layout's own uniform charts (`atlas_layout`: unit spacing,
 //!   frames at the spacing, which the attach rule leaves as they are: the caller checks). Per
-//!   column of a run (step 1 §4.2; at `t = 0` on uniform knots the frame's, edge's and first inner
+//!   column of a run (at `t = 0` on uniform knots the frame's, edge's and first inner
 //!   row's functions are `1/4, 7/12, 1/6`, their first derivatives `−3/4, 1/4, 1/2`):
 //!   - **G0**: the edge row is the side curve's coefficient, `e = C₀` (the fit's), fixed; the frame
 //!     keeps `C₀` whatever the first inner point `i` does: `f = 4 (C₀ − 7/12 e − 1/6 i) =
@@ -26,8 +26,8 @@
 //!   - **Kinks** (split points, a closed run's anchor, passed reflex vertices): `S_t(v) = λ_v b`
 //!     across the column into the sheet. The column's first derivative is `−3/4 f + 1/4 e + 1/2 i`
 //!     into the sheet at either side (the functions mirror at a high side), which with `f` above is
-//!     `i − e`; so `i = e + λ_v b`, fixed. `λ_v` is fixed before the solve (`atlas_layout`, design
-//!     §4.2: positive by construction; a free `λ` would couple x, y and z through `b`).
+//!     `i − e`; so `i = e + λ_v b`, fixed. `λ_v` is fixed before the solve (`atlas_layout`:
+//!     positive by construction; a free `λ` would couple x, y and z through `b`).
 //!   - A point two columns claim (a sheet corner's frame and edge rows, where two runs' columns
 //!     cross, or a run meeting itself) is held where the fit put it, and a frame whose inner point
 //!     is held is held too: the corner columns are not eliminated twice.
@@ -35,7 +35,8 @@
 //!   Every other point is free. On a linear cage (no frame) the edge row is fixed and a kink's
 //!   inner point is `e + λ_v b` (the linear functions' derivatives `−1, 1`).
 //! - **Pass 2** ([`TSpline::locked_roles`]): after the attachment at the asked orders, every point
-//!   it locked is held at its fitted value (G1 and G2 rows from step 1's targets, built from pass
+//!   it locked is held at its fitted value (G1 and G2 rows from the attachment's targets, built
+//!   from pass
 //!   1's free rows) and the rest are free.
 //!
 //! # The solve (design B.6)
@@ -59,7 +60,7 @@
 //! maximum principle. In pass 2 every locked point is fixed and the same argument runs from the
 //! fixed rows. So a pivot failure is a defect, never a refusal.
 //!
-//! # Offsets (design §4.3, §9.3)
+//! # Offsets
 //!
 //! `offsets[k] = absolute − start` per free point in point order ([`offsets`]); a rebuild takes
 //! `start + offset` ([`rebuilt`]); a topology edit rebases (the start solved on the new cage,
@@ -78,7 +79,7 @@
 //! Deterministic: entries summed in ordered maps, points in their order.
 //!
 //! Not upstream. Deviations: pass 2 holds every locked point at its fitted value rather than
-//! letting a G1 column's frame and edge follow its inner point (step 1's G1 relation on a cage the
+//! letting a G1 column's frame and edge follow its inner point (the G1 relation on a cage the
 //! attach rule may have refined needs the fit's cross functions, private to `attach`); the
 //! attachment refits those rows after, so the faces meet their targets either way.
 
@@ -600,7 +601,7 @@ fn defect(e: crate::ordered_solve::LinearSolveFailure) -> SplineError {
     ))
 }
 
-/// The offsets the feature saves (design §4.3): `absolute − start` for each free point in point
+/// The offsets the feature saves: `absolute − start` for each free point in point
 /// order.
 ///
 /// # Errors
@@ -617,7 +618,7 @@ pub fn offsets(start: &[Vec3], absolute: &[Vec3], roles: &[Role]) -> SplineResul
         .collect())
 }
 
-/// The cage rebuilt from its start and saved offsets (design §4.3): each free point `start +
+/// The cage rebuilt from its start and saved offsets: each free point `start +
 /// offset`, the others the start's.
 ///
 /// # Errors

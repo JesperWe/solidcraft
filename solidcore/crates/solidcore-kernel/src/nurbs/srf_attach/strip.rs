@@ -41,7 +41,7 @@
 //! makes `∂^j S^h / ∂v^j (u, v_0) = T_j(u)` for every `u`, exactly up to the rounding of the
 //! coefficients. All of it is homogeneous: the net is `(w P, w)`, `T_j` the `j`-th derivative of
 //! `S^h`. On a Bézier span across, `[0, t_1]`, `c1 = m / t_1` and `c2 = c3 = m (m - 1) / t_1^2`,
-//! which is the design's `P_1 = P_0 + (t_1 / m) T_1` and `P_2 = 2 P_1 - P_0 + t_1^2 / (m (m - 1))
+//! which is `P_1 = P_0 + (t_1 / m) T_1` and `P_2 = 2 P_1 - P_0 + t_1^2 / (m (m - 1))
 //! T_2` (Farin, *Curves and Surfaces for CAGD*, the Bézier end derivatives); the general form
 //! covers a face that is not Bézier across, and the halved faces below.
 //!
@@ -55,7 +55,7 @@
 //! would then join differently, and the face would crease there, more the deeper into it. So
 //! before its rows are set, a face whose `T_0` has a weight that is not exactly 1 everywhere
 //! ([`edge_scale`]; a constant weight `k != 1`, which a piece scaled to meet its neighbour's
-//! weight has, included: T-spline connect M2 §1) is multiplied, row by row along `u`, by
+//! weight has, included) is multiplied, row by row along `u`, by
 //! `w_E(u)` (the product of a function and a curve,
 //! [`super::field`]'s, raising the degree along by `w_E`'s). This changes no point: with
 //! `f(u) > 0`, `S = Σ B_i(t) f P_i / Σ B_i(t) f w_i` is the face's own surface (homogeneous
@@ -111,7 +111,7 @@
 //! weight that is not positive is `T_0`'s own, which no halving changes: refused at once. This is
 //! the construction, decided by an exact sign test, not a retry.
 //!
-//! **The corner block** (T-spline connect M2 §2, §3.6). Where side `a` (its rows: the T side,
+//! ***The corner block.** Where side `a` (its rows: the T side,
 //! its edge at `v = 0`) and side `b` (its columns: the S side, its edge at `u = 0`) are both
 //! attached to one corner face, each side's construction leaves its own version of the face.
 //! Side `a` fixes `∂_v^m S^h(u, 0)` for `m <= k_a` and side `b` fixes `∂_u^l S^h(0, v)` for
@@ -160,11 +160,11 @@
 //! corner face is of degree `max(p_a, d_b + deg w_a, 3 + deg w_a)` along `u` (`p_a` the degree
 //! `a`'s targets raise it to, `d_b` the degree across `b`), and likewise along `v`, not
 //! `d_b + p_a` (beside a circle's arc at Curvature `5 + 8`, past the degrees the offset's
-//! certificates take: owner's report 2026-12-20). The columns the corner face shares with the next
+//! certificates take). The columns the corner face shares with the next
 //! strip, and its edges, are the same curves as the strip's to rounding, not bit for bit: the
 //! factor and the knot union change their coefficients.
 //!
-//! **Per-edge orders** ([`exact_side_orders`]; T-spline Surface, step 3 design §5.3, rev 4.4). A
+//! **Per-edge orders** ([`exact_side_orders`]). A
 //! side whose faces differ in order is raised across to its highest degree on its one knot vector
 //! and made exact in one halving loop; at each vertex where the order drops, the higher face's
 //! orders above the lower's ease, over about one cage span ending on a knot the faces have, to the
@@ -497,8 +497,7 @@ pub struct SideFaces {
     pub drop_mismatch: f64,
 }
 
-/// A vertex of a side where the order across changes between two faces ([`exact_side_orders`];
-/// T-spline Surface, step 3 design §5.3, rev 4.4).
+/// A vertex of a side where the order across changes between two faces ([`exact_side_orders`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct OrderDrop {
     /// The face before the vertex in the side's order: its end column is at the vertex.
@@ -509,7 +508,7 @@ pub struct OrderDrop {
     /// The constant the `after` face's homogeneous column at the vertex is times the `before`
     /// face's: 1, except at a closed run's anchor, where it is `1/K` (the [`super::loops`] notes).
     pub scale: f64,
-    /// Where the ease ends (design D19, rev 4.4.1): a face on the higher face's side (the higher
+    /// Where the ease ends: a face on the higher face's side (the higher
     /// face itself, or one further on through faces of the higher order, never past the side's
     /// first or last face) and a knot of that face's own `u` there (its far end included), so the
     /// ease brings no knot value of its own. The caller picks a cage line, about one cage span
@@ -546,7 +545,7 @@ pub fn exact_side(
     exact_side_orders(faces, targets, &vec![order; faces.len()], &[], cancel)
 }
 
-/// [`exact_side`] with an order per face (T-spline Surface, step 3 design §5.3, rev 4.4: per-edge
+/// [`exact_side`] with an order per face (per-edge
 /// orders): `orders[f]` is face `f`'s (0, 1 or 2), its piece's rows `T_0..=T_{orders[f]}`, and
 /// `drops` the vertices where two faces' orders differ.
 ///
@@ -561,7 +560,7 @@ pub fn exact_side(
 /// **Per pass, in a fixed order:** the faces' rows are set class by class, the lowest order first
 /// (each class in face order). Before a face of a higher order is set, at each drop whose ease
 /// reaches it, its targets `T_j`, `k_l < j <= k_h`, are eased to the lower face's built cross
-/// derivatives (design rev 4.4.1). With `x` the distance from the vertex into the higher face and
+/// derivatives. With `x` the distance from the vertex into the higher face and
 /// `J_j(x) = ∂_v^j S^h` of the lower face along the vertex's side, read with the clamped end
 /// formulas across on the lower face's three columns at the vertex and along `u` on those
 /// columns (every pass, since a halving moves them), the lower jet's second-order extension in the
@@ -569,10 +568,10 @@ pub fn exact_side(
 /// ratio of the two faces' factors along `u` ([`SideFaces::scales`], 1 where none; its value at the
 /// vertex the drop's scale). The residuals `r_k = ∂_x^k (Ĵ_j - T_j)(0)`, `k <= 2`, are added with
 /// the quintic Hermite basis over the ease `[0, L]` (Bernstein `(r_0, r_0 + L r_1 / 5,
-/// r_0 + 2 L r_1 / 5 + L^2 r_2 / 20, 0, 0, 0)`, flat to second order at `L`, as M2's corner fades),
+/// r_0 + 2 L r_1 / 5 + L^2 r_2 / 20, 0, 0, 0)`, flat to second order at `L`, as a corner's fades),
 /// so each eased row and its first two derivatives along `u` are the lower face's at the vertex,
 /// and its own from `L` on: the two faces meet C2 across the vertex's column wherever their rows
-/// up to `k_l` do (no crease, design D19). An ease runs through faces of the higher order to its
+/// up to `k_l` do (no crease). An ease runs through faces of the higher order to its
 /// [`OrderDrop::ease_end`], each face taking its part. After every class, the higher face's column
 /// at each drop is made the lower face's, every row, bit for bit (scaled at a closed run's
 /// anchor); before the copy the two agree to rounding, which is measured
@@ -1495,7 +1494,7 @@ pub fn share_column(before: &Surface, after: &mut Surface) -> Result<f64> {
     Ok(mismatch)
 }
 
-/// [`share_column`] at the wrap pair of a closed run (T-spline Surface, step 3 design §5.1; the
+/// [`share_column`] at the wrap pair of a closed run (the
 /// [`super::loops`] notes): `before` is the run's last face and `after` its first, whose
 /// homogeneous columns at the anchor differ by the constant `k` (`K`: the same rational curve, in
 /// two homogeneous scales). The end column of `before` divided by `k` is made the start column of
@@ -1790,7 +1789,7 @@ fn start_jet(edge: &Curve) -> Result<[f64; 3]> {
 
 /// The weight of `edge` (its fourth homogeneous coordinate) as a function, or `None` where every
 /// weight is exactly 1: the factor a face along the edge is multiplied by (module notes). A
-/// constant weight `k != 1` is a factor too (T-spline connect M2 §1), so both versions of a
+/// constant weight `k != 1` is a factor too, so both versions of a
 /// corner face are in one scale whatever constant a piece was scaled by.
 ///
 /// # Errors
@@ -1818,7 +1817,7 @@ pub(super) fn edge_scale(edge: &Curve) -> Result<Option<CurveFunction>> {
 /// The factors keep the edge's own degree. The weights of the version's row 0 are the same
 /// function, but raised to the face's degree along the side; multiplying the other version by
 /// them raised the corner face's degree by that whole degree (a corner beside a circle's arc
-/// came out of degree 12 or 13, past the offset's Bernstein forms; owner's report 2026-12-20).
+/// came out of degree 12 or 13, past the offset's Bernstein forms).
 ///
 /// # Errors
 /// `InvalidInput` for pieces that do not follow one another and a factor on another range than
@@ -2055,7 +2054,7 @@ fn from_homogeneous(
 /// parameters), from its exact first and second derivatives
 /// ([`crate::eval::normal_section::principal_curvatures`]) at `stations[0] × stations[1]` evenly
 /// spaced stations of that part, its edges included: the tightest bend a thin band's report
-/// gives (thin continuity band design §3, B3: measured at stations, no floor). Each station is
+/// gives (measured at stations, no floor). Each station is
 /// read from inside the part (the derivatives from the right, from the left at its upper end).
 /// `None` where the face meets `rect` in no area, or the part is flat at every station.
 ///

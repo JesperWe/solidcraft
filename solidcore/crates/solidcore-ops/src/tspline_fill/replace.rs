@@ -1,4 +1,4 @@
-//! Replace (T-spline Surface, step 3 design §2.2, §7; milestone F3): one face of a body replaced
+//! Replace: one face of a body replaced
 //! by a T-spline sheet laid out on the face's loops, fitted to the face, attached to its
 //! neighbours and sewn back in.
 //!
@@ -6,7 +6,7 @@
 //! a kernel call's, the maths of ψ and the fit `solidcore_nurbs::tspline::correspondence`'s.
 //!
 //! **The sequence** ([`replace_on`]):
-//! 1. **The face's loops** (design §2.2): its record's loops, the first its outer loop (the
+//! 1. **The face's loops**: its record's loops, the first its outer loop (the
 //!    kernel's records list it first, as SMLib requires) and the rim, the others its holes, each
 //!    run as the record runs it: the face on its left about the face's natural normal, the
 //!    opening's way round as Fill takes a rim and its holes, so the nesting is not asked. Refused,
@@ -14,8 +14,8 @@
 //!    periodic face's seam) or a loop that runs round its surface's period in (u, v)
 //!    (`correspondence::loop_winds`), an edge of the loops that bounds no other face (an open
 //!    edge) or more than one other, and a vertex two of the loops' links start at (a hole touching
-//!    the outer loop, design R11, not laid out yet).
-//! 2. **Orders** (design D7, as the old face was): per link, G1 where the face meets its
+//!    the outer loop, not laid out yet).
+//! 2. **Orders** (as the old face was): per link, G1 where the face meets its
 //!    neighbour smoothly all along the edge (the kernel's exact `tangent_all_along` at the face
 //!    check's angle, [`crate::tangent::edges_smooth_ordered`]), else G0; or the order asked for
 //!    every link; then the orders asked per link. Each link's neighbour is pinned to its other
@@ -24,19 +24,19 @@
 //!    (`laid_out_on`): each vertex's turn is the old face's own corner angle in its tangent plane,
 //!    each kink's bisector lies in that plane. A place where the face's parameters do not chart
 //!    its tangent plane (the kernel's `face_chart::natural_normal`: a pole, a cone's tip) is
-//!    refused, naming it (D8).
-//! 4. **ψ** (design §7.2): the start's pass 1 again on the layout's cage placed in the face's
+//!    refused, naming it.
+//! 4. **ψ**: the start's pass 1 again on the layout's cage placed in the face's
 //!    (u, v): each run's edge row fitted at G0 to the loops' pcurves at the run's stations (the same
 //!    stations and the same map of the chain's vertices onto the run as the 3D start), each kink's
 //!    inner point at `λ_v J⁺ b` from its edge point (`λ_v` copied, `J⁺ b` the kernel's
 //!    `face_chart::tangent_preimage` of the 3D bisector). ψ is always solved on the layout's own
 //!    cage: a cage the user split or merged has the same charts and parameters, so the same ψ.
-//! 5. **The fit** (design §7.3): where an edge asks G1 or G2, the start's pass 2 first (as Fill's
+//! 5. **The fit**: where an edge asks G1 or G2, the start's pass 2 first (as Fill's
 //!    `filled_sheet`); then at the start's fit stations, ψ there, left out where ψ folds or the
 //!    kernel's exact point-in-face test does not hold its (u, v) (`Query::face_holds_uv`), the old
 //!    face's point there (`Query::face_point`) as the target, and `TSpline::fit_solve` under the
 //!    start's roles. The attachment is made on the fitted cage, at the asked orders.
-//! 6. **The report** (design §7.3): at the attached cage's check stations (each square's middle),
+//! 6. **The report**: at the attached cage's check stations (each square's middle),
 //!    the distance from the sheet's point there to its foot on the old face's surface (the
 //!    kernel's projection, `Query::face_foot`, sought from ψ there), where the face holds the foot
 //!    (`Query::face_holds_uv`): worst and mean, in mm, `FitMeasure::of`. A geometric distance,
@@ -45,21 +45,21 @@
 //!    stays the plane), which the residual would report as distance. Left out and counted: a
 //!    station where ψ folds (counted apart too), a foot the projection does not settle, or one off
 //!    the face.
-//! 7. **Sewn** (design §6, Join always on): the parent's `sewn_replaced`: the target split at the
-//!    sheet's breaks, the face removed, the sheet sewn in, glued both ways (R9), history composed
+//! 7. **Sewn** (Join always on): the parent's `sewn_replaced`: the target split at the
+//!    sheet's breaks, the face removed, the sheet sewn in, glued both ways, history composed
 //!    (the face gone, the sheet's faces generated, the rest kept); a solid must close.
 //!
-//! **A cage the user shaped or edited** (design §4.3): [`replace_on`] with a cage attaches that
+//! **A cage the user shaped or edited**: [`replace_on`] with a cage attaches that
 //! cage (its locked points fitted again, its free points kept) and sews it, with no fit;
 //! [`replace_start_on`] gives the start and fit on its T-mesh, which the app measures its offsets
 //! from.
 //!
-//! Not upstream. Deviations from the design: periodic faces (a seam, or a loop round the period)
-//! are refused, where the design lifts ψ by the period across the ring's closing join (R3): that
+//! Not upstream. Not built: periodic faces (a seam, or a loop round the period)
+//! are refused; they need ψ lifted by the period across the ring's closing join: that
 //! needs a period shift through the G0 fit of a closed run and the start's solve, not built; a
-//! sphere cap round its pole is therefore refused too (D8 B, turning its frame, is not built). A
-//! hole touching the outer loop is refused (R11), as Fill refuses a loop touching itself. No
-//! crossing check (F5, D18).
+//! sphere cap round its pole is therefore refused too (turning its frame is not built). A
+//! hole touching the outer loop is refused, as Fill refuses a loop touching itself. No
+//! crossing check.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -91,8 +91,8 @@ pub struct ReplaceFace<'a> {
     pub body: &'a Body,
     /// The face: an index into the body's record faces.
     pub face: usize,
-    /// The order of every link: 0 (G0), 1 (G1) or 2 (G2); `None` for the old face's own (design
-    /// D7: G1 where it meets its neighbour smoothly, G0 elsewhere).
+    /// The order of every link: 0 (G0), 1 (G1) or 2 (G2); `None` for the old face's own (G1 where
+    /// it meets its neighbour smoothly, G0 elsewhere).
     pub order: Option<usize>,
     /// An order per link where it differs, the links numbered round the face's outer loop first,
     /// then each hole's ([`ReplaceBody::loops`]).
@@ -103,7 +103,7 @@ pub struct ReplaceFace<'a> {
     pub degree: usize,
 }
 
-/// How closely the new surface follows the old face (design §7.3), in the model's units (mm).
+/// How closely the new surface follows the old face, in the model's units (mm).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ReplaceFit {
     /// The largest distance from the new surface's point at a station to its foot on the old face.
@@ -456,7 +456,7 @@ pub fn replace(rf: &ReplaceFace<'_>) -> Result<ReplaceBody> {
 /// no link, or Fill's own argument errors (spans, degree); declined, naming a point and the way
 /// out, for each refusal of the module notes (a pole or a cone's tip, a seam or a loop round the
 /// period, an open or shared edge, touching loops) and for Fill's (a cusp, a slit, a size past the
-/// cage's limits, a layout the loops cannot take, a corner whose walls both lean out at G1, D17);
+/// cage's limits, a layout the loops cannot take, a corner whose walls both lean out at G1);
 /// [`Error::Refused`] for a cage not of the face's layout; declined where the sewing does not glue
 /// along an edge of the loops, or does not close a solid; the kernel's.
 pub fn replace_on(rf: &ReplaceFace<'_>, cage: Option<&TSpline>) -> Result<ReplaceBody> {
@@ -521,8 +521,8 @@ pub fn replace_ruled_on(rf: &ReplaceFace<'_>, cage: &TSpline) -> Result<(TSpline
     ruled_on(&laid, cage)
 }
 
-/// The start and fit on `cage`, a cage of the face's layout as the user has edited it (design
-/// §4.3, the rebase; as Fill's `fill_start_on`): pass 1, pass 2 where an edge asks G1 or G2, and
+/// The start and fit on `cage`, a cage of the face's layout as the user has edited it (the rebase;
+/// as Fill's `fill_start_on`): pass 1, pass 2 where an edge asks G1 or G2, and
 /// the fit, on its T-mesh, ψ from the layout's own cage. The cage the app's offsets are measured
 /// from (offset = absolute − this), one point per point of `cage`, with the roles the fit held.
 /// Deterministic.

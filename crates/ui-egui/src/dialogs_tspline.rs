@@ -1,20 +1,20 @@
 //! T-spline Surface (#446): the form that makes one, a flat grid of control points on a plane. The
 //! command (`surface.tspline`) checks the sizes; the form reads its fields and the picked plane,
-//! which it needs before anything shows. Sides other than 4 make a polygon round a star point
-//! (step 2 design §8.1): Width and Height are then its ellipse's, and each side's kite has the
+//! which it needs before anything shows. Sides other than 4 make a polygon round a star point:
+//! Width and Height are then its ellipse's, and each side's kite has the
 //! squares along X both ways, so Squares along Y is hidden.
 //! Editing one afterwards is `tspline_edit`.
 //!
-//! Start: Flat or Opening (step 3 design §9.2, D11: a choice in the tool's options, no new
+//! Start: Flat or Opening (a choice in the tool's options, no new
 //! button). Opening fills the opening the picked edges close round (`surface.tspline.fill`): the
 //! rim is picked with the edge pick, Tangent Chain bringing in the edges that run on smoothly, until
-//! it closes; Smoothness is how the fill meets the faces beside the rim (Tangent by default, D4),
+//! it closes; Smoothness is how the fill meets the faces beside the rim (Tangent by default),
 //! Spans the cage squares along each side of a region, and Join sews it into the body. Enter
 //! applies and Esc backs out, as in every tool; the kernel's refusal shows as the tool's message.
 //! The rim's markers (`tspline_rim`) show where the grid turns: a plain click on a picked rim edge
 //! marks it there, Ctrl or Shift+click unpicks the edge as in any pick, a marker drags along the
 //! rim, and its right-click makes it a corner, straight, or takes it away.
-//! Face replaces a picked face (`surface.tspline.replace`, design §7, §9.2): Smoothness is as the
+//! Face replaces a picked face (`surface.tspline.replace`): Smoothness is as the
 //! old face met its neighbours unless chosen, and once the preview has built, the panel says how
 //! closely the new surface follows the old face, in the design's unit.
 use crate::{
@@ -41,10 +41,10 @@ const SIDES: std::ops::RangeInclusive<i64> = (*SIDE_COUNTS.start() as i64)..=(*S
 const STARTS: [&str; 3] = ["ui.tspline.start_flat", "ui.tspline.start_opening", "ui.tspline.start_face"];
 /// [`STARTS`]' Opening.
 const OPENING: usize = 1;
-/// [`STARTS`]' Face: a face replaced (step 3 design §7).
+/// [`STARTS`]' Face: a face replaced.
 const FACE: usize = 2;
-/// How a replacement meets the face's neighbours, in the form's order: as the old face did (design
-/// D7), then each order.
+/// How a replacement meets the face's neighbours, in the form's order: as the old face did, then
+/// each order.
 const REPLACE_ORDERS: [(Option<Continuity>, &str); 4] = [
     (None, "ui.tspline.replace_as_face"),
     (Some(Continuity::G0), "ui.continuity_position"),
@@ -365,7 +365,7 @@ fn reply_point(v: &Value) -> Option<cad_values::Vec3> {
 }
 
 /// The markers of an Opening or a Face on the canvas: the form's marks, and once a preview has
-/// built, its layout's corners and turns (step 3 design §9.2, from the reply the preview keeps,
+/// built, its layout's corners and turns (from the reply the preview keeps,
 /// `crate::preview::PreviewState::report`).
 fn shown_markers(app: &SolveApp, proj: &crate::viewport::Proj, k: &Tspline) -> Vec<Marker> {
     let layout = if app.preview.active && !app.preview.rolled_back { app.preview.report.as_ref().and_then(|r| r.get("layout")) } else { None };
