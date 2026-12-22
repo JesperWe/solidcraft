@@ -480,6 +480,64 @@ fn a_followed_pull_takes_the_free_row_all_along_the_side() {
     }
 }
 
+/// The pull through the joints of a side's curve ([`SidePlan::follow`], module notes, Cuts): two
+/// cubic Béziers of one tangent at `s = 1` on the plane z = 0, the free row `D = (1, 1, 1)` all along.
+/// - One field at the joint: the pull runs on through it, also where the joint meets the side away
+///   from its affine place (0.51, not 0.5: put on a line of the grid), so that the curve's speed
+///   along the side jumps there.
+/// - The second Bézier leaving at twice the speed: the plane's field `n × E'` is twice as long there,
+///   so the row is read at the joint, and turned about the curve as at a line: `|t × D| = √(6/5)`
+///   (`t` the unit tangent `(2, 1, 0) / √5`), not the row's whole length, `√3`.
+#[test]
+fn a_followed_pull_does_not_see_the_curves_speed_at_a_joint() {
+    let row = Vec3::new(1.0, 1.0, 1.0);
+    let knots = vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 2.0, 2.0, 2.0, 2.0];
+    let first = [[0.0, 0.0], [1.0, 0.0], [2.0, 0.5], [3.0, 1.0]];
+    let even = [[4.0, 1.5], [5.0, 1.5], [6.0, 1.0]];
+    let fast = [[5.0, 2.0], [6.0, 2.0], [7.0, 1.5]];
+    let off = [[1.0, 0.51]];
+    for (second, joints, reaches) in [(even, &[][..], 1), (even, &off[..], 1), (fast, &[][..], 2)] {
+        let pts = first
+            .iter()
+            .chain(&second)
+            .map(|&[x, y]| CPoint::from_point(Vec3::new(x, y, 0.0)))
+            .collect();
+        let e = Curve::new(pts, 3, knots.clone()).unwrap();
+        let f = plane(&e, Vec3::Z, Sense::Natural, 2).unwrap();
+        let pieces = [Piece {
+            field: &f,
+            range: [0.0, 2.0],
+            reversed: false,
+            side_range: [0.0, 1.0],
+            joints,
+        }];
+        let at = joints.first().map_or(0.5, |j| j[1]);
+        let lines = [0.25, at, 0.75];
+        for order in [1, 2] {
+            let side = SideInput {
+                pieces: &pieces,
+                order,
+                vertices: &[vertex(row), vertex(row)],
+                corners: [false, false],
+                lines: &lines,
+            };
+            let mut plan = side_plan(&side, None).unwrap();
+            plan.follow(&lines, &mut |_| Ok(row)).unwrap();
+            assert_eq!(
+                plan.pulls.len(),
+                reaches,
+                "G{order}, {second:?}, {joints:?}"
+            );
+            if reaches == 2 {
+                let made = side_rows(&plan, [None, None], None).unwrap();
+                let pull = cross(&made.pieces[0], at).length();
+                let want = 1.2f64.sqrt();
+                assert!((pull - want).abs() < 1e-12, "G{order}: {pull}, not {want}");
+            }
+        }
+    }
+}
+
 /// The value and first two derivatives along `u` of a target row's coordinates (a row of a
 /// non-rational side is a vector spline: its fourth coordinate is 1 for `T_0`, 0 above), read as a
 /// polynomial curve, from the side the point lies on.

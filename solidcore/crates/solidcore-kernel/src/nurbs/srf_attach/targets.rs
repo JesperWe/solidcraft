@@ -209,6 +209,19 @@
 //! read one field to rounding ([`SidePlan::one_field`]); at any other cut (a rational arc's joint,
 //! where the field's scale jumps) the free row is read there.
 //!
+//! One field is one `N_u` and one tangent *direction*. The curve's speed along the side is no part
+//! of it: with `E'` made `c E'` (`c > 0`), `n = E' × N_u` is made `c n`, so
+//! `α = |E' × D| / |n|` is the same number, and with no lean at a cut nothing else of `T_1` and
+//! `T_2` there holds `E'`. The speed does jump where a joint was put on a line of the grid
+//! ([`super::chain`], Places that are one). How many joints lie beside a line follows from how
+//! finely the curve was fitted to an absolute tolerance, so from the part's size: with the speeds
+//! compared, such joints ended the reach in one size of a part and not in another.
+//!
+//! The row read at a cut is turned about the edge, `|E' × D| / |n|`, as at every line. Taken at its
+//! whole length `|D|` instead, a row leaning along the edge at an angle `φ` from the square pulled
+//! `1 / cos φ` times as hard at the cut as at the lines and vertices about it, and the change was
+//! made up over the way to the next of them, which may be as little as [`SETTLE`] of a cell.
+//!
 //! **The bookkeeping knots.** Each derivative row `T_1`, `T_2` is formed piecewise, so it holds
 //! the stretches' cuts and the products' knots at full multiplicity where it may be smoother.
 //! Each is passed through [`without_smooth_joints`] with the rounding bound of its computation
@@ -1655,7 +1668,7 @@ impl SidePlan {
             }
             let at = self.rows.get(k).ok_or_else(missing)?.bounds().0;
             let d = row(at)?;
-            self.set_cut(k, |_| Ok(d), [0.0; 2])?;
+            self.set_cut(k, |f| f.turned(d), [0.0; 2])?;
         }
         // per reach, its places: the ends and the lines inside, each with `α` and the length across
         // the curve that `α` multiplies
@@ -1756,9 +1769,10 @@ impl SidePlan {
         run_values(self)
     }
 
-    /// Whether the two stretches meeting at vertex `k` read one field there: their curves'
-    /// derivatives and their cross derivatives agree to the rounding of a derivative taken from
-    /// the curve's coefficients, so one `α` runs through the cut.
+    /// Whether the two stretches meeting at vertex `k` read one field there: one cross derivative
+    /// and one tangent direction, whatever the curve's speed on each side (module notes, Cuts), to
+    /// the rounding of a derivative taken from the curve's coefficients; so one `α` runs through the
+    /// cut.
     fn one_field(&self, k: usize) -> Result<bool> {
         let (Some(l), Some(r)) = (
             k.checked_sub(1).and_then(|i| self.rows.get(i)),
@@ -1770,26 +1784,29 @@ impl SidePlan {
             return Ok(false);
         };
         let (a, b) = (l.end(true)?, r.end(false)?);
-        // each derivative coefficient is a difference of two of the curve's times its degree over
-        // the span it lies on
-        let step = |c: &Rows| {
-            c.e1.knots()
-                .windows(2)
-                .map(|w| w[1] - w[0])
-                .filter(|h| *h > 0.0)
-                .fold(f64::INFINITY, f64::min)
+        let (fa, fb) = (Frame::of(&a)?, Frame::of(&b)?);
+        // the size of the terms behind a tangent over the tangent's own: each derivative
+        // coefficient is a difference of two of the curve's times its degree over the span it lies
+        // on, and a rational curve's tangent takes the point times the weight's derivative off
+        let part = |c: &Rows, end: &End, f: &Frame| {
+            let step =
+                c.e1.knots()
+                    .windows(2)
+                    .map(|w| w[1] - w[0])
+                    .filter(|h| *h > 0.0)
+                    .fold(f64::INFINITY, f64::min);
+            let lift = c.e.degree() as f64 / step;
+            (l4(end.e1) + l1(f.p) * end.e1.w.abs() + lift * l4(end.e)) / (f.w * l1(f.t))
         };
-        let lift = l.e.degree().max(r.e.degree()) as f64 / step(l).min(step(r));
-        let size = l4(a.e1) + l4(b.e1);
-        let part = 1.0 + lift * (l4(a.e) + l4(b.e)) / size;
         let ops = ops(
             nl.degree().max(nr.degree()),
             nl.knots().len().max(nr.knots().len()),
             2,
         );
-        let near =
-            |x: CPoint, y: CPoint| l4(lin4(1.0, x, -1.0, y)) <= gamma(ops) * part * (l4(x) + l4(y));
-        Ok(near(a.e1, b.e1) && near(a.nu, b.nu))
+        let bound = gamma(ops) * (1.0 + part(l, &a, &fa) + part(r, &b, &fb));
+        let one_cross = l4(lin4(1.0, a.nu, -1.0, b.nu)) <= bound * (l4(a.nu) + l4(b.nu));
+        let one_way = fa.t.dot(fb.t) > 0.0 && l1(fa.t.cross(fb.t)) <= bound * l1(fa.t) * l1(fb.t);
+        Ok(one_cross && one_way)
     }
 
     /// The values at the cut `k` solved again with the free row `d` gives for each side's frame,
