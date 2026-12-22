@@ -70,6 +70,7 @@ fn a_closed_run_whose_weights_do_not_close_takes_k_at_its_anchor() {
                 range: [0.0, 1.0],
                 reversed: false,
                 side_range: [i as f64, i as f64 + 1.0],
+                joints: &[],
             })
             .collect();
         let inward = |a: f64| {
@@ -87,6 +88,7 @@ fn a_closed_run_whose_weights_do_not_close_takes_k_at_its_anchor() {
             order,
             vertices: &vertices,
             corners: [false, false],
+            lines: &[],
         };
         let plan = closed_side_plan(&side, None).unwrap();
         let k = plan.wrap().unwrap();
@@ -194,12 +196,14 @@ fn a_kink_takes_the_bisector_at_g0_and_g1() {
             range: [0.0, 1.0],
             reversed: false,
             side_range: [0.0, 1.0],
+            joints: &[],
         },
         Piece {
             field: &fb,
             range: [0.0, 1.0],
             reversed: false,
             side_range: [1.0, 2.0],
+            joints: &[],
         },
     ];
     let free = Vec3::new(-0.2, 1.0, 0.0);
@@ -210,6 +214,7 @@ fn a_kink_takes_the_bisector_at_g0_and_g1() {
             order: 1,
             vertices: &vertices,
             corners: [false, false],
+            lines: &[],
         };
         let t = side_targets(&side, None).unwrap().pieces;
         [

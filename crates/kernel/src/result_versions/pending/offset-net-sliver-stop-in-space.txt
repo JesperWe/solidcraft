@@ -1,0 +1,1 @@
+offset: an offset face stops at its surface's joint when its trims go past it by no more than their tolerance, measured in space instead of as a part of the face's parameters, so small T-spline caps thicken without internal poles

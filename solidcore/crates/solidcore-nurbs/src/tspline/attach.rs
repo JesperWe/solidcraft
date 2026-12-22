@@ -191,7 +191,9 @@ use cad_values::Vec3;
 mod loops;
 mod run;
 pub use loops::{Stop, StopPin};
-pub use run::{BandTrace, ChartPieces, RunFit, RunFitPieces, RunPart, RunPieces, SheetRun};
+pub use run::{
+    BandTrace, ChartPieces, RunFit, RunFitPieces, RunLine, RunPart, RunPieces, SheetRun,
+};
 
 /// A piece of a run with its order: its interval of the
 /// run's parameter and its order, 0 to 2.

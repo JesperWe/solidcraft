@@ -1336,12 +1336,45 @@ fn cornered_window(r: f64) -> (Body, Vec<(usize, bool)>) {
 ///   is the end of a stretch of the top side S0, whose vertex at x = 0 lands a rounding off t =
 ///   1.5; the vertex's fade of one span then ends a rounding short of 2.5, and left there it gave
 ///   the record a knot of too many copies ("knot multiplicity"; the kernel's `fade_ends`).
+///
+/// Where those roundings fall differs from size to size, so the whole is done on a small and a
+/// larger tube, and the unshaped fill's corner square split lengthwise over sizes from 1 to 500.
 #[test]
 fn a_split_of_a_shaped_tangent_fill_keeps_its_free_points_and_shape() {
     crate::test_corpus::rig_fixes();
-    for radius in [8.0, 30.0] {
+    for radius in [5.0, 30.0] {
         splits_keep_a_shaped_fill(radius);
     }
+    let mut refused = Vec::new();
+    for radius in [
+        1.0, 2.0, 3.0, 7.0, 8.0, 10.0, 13.0, 20.0, 50.0, 100.0, 500.0,
+    ] {
+        let (sheet, chain) = cornered_window(radius);
+        let r = FillRim {
+            order: 1,
+            spans: 3,
+            ..rim(&sheet, &chain)
+        };
+        let made = fill(&r, true).unwrap().filled;
+        let sides: Vec<(usize, Side, usize)> = made
+            .start
+            .sides
+            .iter()
+            .map(|s| (s.chart, s.side, s.order))
+            .collect();
+        let (split, _) = made
+            .sheet
+            .cage
+            .split_squares_in_two(&[(0, [0.5, 0.5])], RowCut::Lengthwise)
+            .unwrap();
+        let (edited, _) = split
+            .attach_rule_banded(&sides, &made.start.run_bands())
+            .unwrap();
+        if let Err(e) = fill_on(&r, true, Some(&edited)) {
+            refused.push(format!("radius {radius}: {e}"));
+        }
+    }
+    assert!(refused.is_empty(), "{refused:?}");
 }
 
 /// [`a_split_of_a_shaped_tangent_fill_keeps_its_free_points_and_shape`] on a tube of `radius`.
@@ -2287,5 +2320,3 @@ fn marks_on_a_rim_are_loop_vertices_of_their_class() {
         }
     }
 }
-
-mod probe;

@@ -196,6 +196,17 @@ impl RunPart {
     }
 }
 
+/// A knot line of the cage across a run ([`TSpline::chart_lines`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RunLine {
+    /// Where it meets the run, in the run's parameter.
+    pub at: f64,
+    /// The run's part it lies on, by its place in [`SheetRun::parts`].
+    pub part: usize,
+    /// Its value in that part's chart.
+    pub value: f64,
+}
+
 /// A side of the sheet: a run of chart sides between two sheet corners (module notes, Runs).
 #[derive(Clone, Debug, PartialEq)]
 pub struct SheetRun {
@@ -1475,52 +1486,40 @@ impl TSpline {
         })
     }
 
-    /// `w`, a value of `part`'s chart along its side, put on the chart's nearest line along that
-    /// side (one of its knot values there, the part's ends among them) where that line lies within
-    /// `reach` of it (the lower on a tie), else `w` as it is. A caller whose places are only good
-    /// to `reach` (a chain vertex placed by arc length) cuts its faces on the chart's own line, not
-    /// a rounding from it.
-    ///
-    /// # Errors
-    /// `Invalid` for a part's chart the cage lacks, and a `reach` or `w` that is not finite.
-    pub fn onto_line(&self, part: &RunPart, w: f64, reach: f64) -> SplineResult<f64> {
-        if !(w.is_finite() && reach.is_finite() && reach >= 0.0) {
-            return invalid("a place or a reach that is not finite");
-        }
-        let mesh = self.chart_mesh(part.chart).ok_or_else(lost)?;
-        let lines = part.side.along().pick(mesh.s_knots(), mesh.t_knots());
-        let [lo, hi] = part.along;
-        let mut best: Option<(f64, f64)> = None;
-        for &x in lines.iter().filter(|&&x| lo <= x && x <= hi) {
-            let d = (x - w).abs();
-            if d <= reach && best.is_none_or(|(_, b)| d < b) {
-                best = Some((x, d));
-            }
-        }
-        Ok(best.map_or(w, |(x, _)| x))
-    }
-
     /// The knot lines along a run inside its domain, in its parameter and its order (a join's
     /// once).
     pub fn run_lines(&self, run: &SheetRun) -> Vec<f64> {
-        let mut out: Vec<f64> = Vec::new();
-        for part in &run.parts {
+        self.chart_lines(run).into_iter().map(|l| l.at).collect()
+    }
+
+    /// [`TSpline::run_lines`], each with the part it lies on and its value in that part's chart: a
+    /// caller that puts a place of its own on a line takes both values from here, so it cuts its
+    /// faces on the chart's own line and never maps the place back (a join's line on the part it
+    /// ends).
+    pub fn chart_lines(&self, run: &SheetRun) -> Vec<RunLine> {
+        let mut out: Vec<RunLine> = Vec::new();
+        for (k, part) in run.parts.iter().enumerate() {
             let Some(mesh) = self.chart_mesh(part.chart) else {
                 continue;
             };
             let lines = part.side.along().pick(mesh.s_knots(), mesh.t_knots());
             let [lo, hi] = part.along;
-            let mut here: Vec<f64> = lines
+            let mut here: Vec<RunLine> = lines
                 .iter()
                 .copied()
                 .filter(|&x| lo <= x && x <= hi)
-                .map(|w| part.in_run(w))
+                .map(|w| RunLine {
+                    at: part.in_run(w),
+                    part: k,
+                    value: w,
+                })
                 .collect();
             if part.reversed {
                 here.reverse();
             }
-            let skip =
-                usize::from(matches!((out.last(), here.first()), (Some(a), Some(b)) if a == b));
+            let skip = usize::from(
+                matches!((out.last(), here.first()), (Some(a), Some(b)) if a.at == b.at),
+            );
             out.extend(here.into_iter().skip(skip));
         }
         out

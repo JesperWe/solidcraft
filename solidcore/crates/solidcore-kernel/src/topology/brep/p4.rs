@@ -2283,33 +2283,91 @@ pub(crate) fn stitch_faces_with_gap_report(
 
 // ---- ShrinkGeometry ------------------------------------------------------------------------
 
-/// The largest stray of an offset face's bound past a knot of its surface, as a fraction of the
-/// shrink's snapping tolerance, that [`shrink_geometry_for_nets`] and [`cut_net_slivers`] take
-/// for rounding where the surface goes on past the knot by less than that tolerance: the face
-/// then stops at the knot rather than keep a sliver of surface its certified net would carry as
-/// a span (not upstream).
+/// The parameter stations along a knot line that [`sliver_stop`] measures a face's stray at.
+const STRAY_STATIONS: [f64; 5] = [0.0, 0.25, 0.5, 0.75, 1.0];
+
+/// How far the trims of `face` may lie from where the body takes them to be: the largest
+/// tolerance of its edges and of the body.
+fn trim_tolerance(b: &Brep, face: FaceId) -> Result<f64> {
+    let mut tolerance = b.tolerance();
+    for e in face_edges(b, face)? {
+        tolerance = tolerance.max(edge::tolerance(b, e)?);
+    }
+    Ok(tolerance)
+}
+
+/// The knot at which a face on an implicit offset surface ends on one side, where its surface goes
+/// on past that knot by less than `snap`, the shrink's snapping tolerance (a sliver: an extension
+/// trimmed a hair past its joint), and the face does not: the face's own bound is one line with
+/// the knot's to the body, the surface between the two no wider than `tolerance`, the tolerance of
+/// the face's trims, in space. `None` where there is none (not upstream).
 ///
-/// Why `1e-3`. The snapping tolerance is a thousandth of the face domain's diagonal, so in space
-/// it is about a thousandth of the face's size; `1e-3` of it is about a millionth of the face's
-/// size, 1e-5 mm on a face of 10 mm: the body tolerances these faces carry. Stopping at the knot
-/// leaves the face's trims that far outside its surface's domain, so a stray up to this bound
-/// leaves them within about the tolerance of the surface, as on a face snapped to its surface's
-/// ends; a larger one is no rounding but a strip of the face, which must not be cut off.
+/// The face's net, made later over the surface's domain, would carry the sliver as a span whose
+/// control points coincide. Where the face's trims lie past the knot by no more than they may lie
+/// from their place anyway, no part of the face is past it, so the surface can end there. The
+/// distance is taken in space at stations along the knot line, never as a part of the face's
+/// parameters: a stray is as wide as the tolerance at every size of the face. A face reaching
+/// further past the knot keeps its strip of surface.
 ///
-/// What was seen: the strays past an extension's joint on a stitched sheet of T-spline and swept
-/// faces
-/// ran from 1e-12 (vertex solves) to 1.02e-6 and 1.19e-6 (trims of offset edges), against
-/// snapping tolerances of about 1e-2: the largest is about 1.2e-4 of the snap, so this bound
-/// takes it with a margin of about 8.
-///
-/// What breaks at ten times either way. At `1e-4` the bound is about 1e-6 of a 1e-2 snap, below
-/// the 1.19e-6 stray: that face keeps its sliver, and its net fails `SmBSplineSurface` test #2
-/// again (seen on a symmetric thicken's back skin). At `1e-2` strays up to about 1e-4 of the
-/// parameter (some 1e-4 mm on these faces, ten times their tolerance) are cut as rounding: a face
-/// loses a strip of real surface, and its trims and edges are left farther off the net than
-/// their tolerances, for the check to refuse. A judgement inside that window, not a proved
-/// bound.
-const SLIVER_STRAY: f64 = 1e-3;
+/// `param` is the direction across, `low` the side of its lower end, `face` and `surf` the domains
+/// of the face's trims and of its surface, `knots` the surface's in `param`. Of several such knots
+/// the innermost is taken, so no sliver is left between two of them.
+#[allow(clippy::too_many_arguments)]
+fn sliver_stop(
+    k: &Kernel,
+    surface: &crate::surface::surface::Surface,
+    (param, low): (SurfParamType, bool),
+    knots: &[f64],
+    (face, surf): (&Extent2d, &Extent2d),
+    snap: f64,
+    tolerance: f64,
+) -> Result<Option<f64>> {
+    let u = param == SurfParamType::U;
+    let across = |p: Point2| if u { p.x } else { p.y };
+    let along = |p: Point2| if u { p.y } else { p.x };
+    let (s_lo, s_hi) = (across(surf.min()), across(surf.max()));
+    let (a, z) = (
+        along(face.min()).max(along(surf.min())),
+        along(face.max()).min(along(surf.max())),
+    );
+    let bound = if low {
+        across(face.min()).max(s_lo)
+    } else {
+        across(face.max()).min(s_hi)
+    };
+    let at = |t: f64, f: f64| {
+        let w = a + (z - a) * f;
+        let uv = if u {
+            Point2::new(t, w)
+        } else {
+            Point2::new(w, t)
+        };
+        surface.evaluate_point(k, uv)
+    };
+    let mut stop = None;
+    for &t in knots.iter().filter(|&&t| t > s_lo && t < s_hi) {
+        let (beyond, stray) = if low {
+            (t - s_lo, t - bound)
+        } else {
+            (s_hi - t, bound - t)
+        };
+        // the knots come in increasing order: the innermost is the last from below, the first
+        // from above
+        if beyond >= snap || (!low && stop.is_some()) {
+            continue;
+        }
+        let mut one = true;
+        if stray > 0.0 {
+            for f in STRAY_STATIONS {
+                one &= (at(t, f)? - at(bound, f)?).length() <= tolerance;
+            }
+        }
+        if one {
+            stop = Some(t);
+        }
+    }
+    Ok(stop)
+}
 
 /// `SmBrep::ShrinkGeometry`: shrinks each face's UV domain to its trim curves (snapped
 /// to the surface domain within a thousandth of its size), trims each surface to its
@@ -2340,9 +2398,9 @@ pub fn shrink_geometry_for_nets(k: &Kernel, b: &mut Brep) -> Result<()> {
 /// (not upstream) For a finished body, whose faces are not shrunk to their trims, each face of
 /// `faces` on an implicit offset surface cut off its surface's sliver sides before that surface
 /// is replaced by its certified net: a side past the first (or last) interior knot of the
-/// surface thinner than the shrink's snapping tolerance (an extension made by a margin of
-/// rounding size), onto which the face strays by rounding at most ([`SLIVER_STRAY`] of that
-/// tolerance), is cut off at the knot, so the net has no span as thin as it. The surface is
+/// surface thinner than the shrink's snapping tolerance, onto which the face strays by no more than
+/// its trims' tolerance ([`sliver_stop`]), is cut off at the knot, so the net has no span as thin
+/// as it. The surface is
 /// trimmed there in its own parameters and the face's domain set to it; its trims are kept, as
 /// on a face snapped to its surface's ends. The other faces, and every other side, are left as
 /// they are. Returns how many faces were cut.
@@ -2365,40 +2423,27 @@ pub fn cut_net_slivers(k: &Kernel, b: &mut Brep, faces: &[FaceId]) -> Result<usi
         let tol = face_domain.size().length() / 1000.0;
         let surface = deref(face2::surface(b, f)?, OP_SHRINK)?;
         let surf_domain = surface.natural_uv_domain_with_nurb(k)?;
+        let tolerance = trim_tolerance(b, f)?;
         let (mut lo, mut hi) = (surf_domain.min(), surf_domain.max());
-        for (param, s_lo, s_hi, f_lo, f_hi) in [
-            (
-                SurfParamType::U,
-                surf_domain.min().x,
-                surf_domain.max().x,
-                face_domain.min().x,
-                face_domain.max().x,
-            ),
-            (
-                SurfParamType::V,
-                surf_domain.min().y,
-                surf_domain.max().y,
-                face_domain.min().y,
-                face_domain.max().y,
-            ),
-        ] {
+        for param in [SurfParamType::U, SurfParamType::V] {
             let Some((knots, _)) = ignored(surface.knots_with_nurb(k, param, None))? else {
                 continue;
             };
-            let first = knots.iter().copied().find(|&t| t > s_lo && t < s_hi);
-            let last = knots.iter().copied().rev().find(|&t| t > s_lo && t < s_hi);
             let (low, high) = match param {
                 SurfParamType::U => (&mut lo.x, &mut hi.x),
                 _ => (&mut lo.y, &mut hi.y),
             };
-            if let Some(t) = first {
-                if t - s_lo < tol && t - f_lo <= SLIVER_STRAY * tol {
-                    *low = t;
-                }
-            }
-            if let Some(t) = last {
-                if s_hi - t < tol && f_hi - t <= SLIVER_STRAY * tol {
-                    *high = t;
+            for (bound, is_low) in [(low, true), (high, false)] {
+                if let Some(t) = sliver_stop(
+                    k,
+                    surface,
+                    (param, is_low),
+                    &knots,
+                    (&face_domain, &surf_domain),
+                    tol,
+                    tolerance,
+                )? {
+                    *bound = t;
                 }
             }
         }
@@ -2485,17 +2530,12 @@ fn shrink(k: &Kernel, b: &mut Brep, nets: bool) -> Result<()> {
             // later, by certification over the (extended) base's domain trimmed here
             // (`replace_implicit_offsets`), with a knot at each of the base's breakpoints, of
             // full multiplicity where the base is at most C1 there (as at an extension's
-            // joint). A face bound within the snapping tolerance short of such a knot leaves a
-            // span as thin as the stray, which the net then has too: a T-spline cap's offset,
-            // its surface extended across smooth edges by a margin of rounding size and its
-            // trims straying 1.02e-6 past the extension's joint, came out with a span of that
-            // width and coincident control points along its `C0` knot lines there, refused by
-            // test #2 (a stitched sheet with G2 T-spline caps, thickened). Without the test, each
-            // such bound runs on to the snapping tolerance past the knot where the surface
-            // goes that far, and else (the rest of the surface past the knot thinner than
-            // that: the extension itself a sliver) stops at the knot, leaving the trims as far
-            // outside the domain as a face snapped to its surface's ends leaves them (only for
-            // a stray of rounding size, [`SLIVER_STRAY`] of the snapping tolerance).
+            // joint). A face bound within the snapping tolerance past such a knot leaves a span
+            // as thin as the stray, which the net then has too, its control points coincident
+            // along its `C0` knot lines (test #2). Without the test, each such bound runs on to
+            // the snapping tolerance past the knot where the surface goes that far, and else
+            // stops at the knot where the face does ([`sliver_stop`]), leaving the trims as far
+            // outside the domain as a face snapped to its surface's ends leaves them.
             let net_later = nets && matches!(surface.kind(), SurfaceKind::OffsetSurface(_));
             // the surface trimmed as it would be, with one bound at the face's (the others
             // the surface's own) or with all of them, tested
@@ -2510,42 +2550,54 @@ fn shrink(k: &Kernel, b: &mut Brep, nets: bool) -> Result<()> {
             if net_later {
                 // the bounds stopped at a knot: (direction, low end)
                 let mut stopped: Vec<(SurfParamType, bool)> = Vec::new();
-                for &(param, low, knot) in &near {
-                    let (s_lo, s_hi) = match param {
-                        SurfParamType::U => (surf_domain.min().x, surf_domain.max().x),
-                        _ => (surf_domain.min().y, surf_domain.max().y),
+                let tolerance = trim_tolerance(b, f)?;
+                for param in [SurfParamType::U, SurfParamType::V] {
+                    let Some((knots, _)) = ignored(surface.knots_with_nurb(k, param, None))? else {
+                        continue;
                     };
-                    let bound = match (param, low) {
-                        (SurfParamType::U, true) => &mut min.x,
-                        (SurfParamType::U, false) => &mut max.x,
-                        (_, true) => &mut min.y,
-                        (_, false) => &mut max.y,
-                    };
-                    // how far the face strays past the knot, and how far the surface goes on
-                    let (stray, beyond) = if low {
-                        (knot - *bound, knot - s_lo)
-                    } else {
-                        (*bound - knot, s_hi - knot)
-                    };
-                    *bound = if beyond >= tol {
-                        // run on past the knot by the snapping tolerance
-                        if low {
-                            bound.min(knot - tol)
-                        } else {
-                            bound.max(knot + tol)
+                    for low in [true, false] {
+                        if !near.iter().any(|&(p, l, _)| p == param && l == low) {
+                            continue;
                         }
-                    } else if stray <= SLIVER_STRAY * tol {
-                        // a sliver of surface past the knot, the face straying onto it by
-                        // rounding: the face stops at the knot
-                        stopped.push((param, low));
-                        knot
-                    } else {
-                        *bound
-                    };
+                        let (s_lo, s_hi, bound) = match (param, low) {
+                            (SurfParamType::U, true) => {
+                                (surf_domain.min().x, surf_domain.max().x, &mut min.x)
+                            }
+                            (SurfParamType::U, false) => {
+                                (surf_domain.min().x, surf_domain.max().x, &mut max.x)
+                            }
+                            (_, true) => (surf_domain.min().y, surf_domain.max().y, &mut min.y),
+                            (_, false) => (surf_domain.min().y, surf_domain.max().y, &mut max.y),
+                        };
+                        // run on past each knot the surface goes on from by the snapping
+                        // tolerance
+                        for &(_, _, knot) in
+                            near.iter().filter(|&&(p, l, _)| p == param && l == low)
+                        {
+                            if low && knot - s_lo >= tol {
+                                *bound = bound.min(knot - tol);
+                            } else if !low && s_hi - knot >= tol {
+                                *bound = bound.max(knot + tol);
+                            }
+                        }
+                        // a sliver of surface past the knot, and no part of the face on it
+                        if let Some(knot) = sliver_stop(
+                            k,
+                            surface,
+                            (param, low),
+                            &knots,
+                            (&face_domain, &surf_domain),
+                            tol,
+                            tolerance,
+                        )? {
+                            stopped.push((param, low));
+                            *bound = knot;
+                        }
+                    }
                 }
                 // Stopped at a knot and at its surface's ends otherwise, the face is the
                 // surface less its sliver: trimmed there in the same parameters, its trims are
-                // still its trims (straying past the knot by rounding, as a face snapped to its
+                // still its trims (straying past the knot within their tolerance, as a face snapped to its
                 // surface's ends keeps them past those), so they are kept rather than made
                 // again by dropping edges that lie outside the trimmed surface.
                 let at_end = |param: SurfParamType, low: bool| {

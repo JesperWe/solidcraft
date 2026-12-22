@@ -1796,8 +1796,8 @@ fn run_strips_of(
 /// end in chart 1's values. The vertex is taken as the join, so every target piece is one face (no
 /// `Internal` count mismatch), the strips are one per chart, and G0 holds.
 ///
-/// Likewise a vertex placed by arc length within that placement's own accuracy of a chart's line is
-/// put on the line (`chain::split_reach`, `TSpline::onto_line`). The case: a round island in a
+/// Likewise a vertex placed by arc length a rounding beside a chart's line is put on the line
+/// (`chain::settled`). The case: a round island in a
 /// pocket (two half circles from 45°), filled as a ring with corners marked at its top and bottom
 /// (`tspline_fill`'s marks, which cut its circle there), at G0. The island's side is a closed run of
 /// four charts; three of its vertices are stops, and the fourth, between two of them, falls at
@@ -2375,7 +2375,7 @@ fn tube_halves(side: &FlatSide) -> Vec<TubeHalf> {
             moved(foot, radius, side.along, 0.0, side.out),
             side.out,
         );
-        let (c, _) = edge_curve(&rec.edges[chain[0].0]).unwrap();
+        let (c, _) = edge_curve(&rec, &rec.edges[chain[0].0]).unwrap();
         let (a, b) = c.param_bounds();
         let mid = c.derivs((a + b) / 2.0, Span::Left, 0).unwrap()[0];
         let name = if mid.z > 0.0 { "top" } else { "bottom" };
@@ -2475,18 +2475,17 @@ fn arc_record(rec: &Brep, chain: &[(usize, bool)]) -> String {
 /// knot where the circle's arcs join; read as it stands, that end left a span of rounding width,
 /// whose derivatives are rounding magnified by its inverse length: one half was refused at every
 /// order, or the other built at G2 without holding it, while their mirror images built
-/// (`chain::onto_knot` moves such an end onto the knot). At two sizes, the sheet lying `1/8` of the
-/// side's length under the tube's axis, each half must build at G0, G1 and G2 and hold exactly (at
-/// circumradius 3 the top half's end is such a hair away, at 13 both halves' are). Not covered:
-/// sizes where the neighbour's field meets the hair first (circumradius 16, say): `field_of` cuts
-/// the iso line at the end as read, before the end is moved, and refuses G1 and G2. The failure
-/// message lists every case's outcome and what the records say of the end arcs.
+/// (the edge's curve, and the neighbour's field with it, end on the knot: `chain::settled_range`).
+/// Over sizes from 1 to 500, the sheet lying `1/8` of the side's length under the tube's axis, each
+/// half must build at G0, G1 and G2 and hold exactly: where the end falls beside the knot differs
+/// from size to size, the outcome may not. The failure message lists every case's outcome and what
+/// the records say of the end arcs.
 #[test]
 fn a_side_attaches_to_either_half_of_a_split_tube_at_every_order() {
     crate::test_corpus::rig_fixes();
     let mut lines = Vec::new();
     let mut fine = true;
-    for radius in [3.0, 13.0] {
+    for radius in [1.0, 2.0, 3.0, 5.0, 8.0, 13.0, 20.0, 64.0, 100.0, 500.0] {
         let l = flat_side(&pentagon(radius, 0.0), 1).length;
         let ts = pentagon(radius, -l / 8.0);
         for (name, rec, chain) in &tube_halves(&flat_side(&ts, 1)) {
@@ -2506,7 +2505,8 @@ fn a_side_attaches_to_either_half_of_a_split_tube_at_every_order() {
                     Ok(out) => {
                         let s = &out.seams[0];
                         let holds = s.exact
-                            && s.gap < 1e-9
+                            // the gap is a length: rounding of coordinates of the part's size
+                            && s.gap < 1e-9 * radius.max(1.0)
                             // The angle is read from the cosine of two unit normals that agree to
                             // rounding: acos(1 − u) ≈ √(2u) ≈ 1.5e-8 for u = 2⁻⁵³·2, so no bound
                             // below that can hold; 1e-7, as the other attach tests use.
@@ -3175,7 +3175,8 @@ fn capped_tube(r: f64) -> Body {
 /// Where a face meets the next across a smooth edge, the offsets' reach into each other is
 /// rounding: an extension that thin, a face straying past the extension's joint by rounding, or an
 /// iso curve's fit given a break that far before its end each leave a span as thin as the stray,
-/// whose control points coincide; and the skin behind a symmetric thicken is copied in after the
+/// whose control points coincide (the strays are as wide as the trims' tolerance whatever the
+/// size, so on the small tube they are the larger part of a face); and the skin behind a symmetric thicken is copied in after the
 /// shell's own offsets were given nets. Without
 /// `shrink_geometry_for_nets` and `cut_net_slivers` both solids fail the check, without
 /// `resolvable_breaks` the second does, and without `replace_certifiable_offsets_simple` the second
@@ -3188,6 +3189,8 @@ fn a_capped_tube_thickens() {
     let mut fine = true;
     for (r, what, thickness, symmetric) in [
         (4.0, "inward", -4.0 / 60.0, false),
+        (4.0, "outward", 4.0 / 60.0, false),
+        (4.0, "half each way", 4.0 / 40.0, true),
         (30.0, "half each way", 30.0 / 40.0, true),
     ] {
         let body = capped_tube(r);
@@ -3220,6 +3223,221 @@ fn a_capped_tube_thickens() {
     }
     println!("{}", lines.join("\n"));
     assert!(fine, "{}", lines.join("\n"));
+}
+
+/// What a chain's vertex, or a knot of its one edge, lies beside in
+/// [`a_place_beside_a_grid_line_is_on_it_at_every_size`].
+#[derive(Clone, Copy, Debug)]
+enum Beside {
+    /// The vertex between two lines.
+    Line,
+    /// The vertex between a line and the arc it runs on into.
+    Arc,
+    /// The smooth inner knot of one spline edge.
+    Knot,
+}
+
+/// A wall of size `k` on a chain whose vertex (or knot) lies `off` past the middle, and a flat cage
+/// of four spans attached under it at `order`, the whole turned and moved away from the origin
+/// where `away`: the sheet, and the wall's tolerance.
+fn attached_beside(
+    (k, off): (f64, f64),
+    beside: Beside,
+    order: usize,
+    away: bool,
+) -> Result<(AttachedSheet, f64)> {
+    let turn = |p: [f64; 3]| {
+        if !away {
+            return p;
+        }
+        let ((s, c), (t, d)) = (det::sin_cos(0.7), det::sin_cos(0.4));
+        let q = [c * p[0] - s * p[1], s * p[0] + c * p[1], p[2]];
+        [q[0], d * q[1] - t * q[2], t * q[1] + d * q[2]]
+    };
+    let far = if away {
+        [130.0, -812.0, 55.5]
+    } else {
+        [0.0; 3]
+    };
+    let at = |x: f64, y: f64, z: f64| {
+        let p = turn([x, y, z]);
+        [p[0] + far[0], p[1] + far[1], p[2] + far[2]]
+    };
+    let mid = 0.5 * k + off;
+    let first = Profile::Line {
+        start: at(0.0, 0.0, 0.0),
+        end: at(mid, 0.0, 0.0),
+    };
+    let (sin, cos) = det::sin_cos(1.0);
+    let (chain, joints) = match beside {
+        Beside::Line => (
+            vec![
+                first,
+                Profile::Line {
+                    start: at(mid, 0.0, 0.0),
+                    end: at(k, 0.0, 0.0),
+                },
+            ],
+            vec![at(0.0, 0.0, 0.0), at(mid, 0.0, 0.0), at(k, 0.0, 0.0)],
+        ),
+        Beside::Arc => (
+            vec![
+                first,
+                Profile::Arc {
+                    center: at(mid, 0.5 * k, 0.0),
+                    axis: turn([0.0, 0.0, 1.0]),
+                    reference: turn([0.0, -1.0, 0.0]),
+                    radius: 0.5 * k,
+                    start: 0.0,
+                    end: 1.0,
+                },
+            ],
+            vec![
+                at(0.0, 0.0, 0.0),
+                at(mid, 0.0, 0.0),
+                at(mid + 0.5 * k * sin, 0.5 * k * (1.0 - cos), 0.0),
+            ],
+        ),
+        Beside::Knot => {
+            let u = 4.0 * mid / k;
+            let points = [
+                [0.0, 0.0],
+                [0.2, 0.03],
+                [0.5, 0.06],
+                [0.8, 0.02],
+                [1.0, 0.0],
+            ]
+            .map(|[x, y]| {
+                let [x, y, z] = at(x * k, y * k, 0.0);
+                [x, y, z, 1.0]
+            })
+            .to_vec();
+            (
+                vec![Profile::Nurbs {
+                    degree: 3,
+                    points,
+                    knots: vec![0.0, 0.0, 0.0, 0.0, u, 4.0, 4.0, 4.0, 4.0],
+                }],
+                vec![at(0.0, 0.0, 0.0), at(k, 0.0, 0.0)],
+            )
+        }
+    };
+    let wall = extrude(
+        &chain,
+        turn([0.0, 0.0, 1.0]),
+        0.4 * k,
+        0.0,
+        DraftCorner::Round,
+        false,
+    )?;
+    let rec = wall.to_record()?.0;
+    let links = joints
+        .windows(2)
+        .map(|w| edge_between(&rec, w[0], w[1]))
+        .collect();
+    let cage = TSpline::flat_cage([k, 0.4 * k], [4, 3], 3).unwrap();
+    let points: Vec<solidcore_record::Vec3> = cage
+        .points()
+        .iter()
+        .map(|p| {
+            let [x, y, z] = at(p.x, 0.0, p.y - 0.5 * k);
+            solidcore_record::Vec3::new(x, y, z)
+        })
+        .collect();
+    let ctrl = solidcore_nurbs::tspline::weighted_points(&points, &cage.weights()).unwrap();
+    let cage = TSpline::from_charts(cage.degree(), &cage.chart_defs(), cage.joins(), ctrl).unwrap();
+    let tie = Tie {
+        side: Side::T1,
+        order,
+        target: &rec,
+        chain: links,
+        pins: Vec::new(),
+    };
+    Ok((attached_sheet(&cage, &[tie])?, rec.tolerance))
+}
+
+/// Two places that are one point, or lie closer than any span of the grid is meant to be, reach the
+/// sheet as one place, at every size of the part and wherever it stands. A chain's vertex between
+/// two lines or a line and an arc, and the smooth knot of a spline edge, lie on the middle line of
+/// the grid or 1e-9 to 1e-2 mm past it, on parts of 1 to 500 mm: the sheet builds and holds its
+/// order, no face has a span narrower than the 64th of a grid span within which a place is put on
+/// the line (`chain::SETTLE`), and the parts one offset leaves on the line all have the same faces.
+/// Such spans built, and were refused only when the sheet was thickened ("cannot be extended past
+/// its edges", "not proved regular", repeated control points), so one case of each kind and
+/// failure is thickened too.
+#[test]
+fn a_place_beside_a_grid_line_is_on_it_at_every_size() {
+    crate::test_corpus::rig_fixes();
+    let sizes = [
+        1.0, 2.0, 3.0, 5.0, 7.0, 10.0, 13.0, 20.0, 50.0, 80.0, 100.0, 300.0, 500.0,
+    ];
+    let offsets = [0.0, 1e-9, 1e-6, 1e-4, 1e-2];
+    let mut wrong = Vec::new();
+    for beside in [Beside::Line, Beside::Arc, Beside::Knot] {
+        for order in 0..=2 {
+            let mut faces = None;
+            for (i, k) in sizes.into_iter().enumerate() {
+                for off in offsets {
+                    let name = format!("{beside:?}, G{order}, {k} mm, {off:e} mm beside");
+                    let sheet = match attached_beside((k, off), beside, order, i % 2 == 1) {
+                        Ok((sheet, _)) => sheet,
+                        Err(e) => {
+                            wrong.push(format!("{name}: refused: {e}"));
+                            continue;
+                        }
+                    };
+                    let seam = &sheet.seams[0];
+                    // lengths to the rounding of the part's coordinates, away from the origin
+                    let holds = seam.gap < 1e-9 * k.max(10.0)
+                        && (order < 1 || seam.angle < 1e-6)
+                        && (order < 2 || seam.curvature * k < 1e-4);
+                    let mut spans = Vec::new();
+                    for f in &sheet.faces {
+                        let net = face_net(f);
+                        for knots in [net.u_knots(), net.v_knots()] {
+                            spans.extend(
+                                knots
+                                    .windows(2)
+                                    .map(|w| w[1] - w[0])
+                                    .filter(|&h| h > 0.0 && h < chain::SETTLE * (1.0 - 1e-9)),
+                            );
+                        }
+                    }
+                    if !holds || !spans.is_empty() {
+                        wrong.push(format!(
+                            "{name}: gap {:.1e}, angle {:.1e}, curvature {:.1e}, thin spans {spans:?}",
+                            seam.gap, seam.angle, seam.curvature
+                        ));
+                    }
+                    if off * 256.0 < k {
+                        let n = sheet.faces.len();
+                        if *faces.get_or_insert(n) != n {
+                            wrong.push(format!("{name}: {n} faces, not {faces:?}"));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    for (k, off, beside) in [
+        (1.0, 1e-6, Beside::Line),
+        (80.0, 1e-4, Beside::Line),
+        (10.0, 1e-4, Beside::Arc),
+        (1.0, 1e-9, Beside::Knot),
+        (80.0, 1e-6, Beside::Knot),
+    ] {
+        let (sheet, tolerance) = attached_beside((k, off), beside, 2, false).unwrap();
+        let rec = crate::tspline_sheet::sheet_record(&sheet.faces, tolerance).unwrap();
+        let body = Body::from_record(&rec, false).unwrap().0;
+        let made = crate::offset::thicken(&body, 0.01 * k, false)
+            .and_then(|()| body.check(crate::check::CheckLevel::All));
+        if !made.as_ref().is_ok_and(crate::check::CheckReport::is_valid) {
+            wrong.push(format!(
+                "{beside:?}, {k} mm, {off:e} mm beside, thickened: {made:?}"
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 /// The edges of `body` (in the body's edge order, as the check numbers them) whose B-spline curve
@@ -3343,5 +3561,3 @@ fn c0_knot_slivers(body: &Body) -> Vec<String> {
     .unwrap()
     .unwrap_or_default()
 }
-
-mod probe;

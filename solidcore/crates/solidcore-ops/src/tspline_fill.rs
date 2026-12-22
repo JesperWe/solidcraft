@@ -425,19 +425,20 @@ fn read_loop(record: &Brep, chain: &[(usize, bool)]) -> Result<Vec<Link>> {
         let [v0, v1] = edge.vertices;
         let (start, end) = if along { (v0, v1) } else { (v1, v0) };
         ends.push((start, end));
-        let (curve, conic) = edge_curve(edge).map_err(|e| match e {
+        let (curve, conic) = edge_curve(record, edge).map_err(|e| match e {
             Error::Unsupported(_) => declined(
                 "a rim edge lies on a traced intersection curve, which has no exact form to fill to: pick edges with an exact curve".into(),
             ),
             other => other,
         })?;
+        let (a, b) = curve.param_bounds();
         links.push(Link {
             edge: e,
             along,
             start,
             curve,
             conic,
-            range: edge.interval,
+            range: [a, b],
         });
     }
     let k = ends.len();
@@ -1441,7 +1442,11 @@ fn rim_jets(
         pins.push((k, u));
     }
     pins.sort_by_key(|a| a.0);
-    let placed = chain::split_points_pinned(&curves, [lo, hi], &pins).map_err(status)?;
+    // on the cage's lines, as the attachment places them
+    let placed = chain::settled(
+        &chain::split_points_pinned(&curves, [lo, hi], &pins).map_err(status)?,
+        &cage.run_lines(&run),
+    );
     let stations = cage
         .side_stations_on(side.chart, side.side)
         .map_err(|e| cage_err(&e))?;

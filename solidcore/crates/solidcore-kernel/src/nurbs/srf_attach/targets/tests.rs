@@ -24,6 +24,7 @@ fn piece(field: &CrossField, u: [f64; 2]) -> Piece<'_> {
         range: [0.0, 1.0],
         reversed: false,
         side_range: u,
+        joints: &[],
     }
 }
 
@@ -77,6 +78,7 @@ fn a_vertex_inside_one_plane_has_one_value_and_no_residual() {
             order,
             vertices: &vertices,
             corners: [false, false],
+            lines: &[],
         };
         let [l, r] = at_vertex(&side);
         let scale = len4(l.c1);
@@ -130,6 +132,7 @@ fn a_crease_fades_to_g0_at_the_vertex_and_holds_g1_beyond() {
         order: 1,
         vertices: &vertices,
         corners: [false, false],
+        lines: &[],
     };
     let made = side_targets(&side, None).unwrap();
     assert!(made.faded, "a crease fades");
@@ -170,6 +173,7 @@ fn alpha_is_positive_whatever_the_free_row() {
             order: 1,
             vertices: &vertices,
             corners: [false, false],
+            lines: &[],
         };
         let rows = Rows::of(&pieces[0], 1).unwrap();
         for (k, at_end) in [(0, false), (1, true)] {
@@ -208,6 +212,7 @@ fn the_pieces_curves_meet_at_their_mean() {
         order: 1,
         vertices: &vertices,
         corners: [false, false],
+        lines: &[],
     };
     let mut t = side_targets(&side, None).unwrap().pieces;
     let before: Vec<Vec<CPoint>> = t.iter().map(|p| p.rows[0].cpts().to_vec()).collect();
@@ -233,6 +238,7 @@ fn the_jet_across_a_high_side_turns_the_first_derivative() {
         order: 2,
         vertices: &vertices,
         corners: [false, false],
+        lines: &[],
     };
     let t = side_targets(&side, None).unwrap().pieces;
     let [s, sv, svv] = euclidean_jet(&t[0].rows, 0.5).unwrap();
@@ -276,6 +282,7 @@ fn a_joint_inside_a_piece_has_no_lean() {
         range: [0.0, 2.0],
         reversed: false,
         side_range: [0.0, 1.0],
+        joints: &[],
     }];
     let lean = Vec3::new(1.0, 1.0, 0.0);
     let vertices = [vertex(lean), vertex(lean)];
@@ -285,6 +292,7 @@ fn a_joint_inside_a_piece_has_no_lean() {
             order,
             vertices: &vertices,
             corners: [false, false],
+            lines: &[],
         };
         let made = side_targets(&side, None).unwrap();
         assert!(!made.faded, "G{order}: one plane along a smooth curve");
@@ -323,6 +331,7 @@ fn a_joint_inside_a_piece_has_no_lean() {
             order,
             vertices: &vertices,
             corners: [false, false],
+            lines: &[],
         };
         let made = side_targets(&side, None).unwrap();
         assert!(!made.faded, "G{order}: one plane along a smooth chain");
@@ -409,6 +418,7 @@ fn a_break_that_is_not_a_vertex_keeps_the_fade() {
             order,
             vertices: &three,
             corners: [false, false],
+            lines: &[],
         };
         let reference = side_targets(&side, None).unwrap();
         assert!(reference.faded, "G{order}: a crease fades");
@@ -420,12 +430,14 @@ fn a_break_that_is_not_a_vertex_keeps_the_fade() {
                     range: [0.0, h],
                     reversed: false,
                     side_range: [1.0, 1.0 + h],
+                    joints: &[],
                 },
                 Piece {
                     field: &fb,
                     range: [h, 1.0],
                     reversed: false,
                     side_range: [1.0 + h, 2.0],
+                    joints: &[],
                 },
             ];
             let four = [vertex(free), vertex(free), vertex(free), vertex(free)];
@@ -434,6 +446,7 @@ fn a_break_that_is_not_a_vertex_keeps_the_fade() {
                 order,
                 vertices: &four,
                 corners: [false, false],
+                lines: &[],
             };
             let plan = side_plan(&side, None).unwrap();
             assert_eq!(
@@ -513,6 +526,7 @@ fn a_break_on_a_circle_joint_stays_a_vertex() {
             range: [s0, s1],
             reversed: false,
             side_range: [s0 / 2.0, s1 / 2.0],
+            joints: &[],
         };
         let pieces = [at(0.0, 0.6), at(0.6, 1.0), at(1.0, 2.0)];
         let free = Vec3::new(0.0, 0.0, 1.0);
@@ -522,6 +536,7 @@ fn a_break_on_a_circle_joint_stays_a_vertex() {
             order,
             vertices: &four,
             corners: [false, false],
+            lines: &[],
         };
         let plan = side_plan(&side, None).unwrap();
         assert_eq!(plan.through, [false, true, false, false], "G{order}");

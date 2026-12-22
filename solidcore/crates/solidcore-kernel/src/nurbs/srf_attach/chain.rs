@@ -25,23 +25,31 @@
 //! **Which way the side runs** ([`runs_with_chain`]): the pairing of the side's ends with the
 //! chain's ends whose distances add up to less.
 //!
-//! **A piece's end on a knot** ([`onto_knot`]). A side's piece ends at a parameter of its
-//! curve that is read from the record or mapped onto the curve: an edge's interval from a split
-//! whose cut was computed beside a joint of the curve's arcs, a pcurve's end, the affine image of a
-//! join of the sheet's charts. Such a parameter can fall a sliver short of or past one of the
-//! curve's knots, and a piece ending there holds a span as short as the sliver: its control points
-//! differ by rounding, so its derivatives (a strip's cross derivatives, a stretch's lean) are
-//! rounding magnified by the span's inverse length or its square, and the strip built on it folds
-//! or its weights cannot be made positive. So the end moves onto that knot when the curve between
-//! the two lies within the tolerance of the end's point (its control points do, by the convex
-//! hull: positive weights): the piece then ends where the curve's own pieces do, at most the
-//! tolerance from where it was read, and a parameter on a knot, or far from every knot, is kept
-//! bit for bit.
+//! **Places that are one.** The places an attachment works with (the chain's vertices, the joints
+//! of a neighbour's field, the lines of the sheet's grid, the ends of an edge and of a fade) reach
+//! it by different computations, so two that are one point differ by rounding, and two that need
+//! not differ at all can lie any distance apart. Taken as two, they leave a span as thin as the
+//! difference, whose control points coincide and whose derivatives are rounding magnified by its
+//! inverse length: a strip on it folds, its weights cannot be made positive, its knots are more
+//! copies than its degree allows, or its offset has no normal. So which places are one is decided
+//! once, before anything is cut, and every later step takes that one value. There are two kinds:
+//! - **A place on a curve of the model** ([`onto_knot`], [`settled_range`]) is fixed in space, so
+//!   it moves onto a knot of the curve only where the two are one point to the body: the curve
+//!   between them within the tolerance of the place's point (its control points are, by the convex
+//!   hull: positive weights). An edge's interval from a split whose cut was computed beside a joint
+//!   of the curve's arcs, or the image of a join of the sheet's charts, is such a place. Two
+//!   vertices further apart than the tolerance stay two.
+//! - **A place on the side** ([`settled`]) is a choice: a chain vertex or a joint may meet the side
+//!   anywhere, since each stretch between two of them is an affine change of parameter of its
+//!   curve and the faces hold the curve exactly whatever the split; a fade may end anywhere. So
+//!   such a place goes on the nearest line of the side's grid where it lies within a fixed
+//!   fraction of the grid's span of it ([`SETTLE`]). That moves no point of the model or of the
+//!   side's curve, and as a fraction of the span it does the same to a part and to its scaled copy.
 //!
 //! **Where the vertices fall** ([`split_points`]): proportional to arc length along the side's
-//! range, each edge then an affine change of parameter of its piece. The lengths
-//! need only be close: the faces are exact whatever the split. With stops
-//! ([`split_points_pinned`]) some vertices are pinned to given
+//! range, each edge then an affine change of parameter of its piece, and then settled on the
+//! grid's lines (above). The lengths need only be close: the faces are exact whatever the split.
+//! With stops ([`split_points_pinned`]) some vertices are pinned to given
 //! parameters of the side and arc length is proportional between consecutive stops.
 //!
 //! **Which way a side runs round a closed chain** ([`runs_with_cycle`]): a
@@ -95,6 +103,12 @@ const OP: &str = "nurbs::srf_attach::chain";
 /// The most arcs of a quarter turn [`conic_nurbs`] makes: two whole turns. No edge turns
 /// further round its conic.
 pub const MAX_ARCS: usize = 8;
+
+/// The part of a grid span within which a place on a side that may lie anywhere is put on the
+/// grid's line ([`settled`]). It bounds two things from either side: a place left off the line cuts
+/// no face or span narrower than this part of the grid's own, and a place moved changes the
+/// parameter's speed along its stretch by at most this part of a span over the stretch's length.
+pub const SETTLE: f64 = 1.0 / 64.0;
 
 /// The relative accuracy the chain's arc lengths are integrated to ([`split_points`]): the
 /// split points need only be close, since the faces are exact whatever the split.
@@ -257,6 +271,48 @@ pub fn onto_knot(c: &Curve, s: f64, tol: f64) -> Result<f64> {
     Ok(best.map_or(s, |(_, k)| k))
 }
 
+/// The interval `range` of `c` with each end moved onto the knot of `c` it is one point with
+/// within `tol` ([`onto_knot`]). Both ends stay as they are where moving them would leave nothing
+/// between them: a curve as short as the tolerance.
+///
+/// Refused: [`onto_knot`]'s refusals.
+pub fn settled_range(c: &Curve, [a, b]: [f64; 2], tol: f64) -> Result<[f64; 2]> {
+    let (x, y) = (onto_knot(c, a, tol)?, onto_knot(c, b, tol)?);
+    Ok(if x < y { [x, y] } else { [a, b] })
+}
+
+/// The places `places` on a side (increasing), each on the line of `lines` (increasing) it is
+/// taken as: the first and the last are the side's ends and stay; an inner place goes on the
+/// nearest line strictly between the ends that lies within [`SETTLE`] of the shorter of the
+/// line's two spans of it. Each line takes one place, the nearest (the lower on a tie), so distinct
+/// places stay distinct and in order: a place between another and the line it goes to would be the
+/// nearer one. Two places that near one line end no closer than half their distance.
+#[must_use]
+pub fn settled(places: &[f64], lines: &[f64]) -> Vec<f64> {
+    let mut out = places.to_vec();
+    let (Some(&lo), Some(&hi)) = (places.first(), places.last()) else {
+        return out;
+    };
+    let last = places.len().saturating_sub(1);
+    for w in lines.windows(3) {
+        let [before, line, after] = w else { continue };
+        if !(lo < *line && *line < hi) {
+            continue;
+        }
+        let reach = SETTLE * (line - before).min(after - line);
+        let near = places
+            .iter()
+            .enumerate()
+            .filter(|&(k, x)| k > 0 && k < last && (x - line).abs() <= reach)
+            .min_by(|(_, a), (_, b)| (*a - line).abs().total_cmp(&(*b - line).abs()))
+            .map(|(k, _)| k);
+        if let Some(slot) = near.and_then(|k| out.get_mut(k)) {
+            *slot = *line;
+        }
+    }
+    out
+}
+
 /// A control point's place: its coordinates over its weight (a polynomial curve's points carry
 /// no weight, a 2D curve's no `z`); `None` for a weight that is not positive or a place that is
 /// not finite.
@@ -316,22 +372,6 @@ pub fn split_points(curves: &[&Curve], range: [f64; 2]) -> Result<Vec<f64>> {
         });
     }
     Ok(out)
-}
-
-/// How far [`split_points`] and [`split_points_pinned`] may put a vertex from where exact arc
-/// lengths would on a side's `range`: `2 ARC_TOL (hi - lo)`. Each length is integrated to a
-/// relative [`ARC_TOL`], so a stretch's running length over its total, the share a vertex takes,
-/// is off by at most `2 ARC_TOL` of itself to first order, and the vertex by at most that of the
-/// interval between its stops, which lies in `range`. Within it any place is as good: a caller
-/// may put a vertex there on a line of its cage, and so never cut a face a rounding from one.
-///
-/// Refused: a range that is empty or not finite.
-pub fn split_reach(range: [f64; 2]) -> Result<f64> {
-    let [lo, hi] = range;
-    if !(lo.is_finite() && hi.is_finite() && lo < hi) {
-        return Err(invalid("an empty or unbounded range for a side"));
-    }
-    Ok(2.0 * ARC_TOL * (hi - lo))
 }
 
 /// [`split_points`] with stops: `pins` are `(k, u)`, the chain's vertex `k` (0 its start, the

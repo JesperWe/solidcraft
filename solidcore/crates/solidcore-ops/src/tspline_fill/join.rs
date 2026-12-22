@@ -290,7 +290,7 @@ pub fn rim_loops(record: &Brep, edges: &[usize]) -> Result<RimLoops> {
         let mut c = Vec::new();
         for &(e, along) in l {
             let edge = record.edges.get(e).ok_or(Error::Argument)?;
-            let (curve, _) = edge_curve(edge).map_err(|e| match e {
+            let (curve, _) = edge_curve(record, edge).map_err(|e| match e {
                 Error::Unsupported(_) => declined(
                     "a picked edge lies on a traced intersection curve, which has no exact form to fill to: pick edges with an exact curve".into(),
                 ),

@@ -1095,11 +1095,13 @@ local operation.
   face with one creased edge is extended on its tangent sides too, and a margin between the
   tolerance and what the shrink's snapping tolerance (a thousandth of the face's domain) spans
   makes an extension thinner than that snap. A face's trims then stray past the extension's
-  joint by rounding, and its certified net would carry a span as thin as the stray: on a stitched sheet with G2 T-spline caps, spans of 1.02e-6 and 1.19e-6, which SMLib's test #2 refuses as
-  internal poles. Before the nets are made such a bound runs on past the joint where the surface
-  goes that far, and else stops at the joint, trims kept (`shrink_geometry_for_nets`; on a
-  finished body, a symmetric thicken's back skin, `cut_net_slivers`), for strays up to
-  `SLIVER_STRAY` of the snap, a judgement argued at the constant. Without the stop the poles come back on such a body.
+  joint by up to their own tolerance, and its certified net would carry a span as thin as the
+  stray, which SMLib's test #2 refuses as internal poles. Before the nets are made such a bound
+  runs on past the joint where the surface goes that far, and else stops at the joint, trims kept
+  (`shrink_geometry_for_nets`; on a finished body, a symmetric thicken's back skin,
+  `cut_net_slivers`), when the face goes no further past it than its trims' tolerance. That is
+  measured in space (`sliver_stop`): a stray is as wide as the tolerance at every size, so a part
+  of the face's parameters would take a small face's stray for real surface.
 - The merge of an extended offset (`piecewise_merge_related`) runs two booleans per offset
   face over a growing result: about 126 on a stitched T-spline sheet of 57 faces
   , most of the time of a thin thicken. Most face pairs are mated and

@@ -56,7 +56,7 @@ fn close(a: Vec3, b: Vec3, scale: f64) -> bool {
 /// Checks an iso field of `s` at `value` (across u) against `s`'s own partials there, from the
 /// face's side, at 21 parameters of `range`. Returns `N_uu` at the middle.
 fn check_iso(s: &Surface, value: f64, range: [f64; 2], sense: Sense) -> Vec3 {
-    let f = iso(s, Direction::U, value, range, sense, 2, None).unwrap();
+    let f = iso(s, Direction::U, value, range, 1e-9, sense, 2, None).unwrap();
     assert_eq!(f.kind, FieldKind::Iso);
     let ufl = match sense {
         Sense::Natural => Side::Left,
@@ -158,6 +158,43 @@ fn iso_rows_are_the_surface_s_one_sided_partials() {
     let right = check_iso(&bicubic, 0.4, [0.1, 0.8], Sense::Natural);
     let left = check_iso(&bicubic, 0.4, [0.1, 0.8], Sense::Reversed);
     assert!((right - left).length() > 1e-3, "{right:?} {left:?}");
+}
+
+/// A line and a range read a hair beside the surface's knots are on them, so the field is bit for
+/// bit the one read on the knots, at every size of the surface; read further off than the
+/// tolerance they stay, and the field keeps its short span.
+#[test]
+fn an_iso_line_a_hair_beside_a_knot_is_on_it() {
+    for size in [1.0, 13.0, 500.0] {
+        let net: Vec<Vec<CPoint>> = (0..5)
+            .map(|i| {
+                (0..5)
+                    .map(|j| {
+                        let (x, y) = (f64::from(i), f64::from(j));
+                        CPoint::from_point(Vec3::new(x, y, 0.1 * x * y * (4.0 - x)) * size)
+                    })
+                    .collect()
+            })
+            .collect();
+        let knots = || vec![0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 1.0];
+        let s = Surface::new(net, 2, 2, knots(), knots()).unwrap();
+        let tol = 1e-6;
+        // the surface's speed is at most 8 sizes a unit across and along, so a place this far
+        // beside a knot is within the tolerance of it, and one a thousand times as far is not
+        let hair = tol / (20.0 * size);
+        for sense in [Sense::Natural, Sense::Reversed] {
+            let at = |value: f64, from: f64| {
+                iso(&s, Direction::U, value, [from, 1.0], tol, sense, 2, None).unwrap()
+            };
+            let on = at(0.5, 0.5);
+            for off in [-hair, hair] {
+                let near = at(0.5 + off, 0.5 + off);
+                assert_eq!(format!("{near:?}"), format!("{on:?}"), "size {size}");
+                let far = at(0.5, 0.5 + 1e3 * off);
+                assert_eq!(far.e.param_bounds().0, 0.5 + 1e3 * off);
+            }
+        }
+    }
 }
 
 /// A truncated Taylor polynomial in `u`: `c0 + c1 u + c2 u^2`.

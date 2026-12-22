@@ -105,6 +105,7 @@ use crate::nurbs::math::{gamma, CPoint, NOW, NOZ};
 use crate::nurbs::srf_basic::{Direction, Surface};
 use crate::nurbs::srf_tool::p1::insert_knot;
 
+use super::chain::{onto_knot, settled_range};
 use super::{CrossField, FieldKind, MAX_ORDER};
 
 const OP: &str = "nurbs::srf_attach::field";
@@ -894,6 +895,12 @@ fn field(
 /// the side where `across` increases ([`Sense::Natural`]) or decreases. The rows are one-sided
 /// from the face's side at a knot.
 ///
+/// Where `value`, or an end of `range`, is one point with a knot of the surface to within
+/// `tolerance` (the edge's, in space), it is that knot ([`super::chain`], Places that are one):
+/// a split computed beside a knot of the face would otherwise leave a span as thin as the
+/// difference across the line or at its end, and the rows here are differences divided by a
+/// span. The field's range is its curve's own ([`Curve::param_bounds`] of [`CrossField::e`]).
+///
 /// Refused: `Direction::UV`, a degree 0 across, a value outside the surface or with no face on
 /// the side asked, a range outside the surface, and (for G1 and G2) a curve along which the
 /// neighbour has no tangent plane somewhere on the range: its homogeneous normal
@@ -904,6 +911,7 @@ pub fn iso(
     across: Direction,
     value: f64,
     range: [f64; 2],
+    tolerance: f64,
     sense: Sense,
     order: usize,
     cancel: Option<&CancelToken>,
@@ -916,6 +924,7 @@ pub fn iso(
         Direction::V => s.swap_uv(),
         Direction::UV => return Err(invalid("an iso line needs one parameter across")),
     }
+    let value = settled_across(&s, value, tolerance)?;
     let p = s.p();
     if p == 0 {
         return Err(invalid("a surface of degree 0 across the iso line"));
@@ -964,10 +973,10 @@ pub fn iso(
     let r0 = row(i0)?;
     let v = s.v_knots().to_vec();
     let q = s.q();
+    let [ra, rb] = settled_range(&Curve::new(r0.clone(), q, v.clone())?, range, tolerance)?;
     let along = |pts: Vec<CPoint>| -> Result<Curve> {
         let c = Curve::new(pts, q, v.clone())?;
         let (a, b) = c.param_bounds();
-        let [ra, rb] = range;
         if !(ra >= a && rb <= b && ra < rb) {
             return Err(invalid("a range outside the surface along the iso line"));
         }
@@ -1020,6 +1029,32 @@ pub fn iso(
     let nuu = along(nuu)?;
     regular_along(&e, &nu, cancel)?;
     field(FieldKind::Iso, e, &nu, nuu, Sense::Natural, order)
+}
+
+/// The line `u = value` of `s` on the knot of `s` it is one line with within `tolerance`: the knot
+/// that every column of the net, as a curve across, puts `value` on ([`onto_knot`]). The surface
+/// between the two is then within `tolerance` of the line, each of its points being a combination
+/// of the columns' with positive weights. `value` itself where some column keeps it.
+fn settled_across(s: &Surface, value: f64, tolerance: f64) -> Result<f64> {
+    let columns = s.v_knots().len().saturating_sub(s.q() + 1);
+    let rows = s.u_knots().len().saturating_sub(s.p() + 1);
+    let mut line: Option<f64> = None;
+    for j in 0..columns {
+        let mut pts = Vec::new();
+        for i in 0..rows {
+            pts.push(s.cpt(i, j)?);
+        }
+        let x = onto_knot(
+            &Curve::new(pts, s.p(), s.u_knots().to_vec())?,
+            value,
+            tolerance,
+        )?;
+        if x == value || line.is_some_and(|l| l != x) {
+            return Ok(value);
+        }
+        line = Some(x);
+    }
+    Ok(line.unwrap_or(value))
 }
 
 /// Refuses a field whose homogeneous normal `w (P' × Q) + w_u (P × P') + w' (Q × P)` has a

@@ -218,6 +218,7 @@ use crate::nurbs::geom::Interval;
 use crate::nurbs::knots::Side;
 use crate::nurbs::math::{gamma, CPoint, NOW};
 
+use super::chain::SETTLE;
 use super::corner::{CornerEnd, CornerHold};
 use super::field::{
     combo, deriv, dir4, ffmul, fmul, join, knots_of_multiplicity, lin4, map_pts, ops, scaled, xyz,
@@ -268,6 +269,12 @@ pub struct Piece<'a> {
     /// The piece's interval of the side's parameter `u`; consecutive pieces share their ends
     /// exactly.
     pub side_range: [f64; 2],
+    /// Where the joints of the field that lie on the piece ([`joints`]) meet the side, each as
+    /// `[s, u]`, the curve's parameter and the side's ([`super::chain`], Places that are one);
+    /// joints beyond the piece are not read. A joint not listed lies where the affine map of
+    /// `range` onto `side_range` puts it; a place listed that is no joint of the field, a smooth
+    /// knot of it put on a line of the grid, is worked as one, the piece's speed changing there.
+    pub joints: &'a [[f64; 2]],
 }
 
 /// The data at one vertex of the chain (its ends included).
@@ -299,6 +306,9 @@ pub struct SideInput<'a> {
     /// Whether the side's start and end are corners where the adjacent side is attached too:
     /// their values come from [`super::corner::corner_solve`], not from the free row.
     pub corners: [bool; 2],
+    /// The lines of the sheet's grid along the side, in its parameter and increasing: a fade ends
+    /// on one where it ends beside one.
+    pub lines: &'a [f64],
 }
 
 // ---- one piece's rows on the side's parameter -------------------------------------------
@@ -424,6 +434,15 @@ impl Rows {
 
     pub(super) fn bounds(&self) -> (f64, f64) {
         self.e.param_bounds()
+    }
+
+    /// The rows' own knots, their ends included (repeated values with them).
+    fn knots(&self) -> impl Iterator<Item = f64> + '_ {
+        [&self.nu, &self.nuu, &self.nus]
+            .into_iter()
+            .flatten()
+            .chain(std::iter::once(&self.e))
+            .flat_map(|c| c.knots().iter().copied())
     }
 }
 
@@ -955,40 +974,28 @@ fn row_bound(row: &Curve, levels: usize, magnitude: f64) -> f64 {
     gamma(ops(row.degree(), row.knots().len(), levels)) * magnitude
 }
 
-/// The far ends of a piece's two vertex fades, `lo + f_0` and `hi - f_1` (`fades` their lengths),
-/// made one value, the start's, where they lie within [`super::strip::KNOT_REACH`] of each other
-/// relative to `|lo| + |hi|`. That is where they are one knot in exact arithmetic (a piece two
-/// cage spans long between its vertices) and part only by the rounding of the maps that placed the
-/// piece's ends: a cut where the field's targets jump (`stretches`), mapped from the field's
-/// parameter, lands within that rounding of a cage line, and its fade one span off it within the
-/// same rounding of the other end's (the bound is counted in the `strip` module notes, Knots that
-/// are one). Two knots that close would leave the row a span of rounding width, which the face's
-/// knot merge cannot take (their copies together pass the row's degree); as one value they are one
-/// knot, which that merge then lays on the face's line.
-///
-/// For the same reason a far end within that reach of one of `breaks` (the piece's ends, and in a
-/// run the ends of its stretches) is that break, the nearest: the fade ends there in exact
-/// arithmetic. A smooth vertex in the middle of a side of 3 spans lands a rounding off `1.5`
-/// (`1.4999999999999958`, say), and its fade of one span then ends a rounding
-/// short of the line at `2.5` that ends its stretch: a knot of multiplicity 3 a rounding before
-/// the stretch's end, where the stretches are joined with the degree's copies, which the record
-/// then reads as one knot of more copies than the degree allows.
-fn fade_ends(lo: f64, hi: f64, [f0, f1]: [f64; 2], breaks: &[f64]) -> [f64; 2] {
-    let reach = super::strip::KNOT_REACH * (lo.abs() + hi.abs());
-    let onto_break = |x: f64| {
-        breaks
+/// The far ends of the two vertex fades of `[lo, hi]`, one fade length in from each end. A fade may
+/// end anywhere, so its end is a place on the side that is one with what lies beside it
+/// ([`super::chain`], Places that are one): it is the nearest of `places` within [`SETTLE`] of the
+/// fade's length, and the two ends are one value, the start's, where they lie that near each other.
+/// `places` are the side's own ([`SidePlan::places`]): the grid's lines, the ends of the stretches
+/// and the knots of their rows. An end left beside one of them would give the row two knots a
+/// sliver apart, and where the rows are joined at that place the record reads the two as one knot
+/// of more copies than the degree allows.
+fn fade_ends(lo: f64, hi: f64, [f0, f1]: [f64; 2], places: &[f64]) -> [f64; 2] {
+    let onto = |x: f64, fade: f64| {
+        places
             .iter()
             .copied()
-            .filter(|&k| (k - x).abs() <= reach)
+            .filter(|&k| (k - x).abs() <= SETTLE * fade)
             .min_by(|p, q| (p - x).abs().total_cmp(&(q - x).abs()))
             .unwrap_or(x)
     };
-    let (a, b) = (lo + f0, hi - f1);
-    if (a - b).abs() <= reach {
-        let a = onto_break(a);
+    let (a, b) = (onto(lo + f0, f0), onto(hi - f1, f1));
+    if (a - b).abs() <= SETTLE * f0.min(f1) {
         [a, a]
     } else {
-        [onto_break(a), onto_break(b)]
+        [a, b]
     }
 }
 
@@ -1101,13 +1108,7 @@ fn run_fades(plan: &SidePlan, first: usize, last: usize) -> Result<Vec<RunFade>>
     let hi = plan.rows.get(last).ok_or_else(missing)?.bounds().1;
     let f0 = plan.fades.get(first).ok_or_else(missing)?[0];
     let f1 = plan.fades.get(last).ok_or_else(missing)?[1];
-    // the run's breaks: each stretch's start, and the run's end
-    let mut breaks = Vec::with_capacity(last.saturating_sub(first) + 2);
-    for k in first..=last {
-        breaks.push(plan.rows.get(k).ok_or_else(missing)?.bounds().0);
-    }
-    breaks.push(hi);
-    let [g0, g1] = fade_ends(lo, hi, [f0, f1], &breaks);
+    let [g0, g1] = fade_ends(lo, hi, [f0, f1], &plan.places);
     let mut out = Vec::new();
     if !(first == 0 && plan.corners[0]) {
         let e = plan.starts.get(first).ok_or_else(missing)?;
@@ -1172,12 +1173,13 @@ fn end_fade(
 /// with a corner end, cubic with zero slopes elsewhere. A vertex end pins `T_1`, `T_2`
 /// to its common values; a corner end does not (its values are read, [`super::corner`]).
 /// `extra` adds to `T_1` and `T_2` the parts over the piece of the fades of the run it lies in
-/// ([`run_fades`]), with their sizes; `None` adds nothing.
+/// ([`run_fades`]), with their sizes; `None` adds nothing. `places` are the side's
+/// ([`SidePlan::places`]), which the fades end on.
 pub(super) fn piece_rows(
     rows: &Rows,
     s: &EndValues,
     t: &EndValues,
-    fades: [f64; 2],
+    (fades, places): ([f64; 2], &[f64]),
     order: usize,
     extra: [Option<&(Curve, f64)>; 2],
 ) -> Result<(Vec<Curve>, Vec<f64>)> {
@@ -1197,7 +1199,7 @@ pub(super) fn piece_rows(
     }
     let beta = hermite3(lo, hi, [s.beta, s.slopes[0]], [t.beta, t.slopes[0]])?;
     let rho = hermite3(lo, hi, [s.rho, s.slopes[1]], [t.rho, t.slopes[1]])?;
-    let [g0, g1] = fade_ends(lo, hi, fades, &[lo, hi]);
+    let [g0, g1] = fade_ends(lo, hi, fades, places);
     let (f0, m0) = end_fade(lo, hi, g0, true, s, 1)?;
     let (f1, m1f) = end_fade(lo, hi, g1, false, t, 1)?;
     let (a_nu, b_e1, r_e) = (
@@ -1341,6 +1343,9 @@ pub struct SidePlan {
     pub(super) starts: Vec<EndValues>,
     pub(super) ends: Vec<EndValues>,
     pub(super) fades: Vec<[f64; 2]>,
+    /// The places on the side a fade ends on where it ends beside one ([`fade_ends`]): the lines
+    /// of the sheet's grid, the stretches' ends and their rows' knots, increasing, each once.
+    pub(super) places: Vec<f64>,
     /// The input piece each stretch belongs to.
     pub(super) owner: Vec<usize>,
     /// Per vertex (stretch `i` runs from vertex `i` to `i + 1`): whether it is a break that is not
@@ -1549,6 +1554,14 @@ fn plan_with(
             ]
         })
         .collect();
+    let mut places: Vec<f64> = side
+        .lines
+        .iter()
+        .copied()
+        .chain(rows.iter().flat_map(Rows::knots))
+        .collect();
+    places.sort_by(f64::total_cmp);
+    places.dedup();
     let free = [
         side.vertices.first().map_or(Vec3::ZERO, |v| v.d_free),
         side.vertices.last().map_or(Vec3::ZERO, |v| v.d_free),
@@ -1560,6 +1573,7 @@ fn plan_with(
         starts,
         ends,
         fades,
+        places,
         owner,
         originals: side
             .pieces
@@ -1579,7 +1593,7 @@ fn plan_with(
 /// Per vertex of the stretches `pieces` (with `vertices`, `cuts` and `owner` as [`stretches`] gives
 /// them, `orders` per input piece), whether it is a break that is not a vertex: two stretches of
 /// one curve and one field at one order, the first ending where the second starts in the field's
-/// parameter, with no joint of the field there ([`jumps_of`]: a break on a joint, where ops puts a
+/// parameter, with no joint of the field there ([`joints`]: a break on a joint, where ops puts a
 /// piece's end exactly, is a vertex like a cut), no cut and no kink of a filled loop. The sheet
 /// breaks its side there for its own reasons (a corner face's far end, a chart join), not the
 /// targets'. The side's ends are never through.
@@ -1616,7 +1630,10 @@ fn breaks_through(
         } else {
             (a.range[1], b.range[0])
         };
-        if at != from || jumps_of(a.field, order).contains(&at) {
+        if at != from
+            || joints(a.field, order).contains(&at)
+            || a.joints.iter().any(|[s, _]| *s == at)
+        {
             continue;
         }
         if let Some(slot) = out.get_mut(k) {
@@ -1830,7 +1847,7 @@ pub fn side_rows(
             &r,
             &s,
             &t,
-            *f,
+            (*f, &plan.places),
             order,
             [extra[0].as_ref(), extra[1].as_ref()],
         )?;
@@ -2012,9 +2029,11 @@ fn set_end(t: Option<&mut PieceTargets>, last: bool, m: CPoint) {
     }
 }
 
-/// Where a field's targets would jump at order `order`: the inner knots where the curve's
-/// `order`-th derivative jumps, `N^h_u`'s `order - 1`-th, `N^h_uu`'s and `N^h_us`'s values.
-fn jumps_of(f: &CrossField, order: usize) -> Vec<f64> {
+/// The joints of a field: where its targets would jump at order `order`, the inner knots where the
+/// curve's `order`-th derivative jumps, `N^h_u`'s `order - 1`-th, `N^h_uu`'s and `N^h_us`'s values;
+/// increasing, each once.
+#[must_use]
+pub fn joints(f: &CrossField, order: usize) -> Vec<f64> {
     if order == 0 {
         return Vec::new();
     }
@@ -2029,7 +2048,16 @@ fn jumps_of(f: &CrossField, order: usize) -> Vec<f64> {
             at.extend(below(c, 0));
         }
     }
+    at.sort_by(f64::total_cmp);
+    at.dedup();
     at
+}
+
+/// The inner knots of a field's curve, smooth ones too; increasing, each once. Its rows hold the
+/// same ones, or (sampled) knots of their own, which their maker puts where it likes.
+#[must_use]
+pub fn curve_knots(e: &Curve) -> Vec<f64> {
+    knots_of_multiplicity(e, 1)
 }
 
 /// The side with each piece cut where its targets would jump (a circle of several rational
@@ -2058,8 +2086,9 @@ fn stretches<'a>(
             .get(i)
             .copied()
             .ok_or_else(|| invalid("a piece without its order"))?;
-        let mut at: Vec<f64> = jumps_of(p.field, own)
+        let mut at: Vec<f64> = joints(p.field, own)
             .into_iter()
+            .chain(p.joints.iter().map(|[s, _]| *s))
             .filter(|&s| s > s0 && s < s1)
             .collect();
         at.sort_by(f64::total_cmp);
@@ -2069,12 +2098,13 @@ fn stretches<'a>(
         }
         let (mut s_prev, mut u_prev) = (if p.reversed { s1 } else { s0 }, u0);
         for s in at {
-            let frac = if p.reversed {
-                (s1 - s) / (s1 - s0)
-            } else {
-                (s - s0) / (s1 - s0)
+            let placed = p.joints.iter().find(|[x, _]| *x == s).map(|[_, u]| *u);
+            let frac = match placed {
+                Some(u) => (u - u0) / (u1 - u0),
+                None if p.reversed => (s1 - s) / (s1 - s0),
+                None => (s - s0) / (s1 - s0),
             };
-            let u = u0 + frac * (u1 - u0);
+            let u = placed.unwrap_or(u0 + frac * (u1 - u0));
             if !(u > u_prev && u < u1) {
                 continue;
             }

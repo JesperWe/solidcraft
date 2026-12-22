@@ -38,6 +38,7 @@ fn plan_of(field: &CrossField, order: usize, free: Vec3, at_end: bool) -> SidePl
         range: [0.0, 1.0],
         reversed: false,
         side_range: [0.0, 1.0],
+        joints: &[],
     }];
     let v = Vertex {
         d_free: free,
@@ -49,6 +50,7 @@ fn plan_of(field: &CrossField, order: usize, free: Vec3, at_end: bool) -> SidePl
         order,
         vertices: &[v, v],
         corners: [!at_end, at_end],
+        lines: &[],
     };
     side_plan(&side, None).unwrap()
 }
@@ -229,6 +231,7 @@ fn a_twist_the_neighbours_do_not_share_fails_at_one_one() {
         Direction::U,
         0.0,
         [0.0, 1.0],
+        1e-9,
         Sense::Reversed,
         1,
         None,
@@ -347,6 +350,7 @@ fn a_two_vertex_or_constant_weight_corner_keeps_one_point_and_both_edges() {
         range: [0.0, 1.0],
         reversed: false,
         side_range: u,
+        joints: &[],
     });
     let v = Vertex {
         d_free: Vec3::new(0.3, 1.0, 0.0),
@@ -358,6 +362,7 @@ fn a_two_vertex_or_constant_weight_corner_keeps_one_point_and_both_edges() {
         order: 1,
         vertices: &[v, v, v],
         corners: [false, true],
+        lines: &[],
     };
     let pa = side_plan(&input, None).unwrap();
     let up = line(Vec3::ZERO, Vec3::new(0.0, 2.0, 0.0));
@@ -474,6 +479,7 @@ fn curvatures_that_differ_at_a_corner_fail_where_they_differ() {
                 range,
                 reversed: false,
                 side_range: [0.0, 1.0],
+                joints: &[],
             }];
             let v = Vertex {
                 d_free: free,
@@ -486,6 +492,7 @@ fn curvatures_that_differ_at_a_corner_fail_where_they_differ() {
                     order,
                     vertices: &[v, v],
                     corners: [true, false],
+                    lines: &[],
                 },
                 None,
             )
@@ -533,18 +540,21 @@ fn a_vertex_a_hair_before_the_corner_face_keeps_the_run() {
                     range: [0.0, 1.0],
                     reversed: false,
                     side_range: [0.0, 1.0],
+                    joints: &[],
                 },
                 Piece {
                     field: &f1,
                     range: [0.0, h],
                     reversed: false,
                     side_range: [1.0, 1.0 + h],
+                    joints: &[],
                 },
                 Piece {
                     field: &f1,
                     range: [h, 1.0],
                     reversed: false,
                     side_range: [1.0 + h, 2.0],
+                    joints: &[],
                 },
             ];
             let v = Vertex {
@@ -557,6 +567,7 @@ fn a_vertex_a_hair_before_the_corner_face_keeps_the_run() {
                 order,
                 vertices: &[v, v, v, v],
                 corners: [false, true],
+                lines: &[],
             };
             let pa = side_plan(&side, None).unwrap();
             assert_eq!(pa.through, [false, false, true, false], "G{order}, h = {h}");

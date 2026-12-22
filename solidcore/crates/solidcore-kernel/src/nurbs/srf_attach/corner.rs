@@ -327,7 +327,14 @@ impl<'p> Work<'p> {
         } else {
             (self.near, self.far)
         };
-        let (rows, _) = piece_rows(&self.rows, &s, &t, self.fades, self.order, [None, None])?;
+        let (rows, _) = piece_rows(
+            &self.rows,
+            &s,
+            &t,
+            (self.fades, &self.plan.places),
+            self.order,
+            [None, None],
+        )?;
         self.built = rows;
         Ok(())
     }
