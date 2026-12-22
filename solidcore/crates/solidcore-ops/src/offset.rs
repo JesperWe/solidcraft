@@ -1020,7 +1020,7 @@ pub fn thicken(body: &Body, thickness: f64, symmetric: bool) -> Result<()> {
                     // theirs here, within the sheet's tolerance as the shell's, so both skins
                     // are written alike; otherwise every export certified them again within
                     // half the face's tolerance and fitted densely where that net was refused
-                    // or has a `C0` knot (the owner's pipe-e2e.sc, 2026-12-20: minutes, then no
+                    // or has a `C0` knot (minutes on a sheet of a few dozen star faces, then no
                     // fit). A face whose net is refused here keeps its offset, as before.
                     let tolerance = b.tolerance();
                     replace_certifiable_offsets_simple(k, &mut made, tolerance)?;

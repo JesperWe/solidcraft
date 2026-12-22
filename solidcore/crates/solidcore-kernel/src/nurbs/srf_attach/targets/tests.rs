@@ -381,8 +381,8 @@ fn least_radius(rows: &[Curve], us: &[f64], ts: &[f64], side: Side) -> f64 {
 /// A break that is not a vertex changes no target. The box-corner crease of
 /// [`a_crease_fades_to_g0_at_the_vertex_and_holds_g1_beyond`] at G1 and G2, its second edge cut in
 /// two pieces of one field `h` past the crease (a sheet breaks a side there at a corner face's far
-/// end or a chart join: the owner's three-pipe sheet had one 0.0028 of a span past a chain vertex,
-/// and the crease's values, squeezed into that sliver, bent the strip to a radius of 0.003 mm).
+/// end or a chart join, which can lie a few thousandths of a span past a chain vertex, and the
+/// crease's values, squeezed into that sliver, bent the strip to a radius of 0.003 mm).
 /// - Every piece keeps its range bit for bit, and its curve `T_0` with it.
 /// - The two pieces' rows are the uncut edge's: one value at the cut, bit for bit, and the
 ///   uncut rows everywhere to rounding. The bound: the rows' coefficients are a few units and each
@@ -412,7 +412,7 @@ fn a_break_that_is_not_a_vertex_keeps_the_fade() {
         };
         let reference = side_targets(&side, None).unwrap();
         assert!(reference.faded, "G{order}: a crease fades");
-        for h in [0.0028, 0.1, 0.5] {
+        for h in [1.0 / 512.0, 0.1, 0.5] {
             let cut = [
                 piece(&fa, [0.0, 1.0]),
                 Piece {

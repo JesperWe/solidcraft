@@ -1,5 +1,5 @@
 //! The faces a T-spline sheet is assembled from, with their sides keyed sheet-wide (T-spline
-//! Surface, step 2 design §4.4): every sheet, plain or attached, is a list of [`SheetFace`]s, and
+//! Surface): every sheet, plain or attached, is a list of [`SheetFace`]s, and
 //! the kernel adapter makes one body of any such list the same way (vertices by point key, edges
 //! by their two point keys and their line, each edge's curve from the first face that meets it).
 //!
@@ -20,12 +20,12 @@
 //! points have equal bits) and a line by its direction and the bits of its value; both are
 //! numbered in the order the faces' sides first meet them. A side is broken at every face corner
 //! that lies on its line strictly inside it, in increasing order. An edge is `(key, key, line)`:
-//! the line is in the key because two pieces with the same ends on different lines are two edges
-//! (design §4.4, rev 3 F). An atlas keys points by their classes under the joins and lines by
+//! the line is in the key because two pieces with the same ends on different lines are two edges.
+//! An atlas keys points by their classes under the joins and lines by
 //! their sheet line classes instead (the `atlas` module notes); the faces and the adapter stay as
 //! they are.
 //!
-//! # Edge floors (design §4.3)
+//! # Edge floors
 //!
 //! Each piece carries its edge's rounding floor: how far the edge's curve can be from each face
 //! it bounds, by the rounding of the constructions alone (every one of them exact in exact
@@ -49,15 +49,15 @@
 //!   then made exact along their sides by `solidcore::nurbs::srf_attach`'s degree elevation, knot
 //!   refinement and corner blocks) have no counted rounding yet: their floor is `None`, and such
 //!   an edge carries the body's tolerance alone. Their count belongs with those constructions
-//!   and is not part of milestone M0.
+//!   and is not made here.
 //!
 //! A bound on homogeneous coordinates becomes a distance through the projection (`moved`). The
 //! adapter raises each floor to the body's tolerance, as every local tolerance is
 //! (validity-and-tolerances.md §5.2: an edge's tolerance is its deviation bound raised to the
 //! body's).
 //!
-//! Not upstream. Deviations: the design places the plain sheets' face lists in `solidcore-ops`
-//! (`tspline_sheet.rs`); they are here, beside the extraction whose rounding they count, because
+//! Not upstream. The plain sheets' face lists are made here and not in `solidcore-ops`
+//! (`tspline_sheet.rs`), beside the extraction whose rounding they count, because
 //! ops computes no geometry. A side's breaks are taken in increasing value; the assemblies before
 //! took them in the order of their bits, which is the same for non-negative parameters (every
 //! cage the editor makes has its domain from 0) and out of order for negative ones.

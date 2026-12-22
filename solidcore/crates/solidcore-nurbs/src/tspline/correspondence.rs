@@ -1,4 +1,4 @@
-//! Replace's correspondence and fit (T-spline Surface, step 3 design §7.2–§7.3): ψ, a T-spline over
+//! Replace's correspondence and fit: ψ, a T-spline over
 //! the filled sheet's atlas mapping it into the old face's (u, v), and the fit of the free cage
 //! points to the old face at stations.
 //!
@@ -17,14 +17,14 @@
 //! rows and kink points are `A⁻¹(start's − o)` (the G0 fit is linear in its data, the pcurves are
 //! `A⁻¹(E − o)`, `A b_ψ = b`), and the free points solve the same coordinate-separable system,
 //! whose solution operator commutes with `A⁻¹` and with translations (the Laplacian's weights sum
-//! to 1). So `S_old ∘ ψ = start` to rounding, for any affine (u, v) (design §7.2), and the fit
+//! to 1). So `S_old ∘ ψ = start` to rounding, for any affine (u, v), and the fit
 //! below has nothing to move.
 //!
 //! # The fit
 //!
 //! [`TSpline::fit_solve`]: minimise `(1/N) Σ_i |S(σ_i) − T_i|² + (μ/N) |L(P − P_start)|²` over the
-//! free points, that is `Σ_i |S(σ_i) − T_i|² + μ |L(P − P_start)|²` (the design's "μ per station":
-//! the energy weighs μ times one station; [`FIT_MU`] = 10⁻³, its argument there),
+//! free points, that is `Σ_i |S(σ_i) − T_i|² + μ |L(P − P_start)|²` (μ per station: the energy
+//! weighs μ times one station; [`FIT_MU`] = 10⁻³, its argument there),
 //! `T_i = S_old(ψ(σ_i))` evaluated by the kernel and
 //! given as numbers, at the stations the caller keeps. The energy is the start's (`start` module),
 //! on the displacement from the start, so where the start already fits nothing pulls it away; the
@@ -44,7 +44,7 @@
 //! chart's domain (an anchor's place, its Greville point on the layout's uniform knots).
 //! [`TSpline::check_stations`]: each square's middle. The caller leaves out a station whose ψ folds
 //! ([`TSpline::psi_at`]: ψ's Jacobian determinant not shown positive above the rounding of its two
-//! products) or whose ψ(σ) the kernel's exact point-in-face test does not hold (design §7.2).
+//! products) or whose ψ(σ) the kernel's exact point-in-face test does not hold.
 //!
 //! # Report
 //!

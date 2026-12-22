@@ -8,8 +8,7 @@
 //! (`solidcore_nurbs::tspline::attach`), the boundary data and exact strips built
 //! (`solidcore::nurbs::srf_attach`), and the seams measured with the kernel's continuity query.
 //!
-//! **The sequence** ([`attached_sheet`]; T-spline Surface, connect step 1, milestones M1 and
-//! M2):
+//! **The sequence** ([`attached_sheet`]):
 //! 1. The cage refined so each attached side keeps the attachment rule (`attach_rule`).
 //! 2. Each chain read from its target: closed chains refused, each edge's curve as an exact
 //!    homogeneous spline on its interval (a circle or ellipse with no NURBS form converted
@@ -38,7 +37,7 @@
 //!    side, with a tip, not as a bare status. Then each
 //!    corner of two attached sides solved from both plans (`corner_solve`, the T side as `a`):
 //!    one corner point, the conditions the two neighbours share, C2 fades of what no surface
-//!    holds (M2). Then each side's rows (`side_rows`), and the pieces' `T_0` end points made one
+//!    holds. Then each side's rows (`side_rows`), and the pieces' `T_0` end points made one
 //!    point, their mean, at each piece end (`meet_at_vertices`).
 //! 5. The cage's locked rows fitted to the targets at the sides' stations (`fit_sides`; on a
 //!    sheet of one chart, on equal orders the T side wins a point both fit, the attachment's one
@@ -59,7 +58,7 @@
 //!
 //! Every kernel call takes the current cancel token ([`crate::cancel`]).
 //!
-//! **Sheets of several charts** ([`attached_sheet_on`]; step 2 design §7, milestone M3). A tie
+//! **Sheets of several charts** ([`attached_sheet_on`]). A tie
 //! names a side by its chart; the side is a run of chart sides through joins
 //! (`solidcore_nurbs::tspline::attach::SheetRun`), and every step above reads the run, in its
 //! parameter, through the cage's `…_on` calls. The run's joins are breaks of the side like its
@@ -70,7 +69,7 @@
 //! At each join the first strip's end column is copied to the next strip's start column
 //! (`share_column`): the two are the same in exact arithmetic (one target value at the join, and
 //! the rows above the locked ones cut from two charts' copies of one sheet), and the copy makes
-//! the column one, bit for bit, as the design asks of a join. Their difference before is measured
+//! the column one, bit for bit, as a join asks. Their difference before is measured
 //! and reported ([`SideSeam::join_mismatch`]). It has no counted floor yet: the copies' one-tensor
 //! forms the rows come from carry no counted rounding (the `atlas` and `sheet` module notes of
 //! `solidcore_nurbs::tspline`), as every edge of an attached sheet takes the body's tolerance, so
@@ -87,8 +86,8 @@
 //! sampled field) is in `params`; its stations are the kernel's sites on those knots
 //! (`field::sample_sites`).
 //!
-//! **Closed chains and filled sheets** ([`attached_sheet_with`]; T-spline Surface, step 3 design
-//! §5). A tie whose run is closed (`SheetRun::closed`, a sheet side with no corner round a ring of
+//! **Closed chains and filled sheets** ([`attached_sheet_with`]). A tie whose run is closed
+//! (`SheetRun::closed`, a sheet side with no corner round a ring of
 //! charts) or meets itself at one corner (`SheetRun::meets_itself`, the corner ring's run from its
 //! corner round to it) takes a closed chain, and only such a tie does: an open run still refuses a
 //! closed chain (today's message), and a closed or self-meeting run refuses an open one, naming the
@@ -99,8 +98,8 @@
 //! computed here:
 //! - **pairing:** which way the side runs round the chain, by the kernel's `chain::runs_with_cycle`
 //!   (the chain's points at eighths of each edge against the side's points where the split puts
-//!   them, each way round), checked against the loops' turning (`chain::cycles_turn_alike`, the
-//!   vector areas of design §2.3); where the two disagree (a side far from its loop or turned
+//!   them, each way round), checked against the loops' turning (`chain::cycles_turn_alike`, by
+//!   their vector areas); where the two disagree (a side far from its loop or turned
 //!   against it) the side is refused by name; `chain::runs_with_chain`, which pairs two ends, is not
 //!   used;
 //! - **split points:** `chain::split_points` (or `split_points_pinned` with stops) on the chain from
@@ -116,12 +115,12 @@
 //! at its two ends (`corner_solve` unchanged), its corner face's two versions made one by
 //! `corner_block` as any corner's: that wiring is in place, but such a side is refused by name until
 //! its layout (Fill's corner ring) builds and tests it. Per tie, a [`TieLayout`] may pin the run's
-//! join points or chart lines to chain vertices (stops, design §5.4) and name the chain's vertices
+//! join points or chart lines to chain vertices (stops) and name the chain's vertices
 //! that are kinks of the loop, with the loop's G0 bisector there, which the G1/G2 cross direction
-//! follows (design §5.5).
+//! follows.
 //!
-//! **Sides tied to sketch curves** ([`attached_sheet_tied`], [`CurveTie`]; attach to curves,
-//! design Part 1 §5.1). A side may follow a chain of sketch curves, planar or 3D, in place of a
+//! **Sides tied to sketch curves** ([`attached_sheet_tied`], [`CurveTie`]). A side may follow a
+//! chain of sketch curves, planar or 3D, in place of a
 //! body's edges, at Touch (G0) only: a curve has no faces beside it, so a tie above G0 is refused
 //! before anything is built. Each picked curve's record pieces are read as exact splines on their
 //! intervals (as an edge's curve is, `record_curve`) and joined into one spline
@@ -134,34 +133,35 @@
 //! an edge, and the seam's gap is measured from the curve to the sheet's strips at the same stations
 //! (the kernel's `gap_over_surface`). A closed run (a ring's side) is not tied to curves yet.
 //!
-//! **Per-edge orders** ([`attached_sheet_ordered`], [`EdgeOrders`]; T-spline Surface, step 3
-//! design §5.3, rev 4.4, D19). A tie may give its links their own orders, so a side is tangent
+//! **Per-edge orders** ([`attached_sheet_ordered`], [`EdgeOrders`]). A tie may give its links their
+//! own orders, so a side is tangent
 //! along some edges and only touching along others. The side's highest order sets its band
 //! (`attach_rule_report`); each edge's neighbour and field are read at its own order, each piece is
 //! planned at its edge's (`side_plan_orders`, `closed_side_plan_orders`: where the order drops at a
 //! vertex the rows up to the lower order share one value there, the higher piece's rows above it
 //! its own, the free row the higher piece's), each corner is solved and its face made at the order
 //! of the side's piece at the corner (`corner_solve`, `corner_block`: with one order, the side's,
-//! so D17's refusals are today's), the cage's columns are fitted and locked to their own depths
+//! so a side of one order is refused as it always is), the cage's columns are fitted and locked to
+//! their own depths
 //! (`fit_sides_pieces_on`, `locked_pieces_on`; a station's jet is the higher piece's at a change),
 //! and the faces are made with `exact_side_orders`: one degree across, the higher face's orders
 //! above the lower's eased to the lower face's built cross derivatives extended to second order
-//! along the side, so the two faces meet C2 across the vertex's column (no crease, D19), its
+//! along the side, so the two faces meet C2 across the vertex's column (no crease), its
 //! column there the lower's, bit for bit, the difference before joining
 //! `SideSeam::join_mismatch`. Each ease ends on a cage line (`ease_end`): the one nearest one cage
 //! span from the vertex on the higher face's side, through faces of its order, or the last such
 //! face's far end, so it adds no knot value. A seam is measured on each edge at its own order, the
 //! stations inside the eases apart (`SideSeam::ease_angle`, `SideSeam::ease_curvature`); the eases
-//! are not counted against `SideSeam::exact`, as M1's corners are not. A closed run's anchor
-//! station is held by its first piece and, one period on, by its last. Where a
+//! are not counted against `SideSeam::exact`, as corners fading to G0 are not. A closed run's
+//! anchor station is held by its first piece and, one period on, by its last. Where a
 //! chain vertex inside a corner face raises the order away from the corner, the piece beyond it
 //! holds the corner's order only inside the corner face (`corner_block` keeps its side's jet to the
 //! corner's order), and its own from the corner face's far edge on. A tie whose
 //! links share one order takes the paths above with one order, call for call, so its result is
 //! today's bit for bit.
 //!
-//! **Thin bands** ([`attached_sheet_banded`], [`Band`]; thin continuity band design, milestones
-//! B1 to B3). A Tangent or Curvature side may keep its change of tangent and curvature within a
+//! **Thin bands** ([`attached_sheet_banded`], [`Band`]). A Tangent or Curvature side may keep its
+//! change of tangent and curvature within a
 //! thin band, a fraction of the first cell from the side (`solidcore_nurbs::tspline::attach`, Thin
 //! bands). With none given, a side takes [`Band::by_order`]: at Tangent a thin band of half the
 //! first cell, at Curvature [`Band::Spread`], the cage's own reach (a thin band at Curvature bends
@@ -183,9 +183,10 @@
 //! Each thin side's seam reports its band ([`BandSeam`]): its fraction, its width from the side to
 //! its inner edge at the run's stations, that edge as a polyline to draw, and the least principal
 //! radius over the faces inside it from their exact derivatives at stations (the kernel's
-//! `strip::least_radius`). Nothing refuses a tight band (the owner's decision: no floor); the
+//! `strip::least_radius`). Nothing refuses a tight band (no floor: how tight is too tight depends
+//! on the wall asked for later); the
 //! radius tells how far the sheet may be thickened there. A sheet whose sides are all Spread is
-//! built call for call as before. Fill and Replace keep Spread for now (milestone B5).
+//! built call for call as before. Fill and Replace keep Spread for now.
 //!
 //! Not upstream. Deviations: none (no upstream counterpart). A rational pcurve is not read as
 //! an iso line (its edge is then classified by its surface kind). A converted conic's spline
@@ -326,7 +327,7 @@ pub use solidcore::nurbs::srf_attach::chain::ChainBreak;
 /// as every T-spline sheet's are ([`solidcore_nurbs::tspline::sheet`]).
 pub use solidcore_nurbs::tspline::sheet::SheetFace;
 
-/// What a filled sheet's tie adds (T-spline Surface, step 3 design §5.4, §5.5; module notes). Its
+/// What a filled sheet's tie adds (module notes). Its
 /// vertices are the chain's, as the tie gives it: vertex `i < n` the start of its edge `i`, vertex
 /// `n` the end of its last (`n` its edge count; on a closed chain the anchor again).
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -353,8 +354,8 @@ pub enum Band {
 }
 
 impl Band {
-    /// The band a side takes when none is given, by its order (the owner's decision, 2026-12-21,
-    /// after a thin band at Curvature beside a pipe's arc bent to a 0.2 mm radius): at Tangent
+    /// The band a side takes when none is given, by its order (after a thin band at Curvature
+    /// beside a pipe's arc bent to a 0.2 mm radius): at Tangent
     /// (G1) thin, half the first cell; at Curvature (G2) Spread, the cage's own reach (thin stays a
     /// per-side choice); at Touch (G0) none applies. A side with an order per edge is decided by its
     /// tie's order, the highest of its edges'.
@@ -396,7 +397,7 @@ pub struct SideSeam {
     /// Whether the order holds exactly along the whole side: every edge of the chain has the
     /// neighbour's own field, and no residual above rounding was faded at a vertex inside the
     /// side (where two neighbours disagree, the order holds only outside the fade). The corners
-    /// of M1, where the orders above G0 fade to G0, are not counted.
+    /// where the orders above G0 fade to G0, are not counted.
     pub exact: bool,
     /// The largest gap measured at stations.
     pub gap: f64,
@@ -466,8 +467,8 @@ pub struct AttachedSheet {
     pub seams: Vec<SideSeam>,
     /// One per attached edge with two faces, at G1 and up.
     pub flips: Vec<Flip>,
-    /// Each face side that lies along a tied edge, with that edge (T-spline Surface, step 3 design
-    /// §6.2: Fill splits the edge at the side's breaks). A corner face has one per tied side.
+    /// Each face side that lies along a tied edge, with that edge (Fill splits the edge at the
+    /// side's breaks). A corner face has one per tied side.
     pub on_edges: Vec<OnEdge>,
 }
 
@@ -500,7 +501,7 @@ const SAMPLED_HALVINGS: usize = 4;
 /// The stations each face's seam is measured at, its ends included.
 const MEASURE_STATIONS: usize = 9;
 /// The stations a corner face's seam is measured at, its ends included: twelfths, so its thirds
-/// and its middle among them (M2 §5).
+/// and its middle among them.
 const CORNER_STATIONS: usize = 13;
 /// The stations a thin band's least radius is measured at on each face inside it, along the side
 /// and across, their ends included (module notes, Thin bands).
@@ -526,7 +527,7 @@ pub fn attached_sheet(ts: &TSpline, ties: &[Tie<'_>]) -> Result<AttachedSheet> {
 /// the corner faces in [`solidcore_nurbs::tspline::attach::Pieces`]'s order.
 ///
 /// # Errors
-/// The refusals the design names, each naming its cause: a closed chain, two chains that do not
+/// The refusals, each naming its cause: a closed chain, two chains that do not
 /// meet at the corner of the sheet they share, a sheet that would wrap around the outside of a
 /// corner, a side's weights still not positive past the halving bound (naming the side), an order
 /// the cage cannot take; and the errors of the kernel calls and of the cage (a side of the sheet
@@ -539,8 +540,8 @@ pub fn attached_sheet_on(ts: &TSpline, ties: &[(usize, Tie<'_>)]) -> Result<Atta
 }
 
 /// [`attached_sheet_on`] with each tie's [`TieLayout`] (`layouts` one per tie, or none): its stops
-/// and the kinks where the cross direction is the bisector (T-spline Surface, step 3; module
-/// notes). Closed and self-meeting runs take closed chains, with or without a layout.
+/// and the kinks where the cross direction is the bisector (module notes). Closed and self-meeting
+/// runs take closed chains, with or without a layout.
 ///
 /// # Errors
 /// As [`attached_sheet_on`], and: a closed or self-meeting run whose chain is open (naming the
@@ -576,7 +577,7 @@ pub fn attached_sheet_tied(
     attached_sheet_ordered(ts, ties, layouts, &[])
 }
 
-/// One tie's orders per link of its chain (T-spline Surface, step 3 design §5.3, per-edge orders):
+/// One tie's orders per link of its chain:
 /// `(link, order)`, the link an edge's place in [`Tie::chain`] or a curve's in
 /// [`CurveTie::curves`], the order 0 (G0), 1 (G1) or 2 (G2). A link not listed takes the tie's
 /// own order.
@@ -910,7 +911,7 @@ fn cage(e: &SplineError) -> Error {
     }
 }
 
-/// A refusal the design names.
+/// A refusal by its reason.
 fn refused(reason: &'static str) -> Error {
     Error::Refused {
         operation: OP,
@@ -1120,7 +1121,7 @@ fn corner_refusal(corner: [Side; 2]) -> Error {
 }
 
 /// The refusal of a sheet that would wrap around the outside of the convex corner
-/// `[S side, T side]` (D3), naming the corner and what to do instead.
+/// `[S side, T side]`, naming the corner and what to do instead.
 fn wrap_refusal(corner: [Side; 2]) -> Error {
     refused(match corner {
         [Side::S0, Side::T0] => {
@@ -1138,7 +1139,8 @@ fn wrap_refusal(corner: [Side; 2]) -> Error {
     })
 }
 
-/// A kernel refusal of one side's targets or faces: D3 named with its corner (by the sides of the
+/// A kernel refusal of one side's targets or faces: a wrap named with its corner (by the sides of
+/// the
 /// chart it lies in), the halving bound with the side (each told by its reason, the kernel's
 /// constant), the rest as the kernel's.
 fn side_error(w: &SideWork, e: SolidError) -> Error {
@@ -2352,7 +2354,7 @@ fn neighbours(
     Ok(())
 }
 
-/// An edge's pcurve as an iso line of its face's NURBS form (X1).
+/// An edge's pcurve as an iso line of its face's NURBS form.
 struct IsoLine {
     /// The face's NURBS form.
     net: Net,
@@ -2462,7 +2464,7 @@ fn iso_line(
     }))
 }
 
-/// An edge's analytic neighbour (X2 to X5).
+/// An edge's analytic neighbour.
 #[derive(Clone, Copy)]
 enum Analytic {
     /// A plane of this normal.
@@ -2605,7 +2607,7 @@ fn field_of(
     order: usize,
     cancel: Option<&CancelToken>,
 ) -> Result<(CrossField, [f64; 2], bool)> {
-    // X1: an iso line of the face's NURBS form
+    // an iso line of the face's NURBS form
     if let Some(iso) = iso_line(face, &n.record, &n.pcurve, ew.interval)? {
         // the other parameter increases along the loop where it increases along the edge and
         // the loop runs with the edge, or neither
@@ -2621,7 +2623,7 @@ fn field_of(
         .map_err(status)?;
         return Ok((f, iso.range, ew.with_side == iso.increasing));
     }
-    // X2 to X5
+    // the analytic cases
     if let Some(a) = analytic_case(face, &ew.curve, cancel)? {
         let probe = analytic_field(a, &ew.curve, Sense::Natural, 1)?;
         let nu = probe
@@ -3576,7 +3578,7 @@ fn assemble(
             let scale_a = scale(ma, slot_a, frame.neg_u != rev_a)?;
             let scale_b = scale(mb, slot_b, frame.neg_v != rev_b)?;
             // each side's order at the corner: its end piece's (the side's own on a side of one
-            // order; step 3 design §5.3), as its corner was solved
+            // order), as its corner was solved
             let at_corner = |m: &SideFaces, slot: Slot| -> Result<usize> {
                 let end = if slot == Slot::CornerLow {
                     m.orders.first()
@@ -3677,7 +3679,7 @@ fn measure_side(
 ) -> Result<(SideSeam, Vec<Flip>)> {
     let corners = targets.corners;
     // every edge above G0 has the neighbour's own field (with one order, every edge); the eases
-    // where the order changes are not counted, as M1's corners are not (module notes)
+    // where the order changes are not counted, as corners fading to G0 are not (module notes)
     let exact = w.order == 0
         || (!targets.faded
             && corners.iter().flatten().all(CornerHold::full)

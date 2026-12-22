@@ -1,10 +1,10 @@
-//! The cage side of a filled sheet's attachments (T-spline Surface, step 3 design §5): closed
+//! The cage side of a filled sheet's attachments: closed
 //! runs and stops, read along a run of an atlas as the `run` module reads an open run.
 //!
-//! # Closed runs (design §5.1)
+//! # Closed runs
 //!
-//! A sheet side with no corner, which [`TSpline::sheet_run`] refused as "not yet built" (step 2
-//! M3a), goes round a ring of charts back to its own part: it is a closed run
+//! A sheet side with no corner, which [`TSpline::sheet_run`] refused as "not yet built", goes
+//! round a ring of charts back to its own part: it is a closed run
 //! ([`SheetRun::closed`]), from its anchor round to itself. The anchor is where the run's named part
 //! (its lowest chart, the `run` notes) starts in that chart's own value: a join point of the ring,
 //! deterministic whatever part names the run. Its parameter runs from the anchor's value `u_0` to
@@ -16,7 +16,7 @@
 //! value past the anchor one period on or back), which is the extended chart's own function there
 //! (the ring rule keeps at least `p + 2` crossings round, so no function meets itself). It is
 //! evaluated as the unclamped spline on `t_(−p) … t_(n+p)`, `t_i = u_(i mod n) + P ⌊i/n⌋`, whose
-//! function `j` is column `j − h` round the loop ([`Periodic`]). The band rule (B1)/(B2) is checked
+//! function `j` is column `j − h` round the loop ([`Periodic`]). The band rule/ is checked
 //! part by part on the parts' extended charts as for an open run.
 //!
 //! **Stations: the `n` knots only.** One station per column; the span middles are not taken, since
@@ -39,7 +39,7 @@
 //! same solver takes. A pivot that fails is refused as the open fit's is. Then each column's rows
 //! are solved from the coefficients exactly as on an open run.
 //!
-//! # Stops (design §5.4, §9.3)
+//! # Stops
 //!
 //! A stop pins a join point of the run (a chart's corner, [`StopPin::Corner`]) or a chart line
 //! crossing the run (a passed reflex vertex's knot, [`StopPin::Line`]) to a vertex of the chain:
@@ -176,7 +176,7 @@ impl Periodic {
 }
 
 /// The orders of a closed strip's columns and stations from its pieces (`(interval of the run's
-/// parameter, order)`, step 3 design §5.3), as the open strip's are read: a column's the highest
+/// parameter, order)`), as the open strip's are read: a column's the highest
 /// order of the pieces its function's support meets round the loop (the pieces read a period back
 /// and on too), a station's the highest of the pieces that hold it, the anchor's held by the first
 /// piece and the last. `knots` are the run's column values and its end.
@@ -344,7 +344,7 @@ pub(super) fn closed_row_sum(
     Ok(sum)
 }
 
-/// Where a stop is on the cage (design §9.3): a corner of its chart (0 at `(s₀, t₀)`, 1 at
+/// Where a stop is on the cage: a corner of its chart (0 at `(s₀, t₀)`, 1 at
 /// `(s₁, t₀)`, 2 at `(s₁, t₁)`, 3 at `(s₀, t₁)`, the chart's domain corners), or the chart's line
 /// `index` crossing its side `side` (a value of the lines along that side, `s` for `T` sides).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -356,7 +356,7 @@ pub enum StopPin {
 }
 
 /// A stop (module notes, Stops): a place of the cage on a run, named by its chart as an
-/// attachment's stops are saved (design §9.3).
+/// attachment's stops are saved.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Stop {
     /// The chart.

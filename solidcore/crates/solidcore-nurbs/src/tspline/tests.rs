@@ -804,7 +804,7 @@ fn a_flat_cage_is_its_rectangle_with_a_hidden_frame() {
 /// is vertex (1, 1), number 8; the edge point (2, 0) is (3, 1), number 10; the point inside it is
 /// (3, 2), number 17.
 ///
-/// With weights other than 1 the rule is homogeneous (`edge_shares`, design Part 2 W2): the edge's
+/// With weights other than 1 the rule is homogeneous (`edge_shares`): the edge's
 /// weighted point at `(2, 0)` gains `N ΔB_e`, `N = 2/3` the edge point's column's weight there and
 /// `ΔB_e` the change of its weighted point, and nothing from the point inside. So a lift by 10 of
 /// the edge point of weight `w_e` puts the edge at `z = 10 w_e N / D`, `D = Σ w_k B_k(2, 0)` the
@@ -1105,7 +1105,7 @@ fn as_one_tensor_is_regular_and_the_same_surface() {
     assert!(max_deviation(&ts, &one) < 1e-10);
 }
 
-/// Frames per side (step 2 design §2.3, milestone M0). A cubic grid of lines −1…5 each way with no
+/// Frames per side. A cubic grid of lines −1…5 each way with no
 /// frame line at S1 (a side to be joined): the domain reaches that side's last column, `[0, 5] ×
 /// [0, 4]`; the functions anchored there read no line past it (the last line repeated, where a
 /// sheet side's functions read the frame line); its vertices are not frame points. The counts are
@@ -1171,7 +1171,7 @@ fn a_side_without_frame_lines_has_the_domain_reach_it() {
     assert_eq!(&turned.transposed(), g);
 }
 
-// Atlases: several charts joined side to side (T-spline Surface step 2, milestone M1; design §10).
+// Atlases: several charts joined side to side.
 
 /// The lines `a, a + 1, …, b`.
 fn lines(a: i32, b: i32) -> Vec<f64> {
@@ -1328,7 +1328,7 @@ fn an_atlas_cut_along_a_full_line_is_the_uncut_surface() {
     assert_eq!(plain.unwrap(), one);
 }
 
-/// S2 (and the turned join of S19's valid half): the uncut cage cut into four charts round the
+/// A cut cage (and a turned join): the uncut cage cut into four charts round the
 /// valence-4 point (3, 3), the lower right one saved turned by a quarter (its s the uncut t, its t
 /// minus the uncut s), so its join to the lower left chart turns and its join to the upper right
 /// chart runs the opposite way. The charts' extended charts hold the diagonal chart at the corner.
@@ -1485,7 +1485,7 @@ fn a_split_on_a_join_carries_its_line_and_merging_takes_both_out() {
     assert_eq!(moved.merge_squares_in(&quarters).unwrap(), two);
 }
 
-/// S20, a carry crossed later: after the split carried row 1.5 into B, B's two squares beside the
+/// A carry crossed later: after the split carried row 1.5 into B, B's two squares beside the
 /// join on either side of it are split, so B's column 3.5 crosses the carry (and their rows carry
 /// back into A). Merging A's square back takes each line out of B up to its first crossing, at
 /// s = 3.5, which becomes a T-junction. S21: squares on both sides of a join are not merged.
@@ -1815,8 +1815,8 @@ fn suitability_and_the_closure_agree_on_an_atlas() {
     }
 }
 
-/// S24: one split square's extensions meet at its middle, so a split cage is not analysis-
-/// suitable (the design's claim, by the code's count); closing it adds lines, its points placed
+/// One split square's extensions meet at its middle, so a split cage is not analysis-
+/// suitable (by the code's count); closing it adds lines, its points placed
 /// by the split rule, and keeps every point it had. A suitable cage is closed already, and the
 /// attach rule leaves it as the rule alone would. On seeded sequences of plain splits the attach
 /// rule (which closes first) never says `Unsupported` (a regression check, not the proof: refining
@@ -1926,8 +1926,7 @@ fn hostile_atlases_are_refused() {
         "S26: a slit names its point: {m}"
     );
     // Three charts closed round a point: a and b and c, c's S1 glued to b's T1 turned. A star
-    // point of valence 3, 3 squares from every sheet side on unit squares: it builds (milestone
-    // M2b; it was refused as not yet built before, ahead of its points being counted). Its points:
+    // point of valence 3, 3 squares from every sheet side on unit squares: it builds. Its points:
     // 3 · 25, less 5 per join for the 15 pairs of points the three joins glue, but for one: the
     // star point lies on all three joins, so its third pair is one point already. 75 − 14 = 61.
     let three = [a.clone(), b.clone(), c.clone()];
@@ -2016,7 +2015,7 @@ fn hostile_atlases_are_refused() {
     }
 }
 
-// Star points in an atlas (T-spline Surface step 2, milestone M2b; design §10).
+// Star points in an atlas.
 
 /// The n-gon start's polygon vertex `k`, as `polygon_cage` places it.
 fn polygon_vertex(n: usize, size: [f64; 2], k: usize) -> Vec3 {
@@ -2088,7 +2087,7 @@ fn ring_points(ts: &TSpline) -> Vec<usize> {
     out
 }
 
-/// S3 and S10: the n-gon starts (valences 3, 5 and 6) are flat: every coefficient of every face,
+/// The n-gon starts (valences 3, 5 and 6) are flat: every coefficient of every face,
 /// star faces and core rectangles alike, has `z` exactly 0, since each is an affine combination of
 /// points with `z = 0.0` and a sum of `±0` terms from `0` is `0`. Each kite's far cage corner is the
 /// polygon's vertex bit for bit (the kite map at `(1, 1)`). The sheet's edge along each sheet side
@@ -2098,7 +2097,7 @@ fn ring_points(ts: &TSpline) -> Vec<usize> {
 /// evaluation paths' rounding ([`two_paths`], which also covers the points' own placing, `γ_6` of
 /// their sizes). G1 across every spoke at its floor (`star.rs`'s derived residual floor). With two
 /// spans per sector the star point stands exactly 2 squares from the sheet's side, its frame line at
-/// the spacing: it builds (S10).
+/// the spacing: it builds.
 #[test]
 fn polygon_starts_are_flat_polygons_with_one_star_point() {
     let size = [40.0, 30.0];
@@ -2427,8 +2426,8 @@ fn star_face_curvature(face: &star::StarFace, u: f64, v: f64) -> Option<(f64, [f
 /// star faces must curve like their cage: no principal curvature above 3 times the largest
 /// discrete (three-point circle) curvature of the charts' cage lines. That is a sanity bound, not a
 /// certified one: a cubic's curvature follows its control polygon's on the polygon's scale, and
-/// FP's spokes overshoot it somewhat (their curvature is not continuous across the spoke, design
-/// §5). The Step 5 index slip (`star.rs` module notes) gave a ripple round `(3, 3)` of every star
+/// FP's spokes overshoot it somewhat (their curvature is not continuous across the spoke). The Step
+/// 5 index slip (`star.rs` module notes) gave a ripple round `(3, 3)` of every star
 /// face of nearly 8 times the cage's largest curvature here.
 #[test]
 fn pipe_cap_star_faces_curve_like_their_cage() {
@@ -2561,13 +2560,13 @@ fn star_faces_turn_with_their_sectors() {
     }
 }
 
-/// S17 and S6. Moving the star point moves the surface there by `n/(n + 5)` of the move (FP (5):
+/// Moving the star point moves the surface there by `n/(n + 5)` of the move (FP (5):
 /// its own factor in the Catmull–Clark limit point, the faces' corner coefficient `b00`, which is
 /// the surface there: the clamped corner's only function), to the two corner coefficients' counted
 /// bounds and the test's subtractions. A split outside the rings is a plain split; a split in them
 /// splits the rings round the star point (its spacing halves, the result is analysis-suitable and
 /// keeps (Z)), and merging them back gives the cage back bit for bit, on a cage whose weights are
-/// not 1 (from 0.9 to 1.1; design Part 2 W6: a split places its points' weights, a merge drops
+/// not 1 (from 0.9 to 1.1: a split places its points' weights, a merge drops
 /// them and keeps every other weighted point as it was).
 #[test]
 fn moving_a_star_point_and_splitting_round_it() {
@@ -2725,7 +2724,7 @@ fn rule_z_breaches_are_refused_naming_the_star_point() {
     );
 }
 
-/// S8 and S9: two star points sharing an edge, valences 3 and 5 (six charts; the edge between them
+/// Two star points sharing an edge, valences 3 and 5 (six charts; the edge between them
 /// a whole side of two charts one square wide). One face per star square: 3 + 5 sectors, two
 /// squares holding both star points; the shared edge is FP's (8) from both ends; G1 across every
 /// spoke at its floor. Their rings overlap, so a split in one's rings splits both (one cluster).
@@ -2787,7 +2786,7 @@ fn two_star_points_share_an_edge_and_split_as_one_cluster() {
     assert!(after.iter().all(|s| s.spacing == 0.5));
 }
 
-/// S11 and S12 (D8): the number of ring splits a forced line needs is counted before anything
+/// The number of ring splits a forced line needs is counted before anything
 /// changes. A line at `d/4` from the star point lands on a ring line after 2; one at `3d/40` clears
 /// the rings after `⌈log₂ 40⌉ = 6`; one at `3d · 2⁻³⁰⁰` needs 300, which would pass `MAX_POINTS`
 /// and is refused naming the size. End to end: a split just outside the rings leaves a T-junction
@@ -2823,12 +2822,12 @@ fn forced_lines_split_the_rings_first_counted_in_advance() {
     assert!(closed.is_analysis_suitable());
 }
 
-/// S16 and S18. A ring of coincident points (every star square's corner on the star
+/// A ring of coincident points (every star square's corner on the star
 /// point) builds and says there is no tangent plane there. A linear star cage has no star squares
 /// (the `star_atlas` module notes): each chart is one face, and the square at the star point is
 /// bilinear, its middle the mean of its four corners to the rounding of a sum of four (`γ_8` of
 /// their magnitudes; the hat functions are exactly `1/2` at the middle). A split there is a plain
-/// split, a cage point then inside that square's side, and it builds. S15 and S29 are in
+/// split, a cage point then inside that square's side, and it builds. The range of ring points' weights is in
 /// [`a_ring_points_weight_range_is_its_nearest_limit`].
 #[test]
 fn degenerate_linear_and_star_cages() {
@@ -2893,7 +2892,7 @@ fn reweighted(ts: &TSpline, picks: &[usize], f: f64) -> SplineResult<TSpline> {
     TSpline::from_charts(ts.degree(), &ts.chart_defs(), ts.joins(), ctrl)
 }
 
-/// WT1 (design Part 2), with S15 and S29. A pentagon start of two spans per sector: the face point
+/// A pentagon start of two spans per sector: the face point
 /// `(1, 1)` of chart 0 is a ring point of the star point and the point inside the edge points
 /// `(2, 1)` and `(1, 2)`, the frame points `(3, 1)` and `(1, 3)` beyond them. By hand: along each
 /// line the knots are even, `[1, 2, 3, 3, 3]`, `[0, 1, 2, 3, 3]` and `[−1, 0, 1, 2, 3]` for the
@@ -2909,7 +2908,7 @@ fn reweighted(ts: &TSpline, picks: &[usize], f: f64) -> SplineResult<TSpline> {
 /// limits, each to the rounding the range certifies: a factor at either end is accepted and builds,
 /// one a millionth past it is refused, by a weight outside the range (naming the point, or for a
 /// frame point the edge point beyond which it lies) or, naming the star point, by a star face's
-/// weight (S15, S29: FP's map is not convex, design §4.2).
+/// weight (FP's map is not convex).
 ///
 /// The back-toward rule, on the middle point `(3, 3)` of a flat 4 × 4 cage (no frame point takes a
 /// share of it): at the greatest weight 8, a few ulps below it (7.999999999999861, where a drag
@@ -3095,7 +3094,7 @@ fn cut_kites() -> (Vec<ChartDef>, Vec<Join>) {
     (defs, joins)
 }
 
-/// Faces pair across joins (review finding 1): the cut kite near the star point has its side at
+/// Faces pair across joins: the cut kite near the star point has its side at
 /// `t = 2` broken at the star square's corner line (a cage point), the far part is one face, and
 /// the break is carried across the join, so every inner edge is two faces'.
 #[test]
@@ -3111,7 +3110,7 @@ fn faces_pair_across_joins_where_a_kite_is_cut() {
     assert_edges_pair(&ts);
 }
 
-/// D8 along a carry's whole path (review finding 2). Five charts: the valence-3 star point of
+/// Ring splits along a carry's whole path. Five charts: the valence-3 star point of
 /// `hostile_atlases_are_refused` with its first chart's side `S0`, 3 squares from it, joined to
 /// a further chart (and one more above that, so the corner there is regular). A split 4.5 squares
 /// from the star point in that further chart leaves a T-junction whose line the closure carries to
@@ -3153,7 +3152,7 @@ fn forced_lines_are_followed_across_joins() {
     assert!(closed.is_analysis_suitable());
 }
 
-/// A ring split closes only its own T-junctions (review finding 3), so splitting and merging round
+/// A ring split closes only its own T-junctions, so splitting and merging round
 /// the star point is the identity whichever order a plain split elsewhere comes in: (i) a plain
 /// split first, then the ring split and its merge; (ii) the ring split, then the plain split, then
 /// the merge.
@@ -3172,7 +3171,7 @@ fn ring_splits_leave_other_splits_alone() {
     assert_eq!(merged.homogeneous(), plain.homogeneous(), "(ii)");
 }
 
-/// A ring split's real point count against D8's estimate (review finding 4), with the star point 2
+/// A ring split's real point count against the estimate, with the star point 2
 /// squares from the sheet's side. In each kite the 2 × 2 squares at the star point become 4 × 4:
 /// `5² − 3² = 16` new points, and the 4 new lines that end on the edge rows go on across the frame
 /// band, 4 more; the 2 new points on each spoke are two kites' points, so the n-gon gains
@@ -3186,7 +3185,7 @@ fn a_ring_split_adds_the_points_it_is_counted_with() {
     assert!(added <= 20 * 5);
 }
 
-/// A merge round a star point after a point of its rings has moved (review finding 5): the merge
+/// A merge round a star point after a point of its rings has moved: the merge
 /// reads the cage's lines, drops the split's points wherever they are, and keeps the others where
 /// they are, so it gives the cage before the split back.
 #[test]

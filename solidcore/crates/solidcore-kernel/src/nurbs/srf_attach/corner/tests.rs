@@ -1,12 +1,14 @@
 //! The corners: compatible corners of one plane hold every order at every corner of the sheet
 //! (the four of them, by reflecting the edges) and each side's cross derivative at the corner
 //! runs along the other's edge; a crease at the corner point fails (1, 0); a twist the two
-//! neighbours do not share fails (1, 1) with G1 at the point and fades within the corner piece
-//! (C12); a sphere's and a cylinder's curvature against a plane's, and a G0 edge that curves
-//! out of the plane, fail where the design says; an edge into the neighbour is D3, refused; an
-//! edge along the other is the degenerate band, which takes M1's path; a corner of two vertices
+//! neighbours do not share fails (1, 1) with G1 at the point and fades within the corner piece;
+//! a sphere's and a cylinder's curvature against a plane's, and a G0 edge that curves
+//! out of the plane, fail where the module notes say; an edge into the neighbour is a wrap,
+//! refused; an
+//! edge along the other is the degenerate band, where each side fades by its own values; a corner
+//! of two vertices
 //! apart, or of a piece scaled to a constant weight, keeps one corner point and both edges
-//! unbent (the M1 G0 fix); a sampled field at a corner builds, is not exact, and holds G0.
+//! unbent; a sampled field at a corner builds, is not exact, and holds G0.
 
 use super::*;
 use crate::math::Vec3;
@@ -67,7 +69,7 @@ fn cross_at_corner(plan: &SidePlan, end: &CornerEnd, at_end: bool) -> Vec3 {
 /// along y, each neighbour on the far side of its edge. Every corner of the sheet (the corner
 /// at either end of either side) and every order pair: the corner holds fully, and at G1 and
 /// up each side's cross derivative at the corner runs along the other side's edge, into the
-/// sheet. With thin bands on both sides (thin band design, B2) each side's corner face is the
+/// sheet. With thin bands on both sides each side's corner face is the
 /// tenth of it at the corner, the band's: its targets, regrouped onto that face and the rest
 /// (`targets::regrouped`), are the side's own rows cut there, their jets at stations the same to
 /// 10⁻¹² (the cut's rounding at these sizes), their jet at the corner among them, and the two
@@ -257,10 +259,10 @@ fn a_twist_the_neighbours_do_not_share_fails_at_one_one() {
     assert!(far.z.abs() <= 1e-12 * far.length(), "{far:?}");
 }
 
-/// Ported from M1's corner jet test (D3). `a` along x on z = 0 with its neighbour at y < 0; `b`
+/// `a` along x on z = 0 with its neighbour at y < 0; `b`
 /// a G0 side leaving the corner. Into `a`'s neighbour: the sheet would wrap around the corner,
-/// refused with the corner at `a`'s start. Back along `a`'s edge: the degenerate band, M1's path,
-/// G0 at the point.
+/// refused with the corner at `a`'s start. Back along `a`'s edge: the degenerate band, G0 at the
+/// point.
 #[test]
 fn an_edge_into_the_neighbour_is_refused_and_one_along_the_other_is_degenerate() {
     let ea = line(Vec3::ZERO, Vec3::new(2.0, 0.0, 0.0));
@@ -293,7 +295,8 @@ fn an_edge_into_the_neighbour_is_refused_and_one_along_the_other_is_degenerate()
     assert!(c.y.abs() <= 1e-12 * c.length() && c.x < 0.0, "{c:?}");
 }
 
-/// The M1 G0 fix. (a) Two vertices apart: `b`'s edge starts 2e-7 off `a`'s; the winner's point
+/// One corner point at G0. (a) Two vertices apart: `b`'s edge starts 2e-7 off `a`'s; the winner's
+/// point
 /// (`a`, on a tie) is both sides' corner point, `a`'s edge is unchanged and `b`'s keeps every
 /// other control point. (b) A constant weight: `a`'s chain is a rational line (end weight 2)
 /// then a line, so the corner piece is scaled to weight 2; its curve stays on its line and its
@@ -502,8 +505,9 @@ fn curvatures_that_differ_at_a_corner_fail_where_they_differ() {
     }
 }
 
-/// A chain vertex a hair before the corner face's far end (the owner's three-pipe sheet: 0.0028
-/// of a span), on the corner of one plane of [`a_corner_of_one_plane_holds_at_every_corner_and_order`]
+/// A chain vertex a hair before the corner face's far end (a few thousandths of a span, as where
+/// one neighbour's end stops short of another's), on the corner of one plane of
+/// [`a_corner_of_one_plane_holds_at_every_corner_and_order`]
 /// with side `a` ending at the corner: `a`'s chain turns at `q = (-1, 0, 0)` onto the x axis, and
 /// that last edge is cut `h` past `q`, where the corner face ends. The cut is not a vertex, so the
 /// piece between `q` and the cut takes the run's functions from `q` to the corner: its rows are the
@@ -572,20 +576,22 @@ fn a_vertex_a_hair_before_the_corner_face_keeps_the_run() {
             assert!(ca.hold.full(), "G{order}, h = {h}: {:?}", ca.hold);
             side_rows(&pa, [None, Some(&ca)], None).unwrap().pieces
         };
-        let near = built(0.0028);
         let far = built(0.5);
-        for i in 0..=20 {
-            let u = 1.0 + 0.0028 * f64::from(i) / 20.0;
-            let got = euclidean_jet(&near[1].rows, u).unwrap();
-            let want = euclidean_jet(&far[1].rows, u).unwrap();
-            for j in 1..=order {
-                let gap = (got[j] - want[j]).length();
-                assert!(
-                    gap <= 1e-10 * (1.0 + want[j].length()),
-                    "G{order}, u = {u}: row {j} is {:?} on the sliver, {:?} with the cut far off",
-                    got[j],
-                    want[j]
-                );
+        for h in [1.0 / 512.0, 1.0 / 64.0] {
+            let near = built(h);
+            for i in 0..=20 {
+                let u = 1.0 + h * f64::from(i) / 20.0;
+                let got = euclidean_jet(&near[1].rows, u).unwrap();
+                let want = euclidean_jet(&far[1].rows, u).unwrap();
+                for j in 1..=order {
+                    let gap = (got[j] - want[j]).length();
+                    assert!(
+                        gap <= 1e-10 * (1.0 + want[j].length()),
+                        "G{order}, h = {h}, u = {u}: row {j} is {:?} on the sliver, {:?} with the cut far off",
+                        got[j],
+                        want[j]
+                    );
+                }
             }
         }
     }

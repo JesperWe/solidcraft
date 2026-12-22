@@ -1,4 +1,4 @@
-//! A closed run whose end weights do not close (`K ≠ 1`, case F18): the anchor is one inner vertex
+//! A closed run whose end weights do not close (`K ≠ 1`): the anchor is one inner vertex
 //! whose values each piece holds in its own scale, the curve one point there, the rows' degree that
 //! of the same pieces in an open run, and the wrap pair's column shared after its scaling. The
 //! kink's bisector: the G0 bisector's design checks, and the G1 cross direction at a kink.
@@ -40,7 +40,7 @@ fn vertex(d: Vec3, bisect: Option<Vec3>) -> Vertex {
     }
 }
 
-/// F18: the unit circle in three arcs of 120°, the last reweighted so its end weight is 4: walked
+/// The unit circle in three arcs of 120°, the last reweighted so its end weight is 4: walked
 /// round from the anchor at angle 0, the last piece's rows there are `K = 4` times the first's. The
 /// plate outside the circle is the neighbour (a plane, on the side's right), the free row inward.
 /// At G1 and G2: `K` is 4; the anchor's common `T_1` (and `T_2`) is the first piece's start value
@@ -155,7 +155,7 @@ fn a_closed_run_whose_weights_do_not_close_takes_k_at_its_anchor() {
     }
 }
 
-/// The kink's bisector (design §5.5). G0: the square corner `t_- = x`, `t_+ = y` with the area
+/// The kink's bisector. G0: the square corner `t_- = x`, `t_+ = y` with the area
 /// along `z` gives `(−1, 1)/√2`; the L's inner corner `t_- = x`, `t_+ = −y` gives `(1, 1)/√2`; a
 /// smooth point along `x` gives `y`, the loop's inside. G1: two edges of the plane `z = 0` meeting
 /// at a square corner, the plate on their right, the free row leaving both but not along the

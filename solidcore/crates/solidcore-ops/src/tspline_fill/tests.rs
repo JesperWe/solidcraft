@@ -1,24 +1,25 @@
-//! Fill on one strong case per layout family (design §3.3, §11): a round hole in a plate (the
+//! Fill on one strong case per layout family: a round hole in a plate (the
 //! O-grid), a teardrop (the corner ring, refused), a lens, a triangle (a fan of 3), a square (one
-//! chart), a pentagon (a fan of 5), an L-shaped hole (a reflex split point, D1 A), and a slit,
+//! chart), a pentagon (a fan of 5), an L-shaped hole (a reflex split point), and a slit,
 //! refused. Most rims are the top of an uncapped prism whose profile lies at z = 0, extruded down:
 //! the walls are the neighbours, the rim's plane z = 0 a coordinate plane, so the start is planar
-//! exactly where the rim's record is (design §4.1, §10). Each case checks the layout's structure
-//! against §3.3, the cage's star points, that every kink's first inner point is `e + λ b` with `λ`
-//! the mean arc length per knot unit (§4.2), that the start minimises its energy (no free point
+//! exactly where the rim's record is. Each case checks the layout's structure
+//! against the layouts derived by hand, the cage's star points, that every kink's first inner point
+//! is `e + λ b` with `λ`
+//! the mean arc length per knot unit, that the start minimises its energy (no free point
 //! moves it lower), and, through `attached_sheet_ordered` at G0, that the cage's sides run along
 //! the rim (every seam's gap at rounding).
 //!
-//! The result (design §6, milestone F1b) rides on the same cases, one per path: the round hole
-//! filled beside its rim (Join off) and refused joined (R9: the lid bounds no space with the
+//! The result rides on the same cases, one per path: the round hole
+//! filled beside its rim (Join off) and refused joined (the lid bounds no space with the
 //! plate); the triangle joined onto its tube (the rim split at the fill's breaks, left open below)
 //! and the tube then closed by filling its bottom rim (a solid, its volume derived); a lid joined
 //! onto a solid's pocket rim (the pocket filled, the volume and history derived).
 //!
-//! Holes (design §2.1, §3.3, milestone F2): a pocket round an island, round and hexagonal (the
-//! ring, F4 and F22), and a round pocket round four islands (two pieces, F21), each joined into a
+//! Holes: a pocket round an island, round and hexagonal (the
+//! ring), and a round pocket round four islands (two pieces), each joined into a
 //! closed solid of the whole box's volume; and loops picked together read as a rim with holes only
-//! where the kernel's nesting shows it (F20, F37: two holes far apart and a tube's two rims
+//! where the kernel's nesting shows it (two holes far apart and a tube's two rims
 //! refused, a saddle rim with a hole read as one).
 
 // Every test runs under the app's fix set on its own thread (`test_corpus::rig_fixes`, SolidCraft's
@@ -283,11 +284,11 @@ fn valences(s: &FillStart) -> Vec<usize> {
     v
 }
 
-/// F14 (c = 1): a teardrop, two lines from a 60° corner tangent to a circle of radius 10, lays out
+/// One corner: a teardrop, two lines from a 60° corner tangent to a circle of radius 10, lays out
 /// as the corner ring: six charts, X of valence 4, Y, Z, W of 3, one run from the corner round to
 /// it, the spans raised to 3. Its charts turn round the centre (the turns of the joins round it add
-/// up to the 3 × 90° that its three valence-3 points leave, not a whole turn), which step 2's atlas
-/// does not build yet: the fill is refused once it is laid out, with the owner's tip (add a split
+/// up to the 3 × 90° that its three valence-3 points leave, not a whole turn), which the atlas does
+/// not build yet: the fill is refused once it is laid out, with the tip (add a split
 /// point, or make a second corner), and the plan refuses it too, when it counts the cage's points.
 #[test]
 fn a_teardrop_lays_out_as_a_corner_ring_which_the_atlas_refuses() {
@@ -334,7 +335,7 @@ fn a_teardrop_lays_out_as_a_corner_ring_which_the_atlas_refuses() {
     inner.sort_unstable();
     assert_eq!(inner, [3, 3, 3, 4]);
     assert_eq!(layout.runs.len(), 1);
-    // the plan counts the cage's points on its charts and joins, which is where step 2's atlas
+    // the plan counts the cage's points on its charts and joins, which is where the atlas
     // refuses the ring whose charts turn
     let refused = fill_plan(layout, 2, 3).unwrap_err();
     assert!(
@@ -343,7 +344,7 @@ fn a_teardrop_lays_out_as_a_corner_ring_which_the_atlas_refuses() {
     );
 }
 
-/// F14 (c = 2): a lens of two arcs of radius 10 about (∓6, 0), meeting at (0, ±8) at 106°: four
+/// Two corners: a lens of two arcs of radius 10 about (∓6, 0), meeting at (0, ±8) at 106°: four
 /// charts, two star points of valence 3, two runs each split at thirds.
 #[test]
 fn a_lens_fills_with_two_star_points() {
@@ -382,10 +383,10 @@ fn a_square_fills_as_one_chart() {
     assert_attaches(&f);
 }
 
-/// F2 (c = 5): a regular pentagon is a fan of five round a star point of valence 5 (the layout
+/// Five corners: a regular pentagon is a fan of five round a star point of valence 5 (the layout
 /// numbers its charts as `polygon_cage`). Laid out again with a twelve-pointed star (twelve sharp
 /// corners and twelve reflex points between) it is cut in two pieces of 8 corners, each a fan
-/// (design §3.3, the cut above 8), its seam's middle a regular point.
+/// (the cut above 8), its seam's middle a regular point.
 #[test]
 fn a_pentagon_fills_as_a_fan_of_five_and_a_star_is_cut() {
     crate::test_corpus::rig_fixes();
@@ -425,8 +426,9 @@ fn a_pentagon_fills_as_a_fan_of_five_and_a_star_is_cut() {
         .all(|p| !matches!(p, Point::Corner(v) if v % 2 == 1))));
 }
 
-/// F6 (D1 A): an L-shaped hole has five corners and one reflex vertex, which is its side's split
-/// point: a fan of five. There the bisector is (−1, −1)/√2 into the hole (§5.5), the region corners
+/// A reflex vertex: an L-shaped hole has five corners and one reflex vertex, which is its side's
+/// split
+/// point: a fan of five. There the bisector is (−1, −1)/√2 into the hole, the region corners
 /// 135° each, and λ the arc length per knot unit beside it, 10 over 2 spans.
 #[test]
 fn an_l_shaped_hole_splits_at_its_reflex_vertex() {
@@ -461,7 +463,7 @@ fn an_l_shaped_hole_splits_at_its_reflex_vertex() {
     let d = points[col.inner] - points[col.edge];
     // into the hole: the rim reaches (10, 10) along −x from (20, 10) and leaves along +y to
     // (10, 20) (or the other way round), and the square the L lacks, x, y > 10, is outside the
-    // hole; the interior angle of 270° is bisected by (−1, −1)/√2 (design §5.5's L corner, its
+    // hole; the interior angle of 270° is bisected by (−1, −1)/√2 (an L corner's, its
     // `t₋ = x`, `t₊ = −y`, is the same corner turned half round: there `(1, 1)/√2`)
     let r = -(0.5f64.sqrt());
     assert!(
@@ -472,7 +474,7 @@ fn an_l_shaped_hole_splits_at_its_reflex_vertex() {
     assert_attaches(&f);
 }
 
-/// F8 (D2): a notch at 359.5° (a wall poking into the hole, its two sides 0.5° apart) is a slit,
+/// A slit: a notch at 359.5° (a wall poking into the hole, its two sides 0.5° apart) is a slit,
 /// refused naming its tip.
 #[test]
 fn a_slit_is_refused_naming_its_tip() {
@@ -542,11 +544,11 @@ fn sheet_boundary(made: &FillBody, tolerance: f64) -> usize {
         .count()
 }
 
-/// F15 (R9, D3): a lid joined onto a solid's pocket rim fills the pocket. A box 40 × 40 × 20 with
+/// A lid joined onto a solid's pocket rim fills the pocket. A box 40 × 40 × 20 with
 /// a square pocket 20 × 20 × 10 deep from its top (z = 20), volume 32000 − 4000 = 28000; its rim
-/// filled at G0 with Join on. The rim is planar at z = 20 exactly, so the lid is too (§10), and the
+/// filled at G0 with Join on. The rim is planar at z = 20 exactly, so the lid is too, and the
 /// pocket becomes material: a valid closed solid of the whole box's volume, 40 · 40 · 20 = 32000.
-/// History (§6.5): the box's six outer faces kept, the pocket's four walls and floor gone (inside
+/// History: the box's six outer faces kept, the pocket's four walls and floor gone (inside
 /// the material), the fill's faces generated; every rim piece glued to a fill edge and from its
 /// rim edge, the fill's boundary edges and the rim pieces one to one.
 ///
@@ -556,7 +558,7 @@ fn sheet_boundary(made: &FillBody, tolerance: f64) -> usize {
 /// every control point of its faces at z = 20 to rounding (a surface lies in the hull of its
 /// control points, positive weights).
 ///
-/// Shaped and edited (design §4.3): at 4 spans, one free point of the start lifted 1 mm and the
+/// Shaped and edited: at 4 spans, one free point of the start lifted 1 mm and the
 /// cage filled on with Join ([`fill_on`]) gives a closed solid whose volume is larger than the
 /// box's (the lid's basis functions are not negative, so lifting a point moves no part of the lid
 /// down and the part over that point up). Then a square in the cage's middle split and the sides'
@@ -564,7 +566,7 @@ fn sheet_boundary(made: &FillBody, tolerance: f64) -> usize {
 /// finite start point per cage point, and `start + (absolute − start)` gives each absolute point
 /// back within the two roundings of that sum: with `d = fl(x − s)`, `fl(s + d) − x` is at most
 /// `u|x − s| + u(|x| + u|x − s|) ≤ 2u(|x − s| + |x|)`, `u` the unit roundoff. Shaped and edited
-/// at G0 and at G1, where each side has a thin band (thin continuity band design B5): its lines lie
+/// at G0 and at G1, where each side has a thin band: its lines lie
 /// on the cage the sheet is built from (`banded`, more points) and never on the cage saved (the
 /// cage given, point for point), and the edited cage is closed under the rule with those bands
 /// ([`FillStart::run_bands`]), as the attachment closes it.
@@ -736,23 +738,23 @@ fn a_lid_on_a_pocket_rim_fills_the_pocket_solid() {
     }
 }
 
-/// F3 (c = 0), beside its rim and refused joined: a plate 40 × 40 × 5, its top at z = 0, with a
+/// No corner, beside its rim and refused joined: a plate 40 × 40 × 5, its top at z = 0, with a
 /// round hole of radius 10 drilled through it. The hole's top rim is an O-grid: five charts, four
 /// star points of valence 3, one closed run. The 2 spans asked are raised to 3, the ring rule's
 /// least for the O-grid (`atlas_layout` notes: a line one square in from the centre is read `n + 2`
 /// lines apart across it, and a cubic's knots span 4). Each split point is at a quarter of the rim,
 /// a smooth kink, its λ the mean speed of its way to the opening's middle (`atlas_layout`'s notes,
-/// λ across the opening; design §4.2, rev 4.5): the middle is the mean of the four split points,
+/// λ across the opening): the middle is the mean of the four split points,
 /// the circle's centre, 10 from each, over the 1.5 regions × 3 spans of the column to it,
-/// `10 / 4.5`. (Before rev 4.5 it was the along speed, a quarter of the circumference over 3 spans,
+/// `10 / 4.5`. (Not the along speed, a quarter of the circumference over 3 spans,
 /// `2π·10/12 = 5.24`: a cell more than twice as deep as the hole has room for across.)
 ///
-/// Join off (§6.1): a sheet of its own; the target is not changed (nor split); every face of the
+/// Join off: a sheet of its own; the target is not changed (nor split); every face of the
 /// sheet is generated, every edge new; its open edges lie on the rim: at eighths of each, the point
 /// is on the circle of radius 10 at z = 0 to rounding, the strips' first row being the rim's own
-/// record (§6.1, §10). Join on: the hole is open below, so the lid bounds no space with the plate
+/// record. Join on: the hole is open below, so the lid bounds no space with the plate
 /// and the stitch glues nothing to the solid's edges: refused, naming the rim's edge, with the tip
-/// to set Join off (R9, D3); the target is not changed.
+/// to set Join off; the target is not changed.
 #[test]
 fn a_round_hole_fills_as_an_o_grid_beside_its_rim_and_is_refused_joined() {
     crate::test_corpus::rig_fixes();
@@ -822,8 +824,8 @@ fn a_round_hole_fills_as_an_o_grid_beside_its_rim_and_is_refused_joined() {
 }
 
 /// A window cut in a curved face: `base` less `tool`, the face of `base` that holds the window's
-/// rim (the first whose surface passes `is_base`) copied out as a sheet of its own (offset 0, as the
-/// owner's handle's Body4), and the window's rim on it: the sheet's edges whose vertices pass
+/// rim (the first whose surface passes `is_base`) copied out as a sheet of its own (offset 0), and
+/// the window's rim on it: the sheet's edges whose vertices pass
 /// `keep`.
 fn window_sheet(
     base: Body,
@@ -1086,16 +1088,15 @@ fn changes_order(
     }
 }
 
-/// Windows in curved faces filled at G1 and at G2, each joined to its face copied out as a sheet
-/// (the owner's handle, reduced). Each rim is one smooth loop, so each fill is an O-grid, its
+/// Windows in curved faces filled at G1 and at G2, each joined to its face copied out as a sheet.
+/// Each rim is one smooth loop, so each fill is an O-grid, its
 /// neighbour's field sampled or analytic. The windows:
 /// - a cylinder of radius `R = 25` about z, cut by a round bar across it (radius 25 about y = 30,
 ///   z = 110; its seams off the cylinder, so the rim is one closed edge with one vertex);
 /// - the same cylinder cut by a long bar: a stadium of half-circles of radius 25 about z = 60 and
-///   z = 160 (a window 150 long, as the owner's);
+///   z = 160 (a window 150 long);
 /// - the same cylinder cut by a pointed bar: a lens of two arcs of radius 125 about y = 30 ± 100,
-///   z = 110, its tips at z = 35 and 185 off the cylinder, so the window ends in narrow turns (the
-///   owner's tips);
+///   z = 110, its tips at z = 35 and 185 off the cylinder, so the window ends in narrow turns;
 /// - a sphere of radius 40 cut by a cylinder of radius 20 about z: a cap;
 /// - a torus of radii 40 and 15 cut on its outside by a bar of radius 10 along the bisector of x
 ///   and y.
@@ -1109,18 +1110,20 @@ fn changes_order(
 /// sheet that continues the face across it stays near the face's radius, while one that does not
 /// stands out by a good part of it or more. A tenth leaves room for a fill that only approximates
 /// the face (a T-spline cage, its interior from the start's energy, not the face's own surface).
-/// Before rev 4.5 (design §4.2) the G1 fills stood out by 0.59, 2.94, 1.61, 2.07 and 0.67 of
+/// Before the start took both into account, the G1 fills stood out by 0.59, 2.94, 1.61, 2.07 and
+/// 0.67 of
 /// their sagittas (round, long and pointed windows, cap, torus) and the G2 fills of the long and
 /// pointed windows and the cap by 0.26, 0.41 and 0.34: the split points' first cells as deep across
 /// as the rim's spans are long, and at G1 the start's rows straight along the face's tangent plane
-/// (`atlas_layout`'s notes, λ across the opening; `start_pass_two`). Now each lies within 0.05 of
+/// (`atlas_layout`'s notes, λ across the opening; `start_pass_two`). With them each lies within
+/// 0.05 of
 /// its sagitta. The points are the faces' own at a 13 × 13 grid of each: a sample, so the farthest
 /// point measured is at most the sheet's.
 ///
 /// Before the sampled field's stations sat at their knots' Greville abscissae, the first window
 /// at G1 met the cylinder at 13.2° (the field rang near the rim's one vertex).
 ///
-/// **The band** (thin continuity band design B5): at G1 every side has a thin band of half its
+/// **The band**: at G1 every side has a thin band of half its
 /// first cell, reported with a width from the side to its inner edge and a tightest radius, and
 /// the spans are 4 so the stars stand clear of its lines (the module notes, step 4); at G2 the
 /// side is Spread, no band, the spans the ring rule's 3. With the band the windows stand out
@@ -1215,73 +1218,90 @@ fn assert_free_as_attached(rim: &FillRim<'_>, cage: &TSpline, locked: &[bool]) -
     free
 }
 
-/// The owner's handle (`Handle.sc`): a cylinder of radius `R = 25` about z, 220 high, cut by a
-/// quadrilateral bar across x (in the plane x = 0: from `(y, z) = (30, 210)` to the window's top
-/// corner `A = (3.461, 205.431)`, down `y = 3.461` to its bottom corner `B = (3.461, 23.099)`,
-/// to `(30.627, 15.686)` and back; 60 long) and by a bar whose side is the sketch's cubic through
-/// `A`, `(−6.056, 110.585)` and `B` (two Bézier pieces, as the design's STEP export writes them;
-/// 120 long), its side face copied out as a sheet of its own (offset 0). The window has four real
-/// corners, at `A` and `B` on each side; its sides are curves that dip to `y = −6.06` at mid
-/// height, so the side at x > 0 crosses the cylinder's seam (x = 25) twice, and its top edge
-/// has a vertex in its middle (x = 0): seven edges. The rim is run from its corner at `A`, x < 0,
-/// down the side at x < 0, as the owner's fill runs (that side its T0, the top edge its S0).
-fn handle_window() -> (Body, Vec<(usize, bool)>) {
-    let at = |y: f64, z: f64, x: f64| [x, y, z];
-    let line = |a: [f64; 3], b: [f64; 3]| Profile::Line { start: a, end: b };
-    let (a, b) = (
-        (3.4610806766585007, 205.4305223409819),
-        (3.4610806766561133, 23.098999762431077),
-    );
-    let low = (30.627306819748465, 15.6860644039905);
-    let x = -30.0;
+/// How deep below the tube's top [`cornered_window`]'s corners lie, over the tube's radius: its
+/// corners are at `y = R / 5`.
+const CORNER_DEPTH: f64 = 0.8;
+
+/// A window with four real corners in the side of a cylinder of radius `r` about z, `7 r` high: cut
+/// by a bar across x, a quadrilateral whose near side runs along `y = r / 5` from the window's top
+/// corner `A = (r / 5, 6 r)` to its bottom corner `B = (r / 5, r)` and whose top and bottom sides
+/// slope away from the window, and by a second bar whose near side is one cubic from `A` to `B`
+/// that dips past the axis (its two middle control points at `y = -2 r / 5`, so it reaches `y = -r
+/// / 4` at mid height). The tube's side face is copied out as a sheet of its own (offset 0). The
+/// long sides are curves that cross to `y < 0`, so the one at x > 0 crosses the cylinder's seam (y
+/// = 0) twice. The rim is run from its corner at `A`, x < 0, down the side at x < 0 (that side its
+/// T0, the top edge its S0).
+fn cornered_window(r: f64) -> (Body, Vec<(usize, bool)>) {
+    let line = |x: f64, a: [f64; 2], b: [f64; 2]| Profile::Line {
+        start: [x, a[0] * r, a[1] * r],
+        end: [x, b[0] * r, b[1] * r],
+    };
+    let (a, b) = ([0.2, 6.0], [0.2, 1.0]);
+    let (top, low) = ([1.2, 6.2], [1.2, 0.7]);
+    let x = -1.2 * r;
     let quad = [
-        line(at(30.0, 210.0, x), at(a.0, a.1, x)),
-        line(at(a.0, a.1, x), at(b.0, b.1, x)),
-        line(at(b.0, b.1, x), at(low.0, low.1, x)),
-        line(at(low.0, low.1, x), at(30.0, 210.0, x)),
+        line(x, top, a),
+        line(x, a, b),
+        line(x, b, low),
+        line(x, low, top),
     ];
-    let bar = extrude(&quad, [1.0, 0.0, 0.0], 60.0, 0.0, DraftCorner::Round, true).unwrap();
-    let side = [
-        (a.0, a.1),
-        (-1.4294227665111547, 173.80812783970305),
-        (-6.319926209680809, 142.1857333384242),
-        (-6.056049501199588, 110.58485876623703),
-        (-5.812436407904965, 81.4106779540878),
-        (-1.1756778656244258, 52.25483885825943),
-        (b.0, b.1),
-    ];
-    let x = -60.0;
-    let end = 1.9232080189902803;
+    let bar = extrude(
+        &quad,
+        [1.0, 0.0, 0.0],
+        2.4 * r,
+        0.0,
+        DraftCorner::Round,
+        true,
+    )
+    .unwrap();
+    let x = -2.0 * r;
+    let (back, front) = ([1.5, 5.5], [1.5, 1.5]);
     let wall = [
-        line(at(40.0, 200.0, x), at(a.0, a.1, x)),
+        line(x, back, a),
         Profile::Nurbs {
             degree: 3,
-            points: side.iter().map(|&(y, z)| [x, y, z, 1.0]).collect(),
-            knots: [0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, end, end, end, end].to_vec(),
+            points: [a, [-0.4, 4.4], [-0.4, 2.6], b]
+                .iter()
+                .map(|&[y, z]| [x, y * r, z * r, 1.0])
+                .collect(),
+            knots: [0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0].to_vec(),
         },
-        line(at(b.0, b.1, x), at(40.0, 30.0, x)),
-        line(at(40.0, 30.0, x), at(40.0, 200.0, x)),
+        line(x, b, front),
+        line(x, front, back),
     ];
-    let cut = extrude(&wall, [1.0, 0.0, 0.0], 120.0, 0.0, DraftCorner::Round, true).unwrap();
-    let tube = make_cylinder([0.0; 3], 25.0, 220.0).unwrap();
+    let cut = extrude(
+        &wall,
+        [1.0, 0.0, 0.0],
+        4.0 * r,
+        0.0,
+        DraftCorner::Round,
+        true,
+    )
+    .unwrap();
+    let tube = make_cylinder([0.0; 3], r, 7.0 * r).unwrap();
     let barred = boolean(tube, bar, BooleanOp::Subtract).unwrap().unwrap();
     let (sheet, chain) = window_sheet(
         barred,
         cut,
         &|s: &Surface| matches!(s, Surface::Cylinder { .. }),
-        &|p: [f64; 3]| p[2] > 12.0 && p[2] < 215.0,
+        &|p: [f64; 3]| p[2] > 0.1 * r && p[2] < 6.9 * r,
     );
     // from the side at x < 0, run down from `A`
     let rec = sheet.to_record().unwrap().0;
     let point = |v: u32| rec.vertices[v as usize].point;
     let k = chain
         .iter()
-        .position(|&(e, _)| rec.edges[e].vertices.iter().all(|&v| point(v)[0] < -20.0))
+        .position(|&(e, _)| {
+            rec.edges[e]
+                .vertices
+                .iter()
+                .all(|&v| point(v)[0] < -0.8 * r)
+        })
         .unwrap();
     let mut chain: Vec<(usize, bool)> = chain[k..].iter().chain(&chain[..k]).copied().collect();
     let (e, forward) = chain[0];
     let [v0, v1] = rec.edges[e].vertices;
-    if point(if forward { v0 } else { v1 })[2] < 100.0 {
+    if point(if forward { v0 } else { v1 })[2] < 3.5 * r {
         chain = std::iter::once(chain[0])
             .chain(chain[1..].iter().rev().copied())
             .map(|(e, f)| (e, !f))
@@ -1290,39 +1310,43 @@ fn handle_window() -> (Body, Vec<(usize, bool)>) {
     (sheet, chain)
 }
 
-/// Splits of a shaped Tangent fill keep its free points and its shape (the owner's handle with
-/// four real corners, [`handle_window`]; design §4.3, the rebase), filled at G1 with Join on at 3
-/// spans, one chart. Each side attaches thin at G1, so it locks only its frame and edge rows; pass
-/// 2's G2 rows (`start_pass_two`) only seed the start, and the start's free points must be the
-/// attachment's. Before, the start took the G2 rows' locks (the first inner rows too): every
-/// column of the cage was held once each side had its own first inner column (here at 3 spans;
-/// on the owner's 2 spans after the split), so a rebase found no free point, kept no offset, and
-/// the sheet became the start: the shaping lost, and at each build the rim's rows were fitted
-/// again round a start every point of which was held, sweeping the sheet far off the cylinder
-/// (the owner's 66 points, all held).
+/// Splits of a shaped Tangent fill keep its free points and its shape: the four-cornered
+/// [`cornered_window`] filled at G1 with Join on at 3 spans, one chart, at two sizes. Each side
+/// attaches thin at G1, so it locks only its frame and edge rows; pass 2's G2 rows
+/// (`start_pass_two`) only seed the start, and the start's free points must be the attachment's. A
+/// start that takes the G2 rows' locks (the first inner rows too) holds every column of the cage
+/// once each side has its own first inner column (here at 3 spans): a rebase then finds no free
+/// point, keeps no offset, and the sheet becomes the start: the shaping lost, and at each build the
+/// rim's rows fitted again round a start every point of which is held.
 ///
-/// Unshaped and shaped (every free point moved 2 sideways, along x), each split as the app does
-/// it: the saved cage's squares split, closed under the sides' banded rule, the start solved on
-/// it and each free point rebuilt as `start + (absolute − start)`, then filled on again. At each
+/// Unshaped and shaped (every free point moved `2 r / 25` sideways, along x), each split as the app
+/// does it: the saved cage's squares split, closed under the sides' banded rule, the start solved
+/// on it and each free point rebuilt as `start + (absolute − start)`, then filled on again. At each
 /// step the free points are the attachment's, and there are some. Each free point comes back
 /// within the two roundings of that sum (`2u(|x − s| + |x|)`, as
 /// [`a_lid_on_a_pocket_rim_fills_the_pocket_solid`] derives it). The splits:
 /// - the corner square split lengthwise, after which a build again of the saved cage gives it back
 ///   within the same bound (the locked rows a fit of the same free points), and unshaped, the
-///   fill still continues the face: no sampled point farther from the axis than `R + s/10`, `s =
-///   R − 3.461 = 21.54` the window's depth below the face's top across its corners, as
+///   fill still continues the face: no sampled point farther from the axis than `r + s/10`, `s =
+///   4 r / 5` the window's depth below the face's top across its corners, as
 ///   [`fills_of_windows_in_curved_faces_continue_the_faces`] bounds it;
-/// - the owner's sequence, on the shaped fill: every span along s halved (each column of squares
-///   split lengthwise), then each of the 18 squares split crosswise and, apart, lengthwise (which
-///   way a lone square's cut runs follows its sides' lengths on the cage, so either may be the
-///   line t = 2.5). Before, a square of the row beside T1 cut at t = 2.5 (the owner's four inner
-///   squares, split crosswise) failed with "record: knot multiplicity": that line is the end of a
-///   stretch of the top side S0, whose vertex at x = 0 lands a rounding off t = 1.5, and the
-///   vertex's fade of one span ended a rounding short of 2.5 (the kernel's `fade_ends`).
+/// - on the shaped fill: every span along s halved (each column of squares split lengthwise), then
+///   each of the 18 squares split crosswise and, apart, lengthwise (which way a lone square's cut
+///   runs follows its sides' lengths on the cage, so either may be the line t = 2.5). Such a line
+///   is the end of a stretch of the top side S0, whose vertex at x = 0 lands a rounding off t =
+///   1.5; the vertex's fade of one span then ends a rounding short of 2.5, and left there it gave
+///   the record a knot of too many copies ("knot multiplicity"; the kernel's `fade_ends`).
 #[test]
 fn a_split_of_a_shaped_tangent_fill_keeps_its_free_points_and_shape() {
     crate::test_corpus::rig_fixes();
-    let (sheet, chain) = handle_window();
+    for radius in [8.0, 30.0] {
+        splits_keep_a_shaped_fill(radius);
+    }
+}
+
+/// [`a_split_of_a_shaped_tangent_fill_keeps_its_free_points_and_shape`] on a tube of `radius`.
+fn splits_keep_a_shaped_fill(radius: f64) {
+    let (sheet, chain) = cornered_window(radius);
     assert_eq!(
         chain.len(),
         7,
@@ -1396,7 +1420,7 @@ fn a_split_of_a_shaped_tangent_fill_keeps_its_free_points_and_shape() {
         if shaped {
             for (p, role) in points.iter_mut().zip(&roles) {
                 if *role == Role::Free {
-                    p.x += 2.0;
+                    p.x += 0.08 * radius;
                 }
             }
         }
@@ -1434,16 +1458,16 @@ fn a_split_of_a_shaped_tangent_fill_keeps_its_free_points_and_shape() {
                     }
                 }
             }
-            let depth = 25.0 - 3.4610806766585007;
+            let depth = CORNER_DEPTH * radius;
             assert!(
-                farthest <= 25.0 + depth / 10.0,
+                farthest <= radius + depth / 10.0,
                 "after the split the fill reaches {farthest} from the axis"
             );
         }
         if !shaped {
             continue;
         }
-        // the owner's sequence on the shaped fill: every span along s halved, a column of squares
+        // on the shaped fill: every span along s halved, a column of squares
         // at a time, then each square split either way
         let mut halved = saved;
         for s in [0.5, 1.5, 2.5] {
@@ -1465,10 +1489,10 @@ fn a_split_of_a_shaped_tangent_fill_keeps_its_free_points_and_shape() {
     }
 }
 
-/// F1 (c = 3), joined onto a sheet and then closed (F35's second case, D16): the tube of an
+/// Three corners, joined onto a sheet and then closed: the tube of an
 /// equilateral triangle of side 20 (its walls a sheet, open at both ends). Its top rim is a fan of
 /// three kites round a star point of valence 3, each side split at its middle, a smooth kink: its λ
-/// the mean speed of its way to the opening's middle (rev 4.5), the centroid, `10/√3` from each
+/// the mean speed of its way to the opening's middle, the centroid, `10/√3` from each
 /// side's middle, over the one region (2 spans) to the star point: `5/√3` (the along speed, 10/2,
 /// before). Joined:
 /// every break of the fill's sides becomes a vertex of the rim, each side's middle among them, so
@@ -1583,7 +1607,7 @@ fn assert_closes(made: &FillBody, body: &Body, picked: &[usize], want: f64) {
 
 /// The fill's sheet covers its planar opening once: its area is the opening's. A sheet that folds
 /// over itself in the plane covers some of it twice and has more (check #5 reads only the nets,
-/// and a fold can stay below it). Its faces meet the rims exactly (G0, design §10), so in exact
+/// and a fold can stay below it). Its faces meet the rims exactly (G0), so in exact
 /// arithmetic the two areas are equal; the kernel's area is asked to a relative accuracy of 1e-9,
 /// and the bound allows ten times that for the sum over the faces.
 fn assert_covers(made: &FillBody, tolerance: f64, opening: f64) {
@@ -1624,7 +1648,7 @@ fn ends_on(layout: &Layout, l: usize) -> (usize, usize) {
     (on.len(), on.iter().filter(|p| p.vertex.is_some()).count())
 }
 
-/// F4 and F22 (design §3.3, one hole: the ring), joined: an island standing in a pocket up to the
+/// One hole, the ring, joined: an island standing in a pocket up to the
 /// top ([`pocket_round`]). The pocket's rim and the island's outline, picked together, are a rim
 /// and its hole ([`rim_loops`]: the rim the larger), and the fill between them, joined, makes the
 /// pocket round the island material: a valid closed solid of the whole box's volume, 40 · 40 · 20
@@ -1632,8 +1656,7 @@ fn ends_on(layout: &Layout, l: usize) -> (usize, usize) {
 /// one closed run. Every seam column has a kink at both ends, so the 2 spans asked are raised
 /// until both inner points fit (`atlas_layout` notes, The room: `n ≥ (U_a + U_b + L) / L`, a
 /// corner's `U` its along arc per span times `n`, a smooth end's at most the chord `L`).
-///
-/// F4: a round island of radius 5 about the pocket's middle, its outline two half circles from
+/// A round island of radius 5 about the pocket's middle, its outline two half circles from
 /// 45°. k = max(4, 4, 1) = 4 regions. At a pocket corner `U` = 20 (a side of 20 per region side),
 /// at the island `U` = 5π/2 ≈ 7.85 (a quarter circle per region side, smooth), the chord from the
 /// corner to the island `L` = 10√2 − 5 ≈ 9.14: `n ≥ 4.05`, so 5 spans, `5 · 4 = 20` squares round. The ring's start pair is a
@@ -1641,8 +1664,7 @@ fn ends_on(layout: &Layout, l: usize) -> (usize, usize) {
 /// slots are the rim's corners' quarters, and the island's four ends fall at 45°, 135°, 225° and
 /// 315°: its two vertices and two placed by count halfway between them, where the join cuts the
 /// island's edges. Every seam runs from a corner straight towards the middle: four trapezoids.
-///
-/// F22: a hexagonal island (circumradius 6, a vertex at 0°): `m_in = 6 > m_out = 4`, so k = 6.
+/// A hexagonal island (circumradius 6, a vertex at 0°): `m_in = 6 > m_out = 4`, so k = 6.
 /// Every hexagon corner is a seam end (the opening turns 240° there, a corner of the island,
 /// `rim_turn::hole_corner`), and the rim gets two extra ends, placed by count on two of its sides
 /// where the hexagon's fractions put them; its four corners are the other four. Each sheet covers
@@ -1724,7 +1746,7 @@ fn a_pocket_round_an_island_fills_as_a_ring() {
     }
 }
 
-/// F21 (design §3.3, more holes: two pieces), joined: a box 60 × 60 × 20 with a round pocket of
+/// More holes, two pieces, joined: a box 60 × 60 × 20 with a round pocket of
 /// radius 25 and depth 10 from its top about (30, 30), and four round islands of radius 3 standing
 /// in it up to the top, 12 from its middle along x and y (each outline two half circles). The
 /// pocket's rim and the four outlines are a rim and h = 4 holes; the seams O–H1, …, H4–O (the
@@ -1743,8 +1765,8 @@ fn a_pocket_round_an_island_fills_as_a_ring() {
 /// Not asserted (a known limit, `atlas_layout` notes): the sheet's area against the opening's. A
 /// ten-sided piece's cut lands on a small island, whose first cells there are about 1:10, and the
 /// start shears them: the sheet overlaps itself by 0.26% here, though the result passes the solid
-/// proof and the B-rep check. Under discussion with the owner: fans up to 10 for pieces, so none
-/// is cut, or `λ` at the fans' middles from the plan's column speed (which changes F1's layouts).
+/// proof and the B-rep check. Fans up to 10 for pieces, so none is cut, or `λ` at the fans' middles
+/// from the plan's column speed (which changes the plain fans too) would end it.
 #[test]
 fn four_islands_in_a_round_pocket_fill_as_two_pieces() {
     crate::test_corpus::rig_fixes();
@@ -1792,7 +1814,7 @@ fn four_islands_in_a_round_pocket_fill_as_two_pieces() {
     assert_closes(&made, &body, &picked, 72000.0);
 }
 
-/// F20 and F37 (design §2.1, R10): loops picked together are an opening with holes only where the
+/// Loops picked together are an opening with holes only where the
 /// kernel's nesting shows it, seen along the rim's vector area: every two outlines apart, each hole
 /// held by the rim's outline and by no other's.
 /// - Two round holes far apart in a plate 60 × 30 × 5, their top rims picked together: neither
@@ -1969,7 +1991,7 @@ fn mark(body: &Body, chain: &[(usize, bool)], p: [f64; 3], class: Class) -> RimM
     }
 }
 
-/// The owner's window (a smooth rounded rectangle in a cylinder, filled as an O-grid of four star
+/// A window (a smooth rounded rectangle in a cylinder, filled as an O-grid of four star
 /// points placed by arc length) with corners marked at its four bends, filled at G1 and joined:
 /// each mark, where the rim runs on smoothly, is a turn of the grid (the module notes, step 2), so
 /// the O-grid's four split points are on the marks, a star point inside each bend. The window:
@@ -1985,8 +2007,9 @@ fn mark(body: &Body, chain: &[(usize, bool)], p: [f64; 3], class: Class) -> RimM
 /// valid (no flat corner: test #1 failed on all four corner faces when the bends were made region
 /// corners). The four stars, one in each bend's quarter, are mirror images across x = 0 at
 /// rounding (the window's record is mirror-symmetric across x: the boolean builds its two halves
-/// alike, measured 7·10⁻¹² here) and across z = 110 within 0.05, the user's scale on a window 100
-/// long: the record is mirror-symmetric across z only to the fits of its intersection curves
+/// alike, measured 7·10⁻¹² here) and across z = 110 within 0.05, the scale a person sees on a
+/// window 100 long: the record is mirror-symmetric across z only to the fits of its intersection
+/// curves
 /// (measured 0.010 here, 4·10⁻⁴ already in the start).
 ///
 /// The marks' refusals ride on it: a mark on an edge of the cylinder off the rim, and two marks on
@@ -2157,7 +2180,7 @@ fn corners_marked_where_a_window_runs_on_smoothly_turn_its_o_grid() {
     );
 }
 
-/// Marks that make a layout (design §9.1 `corners`). At vertices: a regular hexagon of radius 10
+/// Marks that make a layout. At vertices: a regular hexagon of radius 10
 /// (six corners of 120°, a fan of six round a star of valence 6) with its vertices at (±10, 0)
 /// marked straight has four corners, one chart and no star point, on its own loop (no cut).
 ///
@@ -2166,7 +2189,7 @@ fn corners_marked_where_a_window_runs_on_smoothly_turn_its_o_grid() {
 /// along y = 16, and a straight mark a third along the pocket's side from (10, 10) to (30, 10).
 /// A corner marked where the island runs on straight is a turn of the grid (the module notes, step
 /// 2), which a ring takes as an end, as it takes a corner: two region corners of 90° there (every
-/// ring point has r = 2, design §3.3), not a flat one. Unmarked, the
+/// ring point has r = 2), not a flat one. Unmarked, the
 /// island's four corners are its ends and the ring has four regions; marked, the corner mark cuts
 /// its side on the copy the fill is laid out on (the island five links, the pocket's rim its own
 /// four: the straight mark cuts nothing) and is a fifth end on its vertex, so the ring has five
@@ -2264,3 +2287,5 @@ fn marks_on_a_rim_are_loop_vertices_of_their_class() {
         }
     }
 }
+
+mod probe;

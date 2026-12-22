@@ -1,4 +1,4 @@
-//! Cage point weights changed (T-spline Surface, editable weights; design Part 2, W2 and W4): the
+//! Cage point weights changed : the
 //! picked points' weights scaled by one factor or set, the hidden frame points taking their share
 //! so the sheet's edge follows its edge points ([`TSpline::weighted_by`]), and the exact safe range
 //! of the factor ([`TSpline::weight_range`]).
@@ -10,7 +10,7 @@
 //! one row in from the edge lowers the frame weight beyond it (`b < 0`), and as a frame weight
 //! nears 0 its place, `B_xyz / w`, runs off far from the cage.
 //!
-//! **The weights' range** ([`MIN_WEIGHT`] to [`MAX_WEIGHT`], 1/8 to 8; the owner's choice). Every
+//! **The weights' range** ([`MIN_WEIGHT`] to [`MAX_WEIGHT`], 1/8 to 8). Every
 //! weight a change gives, the picked points' and the frame points' after their share, must lie in
 //! it; one that would not is refused, naming the point (a frame point by the edge point whose share
 //! moved it, the user never seeing frame points). Weights the change leaves alone are not checked.

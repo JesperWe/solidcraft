@@ -187,8 +187,8 @@ impl TSpline {
     /// is a sheet side. Each end of a knot vector repeats its outermost line `(p+1)/2` more
     /// times, as rays that leave the mesh do; that is the tensor's whole space only where the
     /// side has its frame. A side with no frame lines is one to be joined: the functions there
-    /// read on into the neighbour, which is part of the tensor form (the extended chart of step 2
-    /// design §4.1, milestone M1), so such a T-spline has none of its own, and an atlas has none.
+    /// read on into the neighbour, which is part of the tensor form (the extended chart), so such a
+    /// T-spline has none of its own, and an atlas has none.
     pub fn to_tensor(&self) -> SplineResult<Tensor> {
         if self.atlas.is_some() {
             return Err(SplineError::Unsupported(

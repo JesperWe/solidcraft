@@ -1,5 +1,4 @@
-//! Star points in an atlas (T-spline Surface, step 2 design §2.1, §3.1, §3.3, §4.1–§4.4, §6.1,
-//! §6.2, §8.1; milestone M2b): which squares are star squares, rule (Z) checked on the extended
+//! Star points in an atlas: which squares are star squares, rule (Z) checked on the extended
 //! charts, the star faces built by [`super::star`] from the cage points the atlas holds, the sheet's
 //! faces with them, the rings and clusters that edits keep whole, and the n-gon start.
 //!
@@ -25,9 +24,9 @@
 //! read in different charts agree, whatever the turns between them, and [`super::star::build`]
 //! checks that every two rings agree on the squares beside their edge.
 //!
-//! # Rule (Z) (design §3.3)
+//! # Rule (Z)
 //!
-//! Checked on the functions, as the design states it: on every chart's extended chart, every
+//! Checked on the functions: on every chart's extended chart, every
 //! blending function whose support meets a star square `Q` in an area must there be the uniform
 //! cubic B-spline of the star point's one spacing `d`. A cubic's piece on its knot interval
 //! `[k_m, k_(m+1)]` depends on the knots `k_(m−2) … k_(m+3)` that the function has, so `Q` must be
@@ -42,14 +41,14 @@
 //!
 //! # Linear cages
 //!
-//! A linear cage has star points but no star squares, (Z), rings or clusters (design §3.3). On its
+//! A linear cage has star points but no star squares, (Z), rings or clusters. On its
 //! extended chart a stand-in anchored in the missing quadrant has the knots `(−2, −1, 0) d` each way,
 //! so its support `[−2d, 0]²` meets the chart in no area, and every other stand-in's lies farther
 //! off: the chart's own surface there is the T-spline's, bilinear on each unsplit square (the face
 //! `star::build_linear` makes) and right on split ones too. So its charts are whole tensor faces, as
 //! charts without star points are, and a split next to a star point is a plain split.
 //!
-//! # Faces (design §4.1, §4.3)
+//! # Faces
 //!
 //! A chart's domain less its star squares is cut into core rectangles: columns between the star
 //! squares' sides along `s`, each from the star squares under it to those above it, neighbours with
@@ -64,20 +63,20 @@
 //! their rounding of each other (`|v̂₁ − v̂₂| ≤ (Σ e + γ₄ Σ |v|)(1 + γ₄)`, the values' bounds and the
 //! map's roundings) are one point with one key. Each side that is one piece takes its curve as the
 //! net's boundary row, a broken side its iso-curve segments, side by side ([`SideCut::Boundary`]):
-//! two star faces across a spoke then share their curve bit for bit (design §4.3).
+//! two star faces across a spoke then share their curve bit for bit.
 //! Rounding floors are `None`, declared, as for the atlas's tensor faces: the
 //! star faces' coefficients carry their counted sizes ([`super::star::StarFace::bound`]), the core
 //! rectangles none yet. That no stand-in of an extended chart shapes a core rectangle (the `atlas`
 //! module notes) is checked on their supports before the rectangles are cut.
 //!
-//! # Rings and clusters (design §6.1, §6.2)
+//! # Rings and clusters
 //!
 //! A cage square is in a star point's rings when its middle lies within `3 d` of a place the star
 //! point has on its chart's extended chart, along both parameters. By (Z) the squares there are the
 //! 3 × 3 squares of spacing `d` in each sector, whose middles lie within `2.5 d`, and every other
 //! square's middle lies `3.5 d` or more away, so the test needs no tolerance. A cluster is the
 //! connected union of overlapping rings; a ring split splits every square within two rings (middles
-//! within `2 d`) of every star point of its cluster. D8's count of ring splits: a forced line at the
+//! within `2 d`) of every star point of its cluster. The count of ring splits: a forced line at the
 //! distance `x` from the star point clears the rings after the least `k ≥ 1` with `x ≥ 3d/2^k` or
 //! `x ∈ (d/2^k) ℤ` (to the rounding of `x`), each test with its own floor. The line is followed along
 //! its whole carried path: every chart the carry enters is read. A ring split adds at most
@@ -85,7 +84,7 @@
 //! anything changes. It leaves out carries and closure lines, so every edit that adds points
 //! checks the cage's real count after it, and that check is the one that decides.
 //!
-//! # The n-gon start (design §8.1)
+//! # The n-gon start
 //!
 //! A regular `n`-gon inscribed in the `w × h` ellipse round the origin, vertex 0 on `+y`. Chart `k`
 //! is the kite (centre, middle of side `k`, vertex `k + 1`, middle of side `k + 1`), `s` along the
@@ -125,7 +124,7 @@ const MAX_RING_SPLITS: usize = 1100;
 /// clusters): the sector's 2 × 2 squares become 4 × 4, `5² − 3² = 16` points, and where they meet
 /// the sheet's side their 2 new lines along each of its two sides there go on across the frame band,
 /// 2 points more per side: 20. (Spoke points are shared by two sectors, so this bounds them twice.)
-/// The carries and the closure's lines are not in it: D8's count is an early refusal, and every
+/// The carries and the closure's lines are not in it: the count is an early refusal, and every
 /// edit that adds points checks the cage's real count against [`MAX_POINTS`] after it.
 pub(super) const RING_SPLIT_POINTS: usize = 20;
 
@@ -138,7 +137,7 @@ pub struct StarPoint {
     pub valence: usize,
     /// The side `d` of its squares, in its first chart's parameters.
     pub spacing: f64,
-    /// Whether its tangent plane is certified (design §9, S16). `false` where the ring round it is
+    /// Whether its tangent plane is certified. `false` where the ring round it is
     /// degenerate: the surface is then G1 there only in its parameters.
     pub tangent_plane: bool,
 }
@@ -349,7 +348,7 @@ fn overlaps(a: [[f64; 2]; 2], b: [[f64; 2]; 2]) -> bool {
 /// The star points of a checked atlas (module notes): their squares, rule (Z) on every chart's
 /// extended chart, and their faces; a linear cage's star points only (module notes, Linear cages).
 /// Refused, naming the star point: a star square that is no unsplit square, a breach of (Z), and
-/// FP's own refusals (the weights, design §4.2).
+/// FP's own refusals (the weights).
 pub(super) fn build(
     degree: [usize; 2],
     charts: &[TMesh],
@@ -840,7 +839,7 @@ impl Atlas {
             .collect()
     }
 
-    /// D8 (design §6.2, module notes): the closure would carry a line of chart `chart` across
+    /// Ring splits (module notes): the closure would carry a line of chart `chart` across
     /// squares in a cluster, a row at `t = w` over `s ∈ range` (or a column, `row` false). `None`
     /// when it enters no star point's rings; else the cluster and the number of ring splits that
     /// clear the line, counted before anything changes. Refused when those splits would take the
@@ -1207,7 +1206,7 @@ pub(super) fn sheet_faces(atlas: &Atlas, count: usize) -> SplineResult<Vec<Sheet
 /// parameters) keyed as the sheet's own faces are (module notes, Faces), the star faces added after
 /// them: an attached sheet's strips, corner faces and core rectangles (the `attach` module's `run`
 /// notes). A face side on no cage line (a strip's cut at a chain vertex) lies on a line of its own,
-/// `(chart, direction, value)`, keyed after the sheet's line classes (design §4.4, rev 3 F). Each
+/// `(chart, direction, value)`, keyed after the sheet's line classes. Each
 /// face keeps its own cut and rounding; Bézier elements are not built on an atlas.
 pub(super) fn keyed_chart_faces(
     atlas: &Atlas,
@@ -1490,7 +1489,7 @@ fn keyed_face(
 }
 
 impl TSpline {
-    /// The star points (design §2.1): each interior chart corner where `n ≠ 4` charts meet, with
+    /// The star points: each interior chart corner where `n ≠ 4` charts meet, with
     /// its valence, its spacing and whether its tangent plane is certified. None on a plain
     /// T-spline.
     pub fn star_points(&self) -> Vec<StarPoint> {
@@ -1508,7 +1507,7 @@ impl TSpline {
         })
     }
 
-    /// What a result should say about its star points (design S16): one note per star point whose
+    /// What a result should say about its star points: one note per star point whose
     /// ring is degenerate, so it has no certified tangent plane.
     pub fn star_notes(&self) -> Vec<String> {
         self.star_points()
@@ -1542,7 +1541,7 @@ impl TSpline {
         self.atlas.as_deref().and_then(|a| a.star.surface.as_ref())
     }
 
-    /// The sides of the sheet (design §8.2's `net.sides`): every chart side not joined, chart by
+    /// The sides of the sheet (`net.sides` in the reply): every chart side not joined, chart by
     /// chart in the order S0, S1, T0, T1, each with the cage points on its edge row inside the
     /// domain, rising along it. A plain T-spline's four sides.
     pub fn sheet_sides(&self) -> Vec<SheetSide> {
@@ -1665,7 +1664,7 @@ impl TSpline {
         self.chart_points(c)?.get(v).copied()
     }
 
-    /// The n-gon start (design §8.1, module notes): `n` charts round one star point of valence
+    /// The n-gon start (module notes): `n` charts round one star point of valence
     /// `n`, each a kite of `spans × spans` unit squares, degree `degree` (3 or 1) both ways, inside
     /// the `size[0] × size[1]` ellipse round the origin with a vertex on `+y`, flat at `z = 0`.
     /// `n` from 3 to [`MAX_VALENCE`]: 4 is the regular corner of four kites, no star point. Refused:

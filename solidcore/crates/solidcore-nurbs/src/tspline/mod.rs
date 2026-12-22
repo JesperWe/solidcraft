@@ -22,7 +22,7 @@
 //! lines. A *sheet side* has `(p−1)/2` of them, `p` the degree across it, so its rays repeat the
 //! outermost line and the blending functions there end clamped (2003 §3). A side with none is a
 //! side the domain reaches: the side to be *joined* to another chart, whose lines the rays read
-//! on into (T-spline Surface, step 2 design §2.1, §3.1). On a T-spline of one chart made by
+//! on into. On a T-spline of one chart made by
 //! [`TSpline::with_frames`] such a side has no neighbour, so there its rays repeat that side's own
 //! line: above degree 1 the functions at such a side then do not sum to one, and the surface's
 //! denominator vanishes on the side itself. In an atlas the join gives the rays their knots (each
@@ -30,7 +30,7 @@
 //! side a sheet side; [`TSpline::with_frames`] takes the counts. The domain is the rectangle inside
 //! the frames: from line `f[S0]` to line `ns − 1 − f[S1]` along s, and the same along t. With
 //! `(p−1)/2` on every side every function computes the same numbers in the same order as before
-//! the counts were per side (design §2.3), so designs saved before keep their T-splines bit for
+//! the counts were per side, so designs saved before keep their T-splines bit for
 //! bit.
 //!
 //! # Atlases
@@ -169,7 +169,7 @@ impl Side {
     }
 }
 
-/// The frame lines of a sheet side, per side (S0, S1, T0, T1): `(p−1)/2` for the degree `p`
+/// The frame lines of a sheet side, per side: `(p−1)/2` for the degree `p`
 /// across it. A cage whose every side is a sheet side has these.
 pub fn sheet_frames(degree: [usize; 2]) -> [usize; 4] {
     let [hs, ht] = degree.map(|p| p.saturating_sub(1) / 2);

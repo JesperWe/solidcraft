@@ -83,7 +83,7 @@ pub fn chain_picked(body: &Body, at: &[Vec3]) -> Result<(Chain, Vec<usize>)> {
 }
 
 /// The open loop edge `edge` of `body` (the record's edge index, which is the display's) lies on
-/// (T-spline Surface step 3 design §9.2, the open-loop pick): when `edge` bounds one face (an edge
+/// (the open-loop pick): when `edge` bounds one face (an edge
 /// of a sheet's boundary, or of a hole in it), every edge that bounds one face and runs on from it,
 /// vertex by vertex, round to it again, `edge` first and then in order round the loop. `None` when
 /// `edge` bounds two faces or none, when the open edges at a vertex on the way branch (more than

@@ -6,8 +6,8 @@
 //! solidcore lays every T-spline sheet out as faces with their sides keyed sheet-wide
 //! (`solidcore_nurbs::tspline::sheet`: a plain sheet's tensor face or Bézier elements, an attached
 //! sheet's rectangles of its (s, t) domain, each with its exact clamped surface), and assembles any
-//! such list into one record one way (`solidcore_ops::tspline_sheet::sheet_record`, T-spline Surface
-//! step 2 design §4.4, shared with Fill): vertices by point key, edges by their two point keys and
+//! such list into one record one way (`solidcore_ops::tspline_sheet::sheet_record`, shared with
+//! Fill): vertices by point key, edges by their two point keys and
 //! their line, each edge's curve cut from the first face that meets it as that face says (a whole
 //! side's boundary row, a Bézier segment of the side's control points, or an iso-curve segment),
 //! and its pcurve on each face it bounds a straight line in that face's own parameters. Walking
@@ -217,9 +217,9 @@ pub(crate) fn sheet_body(faces: &[SheetFace]) -> Result<Body> {
     surface_body(&record)
 }
 
-/// The assemblies the keyed assembly (`solidcore_ops::tspline_sheet::sheet_record`) replaced, as they were before it (T-spline Surface step 2, M0):
-/// the tensor face, the Bézier faces and the rectangles of an attached sheet. Kept for the tests
-/// only, as the record old designs must keep, tolerance fields aside.
+/// The assemblies the keyed assembly (`solidcore_ops::tspline_sheet::sheet_record`) replaced, as they
+/// were before it: the tensor face, the Bézier faces and the rectangles of an attached sheet. Kept for
+/// the tests only, as the record old designs must keep, tolerance fields aside.
 #[cfg(test)]
 pub(crate) mod before_keys {
     use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -940,7 +940,7 @@ mod tests {
         assert!(native.check(solidcraft_smlib::CheckLevel::All).unwrap().is_valid());
     }
 
-    /// Old designs keep their records (T-spline Surface step 2, §4.4 and case S1): the one keyed
+    /// Old designs keep their records: the one keyed
     /// assembly gives, tolerance fields aside, the record of the assembly it replaced, kept as it
     /// was (`before_keys`), vertex, edge and face order and every curve and pcurve included. Cages:
     /// flat, rational with uneven knots, split once, split at a corner (lines carried across two
@@ -973,7 +973,7 @@ mod tests {
         assert_eq!(masked(now.record()), masked(before_keys::rectangle_sheet(&faces).unwrap().record()));
     }
 
-    /// Edge tolerances are the derived floors (design §4.3): on a sheet with T-points (a split
+    /// Edge tolerances are the derived floors: on a sheet with T-points (a split
     /// cage's Bézier elements) every edge carries its floor from solidcore raised to the sheet's
     /// working tolerance, every vertex the largest of its edges', and the body the working
     /// tolerance; every floor is counted, and a shared edge's is positive. The same sheet moved

@@ -1,6 +1,6 @@
-//! A layout's atlas (T-spline Surface, step 3 design §3.4): the charts, joins and runs a
-//! [`Layout`] becomes, with every run's stops and kinks, so the sheet is an atlas [`TSpline`] (step
-//! 2 design §2) the start and the attachments work on.
+//! A layout's atlas: the charts, joins and runs a
+//! [`Layout`] becomes, with every run's stops and kinks, so the sheet is an atlas [`TSpline`] the
+//! start and the attachments work on.
 //!
 //! # Input and output
 //!
@@ -8,10 +8,10 @@
 //! charts as [`TSpline::from_charts`] takes them, chart `k` the layout's region `k`, each `n × n`
 //! unit squares (knot values `0 … n`, one spacing `d = 1`), its frame lines (`(p − 1)/2`, at `−1`
 //! and `n + 1`) on the sides that lie on a loop; a join for every interior region side; and for
-//! each run of each loop (an opening's rim and its holes, design §3.3; arc lengths and places
+//! each run of each loop (an opening's rim and its holes; arc lengths and places
 //! measured on the run's own loop):
 //! - a part of it (a chart and its side), from which [`TSpline::sheet_run`] reads the whole run;
-//! - its **stops** (design §5.4): each split point on a loop vertex as the corner of the chart
+//! - its **stops**: each split point on a loop vertex as the corner of the chart
 //!   whose part starts there (`StopPin::Corner`), each passed reflex vertex pinned to the nearest
 //!   chart line across its part (`StopPin::Line`), and a closed run's anchor, its first point;
 //! - its **kinks**: every split point, a closed run's anchor and every passed reflex vertex, each
@@ -24,20 +24,20 @@
 //! centre as chart 4. A run of the loop goes along its chart's own parameter where its side is `T0`
 //! or `S1` ([`runs_with_loop`]), against it on `T1` and `S0`.
 //!
-//! **Passed reflex vertices** (design §3.1, rev 3 C, F33) are pinned to the chart line nearest
+//! **Passed reflex vertices** are pinned to the chart line nearest
 //! them along their region side, by arc length: knot `k = round(f n)` for the fraction `f`, which
 //! must be inside the side (`1 ≤ k ≤ n − 1`) and no other passed vertex's on that side. Where one is
 //! not, `n` is raised by one for the whole layout and the knots taken again, before anything is
 //! built: at most up to [`MAX_SPANS`] (16), the most the Spans field takes.
 //!
-//! **λ at a kink** (design §4.2, rev 4.1). `λ_v = ½ (ℓ₋ + ℓ₊) / d`, `ℓ∓` the arc length of the run
-//! over the span before and after `v`. The run's arc length is proportional between its stops
-//! (design §5.4), so each `ℓ` is a stop-to-stop arc length divided by that stretch's span count:
+//! **λ at a kink**. `λ_v = ½ (ℓ₋ + ℓ₊) / d`, `ℓ∓` the arc length of the run
+//! over the span before and after `v`. The run's arc length is proportional between its stops,
+//! so each `ℓ` is a stop-to-stop arc length divided by that stretch's span count:
 //! positive, since every arc length is validated finite and positive by the layout. A split point
 //! that is not a stop lies at the place that map gives it, which the plan records
 //! ([`FillPlan::boundary_at`]): the attachment's join is there.
 //!
-//! **λ across to another loop** (milestone F2). The cross speed `λ` is the along speed, a square
+//! **λ across to another loop**. The cross speed `λ` is the along speed, a square
 //! cell at the kink. In one loop's layouts a kink's column runs to a star point, with free points
 //! between. With holes, a column may run straight across to another loop point: a ring's seam
 //! (`c` = 1 region), or the pieces' seams and cuts through their regular middles (`c` = 2). When
@@ -45,14 +45,15 @@
 //! a column of `c n` knot units whose chord is `L` ([`FillPlan::seated`], once the loop points are
 //! measured). Two things can go wrong there, and they ask for different cures:
 //! - **At a smooth kink** (inside an edge, or a vertex whose turn is straight), a long `λ`
-//!   crowds the column: F21's rim, `λ` 6.5 along a seam of 10 in 6 spans, leaves its free points
-//!   2 mm and folds them. The ratio of `λ` to the column's mean speed `L/(c n)` is the along
+//!   crowds the column: a round rim's, `λ` 6.5 along a seam of 10 in 6 spans, leaves its free
+//!   points 2 mm and folds them. The ratio of `λ` to the column's mean speed `L/(c n)` is the along
 //!   spacing over the across spacing, the same at every `n`, so more spans do not cure it. A smooth
 //!   kink does not need a square cell (the run is smooth through it, so its rows follow the loop
 //!   whatever the speed), so its `λ` is taken down to the column's mean speed where above it.
 //! - **At a corner** (a turn other than 180°), the run is still C2 across the kink, so its cage
 //!   rows round the corner, and only an inner point about one along span deep holds the strip's
-//!   second row inside the loop (F4's square corners: at `λ` 3.0 or 5.5 against the along 6.7
+//!   second row inside the loop (a square rim's corners round a circular hole: at `λ` 3.0 or 5.5
+//!   against the along 6.7
 //!   that row came out past the side, a net turning back; at 6.7 it did not). So a corner keeps its
 //!   `λ`, and the room comes from the spans instead: `λ n` is the same at every `n` (each `ℓ` is
 //!   a stretch over its span count), the chord is not, so `n` is raised until every column fits.
@@ -67,18 +68,22 @@
 //! points placed again (a split point between passed reflex vertices' stops can move, since their
 //! knots do not scale with `n`; the room is then taken again). Two smooth ends always fit at `c n ≥ 3`
 //! (`2 L/(c n) ≤ L (1 − 1/(c n))`): only corners raise `n`. Past [`MAX_SPANS`] the fill is
-//! refused naming the point and the way out. F4: a corner's `U` 20, the circle's 7.85, `L` 9.14
-//! give `n ≥ 4.05`, so 5. F22: the extra ends' `U` 4 (smooth, `L` 4) and the hexagon corner's 6
-//! give `n ≥ 3.5`, so 4. F21: every end smooth, so 3 stays. Columns with one kink keep their `λ`.
+//! refused naming the point and the way out. A square of side 20 round a circle of radius 5: a
+//! corner's `U` 20, the circle's 7.85, `L` 9.14
+//! give `n ≥ 4.05`, so 5. Round a hexagon of side 6 instead: the extra ends' `U` 4 (smooth, `L` 4)
+//! and the hexagon corner's 6
+//! give `n ≥ 3.5`, so 4. Round openings in two pieces: every end smooth, so 3 stays. Columns with
+//! one kink keep their `λ`.
 //!
-//! **λ across the opening** (rev 4.5: one loop's layouts). In a layout of one loop a kink's column
+//! **λ across the opening** (one loop's layouts). In a layout of one loop a kink's column
 //! runs to a star point, with free points beyond it, and a smooth kink's square cell is as wrong
 //! there as on a seam: the cell is as deep across as it is long along, so a long or narrow opening
 //! gets first cells deeper than the opening is wide. The start then crowds or folds them, and pass
 //! 2 turns that row into the neighbour's tangent plane at its full length, so a filled window of a
 //! curved face rose far off it (a window 150 × 49 in a cylinder of radius 25: `λ` 32.6 against
-//! about 5.4 across, the sheet 84 from the axis; the owner's handle's dome and the frame points
-//! far out at its tips). So a smooth kink's `λ` is taken down to the mean speed of its way across
+//! about 5.4 across, the sheet 84 from the axis; a dome, and on a window with narrow tips frame
+//! points far out at them). So a smooth kink's `λ` is taken down to the mean speed of its way
+//! across
 //! the opening, as on a seam: the straight way from the kink's loop point to the opening's middle
 //! (the mean of the loop's points, [`FillPlan::boundary_at`]'s), over the knot units of the
 //! column to the middle, `c n`, `c` the regions it crosses to there
@@ -89,7 +94,7 @@
 //! triangle of side 20 at `n = 2`: its side's middle `10/√3` from the centroid, `λ = 5/√3`
 //! (was 5).
 //!
-//! **Spans for the ring rule** (step 2 §2.2: no blending function may read one line of the sheet
+//! **Spans for the ring rule** (no blending function may read one line of the sheet
 //! twice along its knots, so every closed line round a region needs at least `p + 2` squares
 //! across it). In the O-grid a line one square in from the centre's side, in the ring charts, goes
 //! round the centre and is one line on both sides of it: a function anchored in the centre reads it
@@ -101,32 +106,33 @@
 //! `n + 2 ≤ p + 1`: the rule asks `n ≥ p`. So the O-grid's and the lens's spans are raised to `p`
 //! (3 for a cubic, which the default of 2 would break), and the corner ring's and a cut's too,
 //! there conservatively: neither is derived here (the corner ring's charts turn round its centre,
-//! which step 2 does not build yet; a cut's pieces meet along seams), nor for the two pieces of an
+//! which the atlas does not build yet; a cut's pieces meet along seams), nor for the two pieces of
+//! an
 //! opening with holes, raised as a cut is (their fans meet along seams too). Fans and one chart
-//! keep the spans asked: their lines all end on the loop. The ring round one hole (design §3.3)
+//! keep the spans asked: their lines all end on the loop. The ring round one hole
 //! needs no raise for the ring rule (its lines across end on its two loops, and a line round the
 //! hole crosses `k n ≥ 8` squares, `k ≥ 4` regions, so no function's `p + 1 = 4` knot intervals
 //! read it twice), but it is raised to 3 for its kinks, at either degree: every seam column of a
 //! ring chart runs from a split point of the rim (row 0) to one of the hole (row `n`), each a kink
-//! whose first inner point is fixed at `e + λ b` (design §4.2), on rows 1 and `n − 1`. At `n = 2`
+//! whose first inner point is fixed at `e + λ b`, on rows 1 and `n − 1`. At `n = 2`
 //! those are one point with two different places to be, and the start can hold only one (two
 //! claims on a point leave it where the plan put it, `start_roles`); `n ≥ 3` keeps them apart.
 //! The spans used are [`FillPlan::spans`].
 //!
-//! **Known limit: small islands cut in the pieces** (milestone F2). A piece of the two-piece layout
+//! **Known limit: small islands cut in the pieces**. A piece of the two-piece layout
 //! with more sides than the largest fan is cut, and its cut lands on an island (a piece has one rim
 //! side, so two loop sides about half apart pair it with an island). On a small island its first
 //! cells there are about 1:10 (`λ` about 0.8 along against kites about 10 long), and the start
 //! shears them: four islands of radius 3 in a pocket of radius 25 overlap the sheet by 0.26% of the
 //! opening, though the result passes the solid proof and the B-rep check. More spans do not cure
-//! it (the ratio is the same at every `n`). Under discussion with the owner: fans up to 10 for the
-//! pieces, so none is cut (against D5's 8), or `λ` at a cut's fans' middles from the column's speed
-//! on the plan's cage (rev 4.5 caps one loop's fans by the opening's middle, above, but not a
-//! cut's pieces).
+//! it (the ratio is the same at every `n`). Two ways out are open: fans up to 10 for the pieces, so
+//! none is cut (against the 8 every fan keeps to), or `λ` at a cut's fans' middles from the
+//! column's speed on the plan's cage (one loop's fans are capped by the opening's middle, above,
+//! but not a cut's pieces).
 //!
 //! # Certificates
 //!
-//! [`TSpline::from_charts`]' own checks (step 2 §2.2: conforming joins, fans, the ring rule, (Z)),
+//! [`TSpline::from_charts`]' own checks (conforming joins, fans, the ring rule, (Z)),
 //! run when the cage is made ([`FillPlan::cage`]). Every value is an integer in units of `d`,
 //! exact, so the joins' carried values agree bit for bit.
 //!
@@ -318,7 +324,7 @@ fn index_along(e: usize, k: usize, n: usize) -> usize {
     }
 }
 
-/// The frame counts (S0, S1, T0, T1) of a region whose sides `loop_side` lie on the loop.
+/// The frame counts of a region whose sides `loop_side` lie on the loop.
 fn frames_of(loop_side: [bool; 4], h: usize) -> [usize; 4] {
     let f = |e: usize| {
         if loop_side.get(e).copied().unwrap_or(false) {
@@ -331,7 +337,7 @@ fn frames_of(loop_side: [bool; 4], h: usize) -> [usize; 4] {
     [f(3), f(1), f(0), f(2)]
 }
 
-/// A chart of `n × n` unit squares with `frames` (S0, S1, T0, T1), every line complete.
+/// A chart of `n × n` unit squares with `frames`, every line complete.
 fn chart(n: usize, frames: [usize; 4]) -> ChartDef {
     let [fs0, fs1, ft0, ft1] = frames;
     let line = |lo: usize, hi: usize| -> Vec<Option<f64>> {

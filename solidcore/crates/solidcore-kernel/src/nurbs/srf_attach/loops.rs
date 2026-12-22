@@ -1,16 +1,16 @@
-//! The exact side of a filled sheet's attachments (T-spline Surface, step 3 design §5): targets
+//! The exact side of a filled sheet's attachments: targets
 //! round a closed run, and the kink's directions (the bisector at a split point or a passed reflex
 //! vertex).
 //!
 //! Not upstream.
 //!
-//! # A closed run (design §5.1)
+//! # A closed run
 //!
 //! A sheet side with no corner goes round a whole loop: its chain is closed and its run starts and
 //! ends at its anchor, a join point of the run and a vertex of the chain. [`closed_side_plan`] works
 //! it as [`super::targets::side_plan`] works an open side, the pieces scaled by constants walking
-//! round from the anchor so the weights agree at every vertex (`stretch_targets`, design §3.3 of
-//! step 1), and then makes the anchor one inner vertex. Walked round a cycle, every vertex agrees
+//! round from the anchor so the weights agree at every vertex (`stretch_targets`), and then makes
+//! the anchor one inner vertex. Walked round a cycle, every vertex agrees
 //! except the anchor itself: there the last piece's homogeneous rows are `K` times the first
 //! piece's, `K = w_last(anchor) / w_first(anchor)`, the product of the pieces' end-weight ratios.
 //! The anchor's common values are found with the incoming piece's end brought into the outgoing
@@ -34,7 +34,7 @@
 //! `K`, so its column is copied by [`super::strip::share_column_scaled`] with `1/K`, the mismatch
 //! measured after the scaling. With `K = 1` the wrap pair runs today's code.
 //!
-//! # Bisectors at kinks (design §5.5)
+//! # Bisectors at kinks
 //!
 //! **G1 and G2** ([`super::targets::Vertex::bisect`], which carries the G0 bisector `b` below):
 //! at a split point or a passed reflex vertex each piece's cross direction is `b` projected into
@@ -43,8 +43,10 @@
 //! tangents, `b` lies in `T_P` and both take it: the bisector in `T_P`, the only plane where G1
 //! holds, and the strip's row 1 is `P_0 + (t_1/m) T_1` for every `s`, so `S_t(v) ∥ b` and each
 //! region corner at `v` is half the angle. At a smooth split point the projection is `T_P`'s leave
-//! direction (step 1's). Where the planes differ (a crease vertex) the two projections differ and
-//! step 1's vertex rule fades G1 (G2) to G0 at `v` from their mean, which keeps a component along
+//! direction (as on an open side). Where the planes differ (a crease vertex) the two projections
+//! differ and
+//! the open side's vertex rule fades G1 (G2) to G0 at `v` from their mean, which keeps a component
+//! along
 //! `b` of the mean of the projections' lengths: it does not collapse where a loop crosses a step,
 //! as the mean of two in-plane bisectors pointing apart would.
 //!
@@ -55,18 +57,19 @@
 //! running on (the turn `query::rim_turn` reads as exactly straight), `n_s` is `Â` made orthogonal
 //! to the incoming tangent. There the corner plane's normal is rounding's, not the loop's: two
 //! arcs of one circle whose end tangents differ in their last bits (edges a boolean made) gave a
-//! normal in any direction, and a bisector out of the loop's plane (F2's pocket rim: the start's
-//! kink points held up to 6.5 off the plane). Checks: the square corner `t_- = x`, `t_+ = y` with `A = z` gives
+//! normal in any direction, and a bisector out of the loop's plane (on a plane pocket rim cut by a
+//! boolean, the start's kink points were held far off the plane). Checks: the square corner `t_- =
+//! x`, `t_+ = y` with `A = z` gives
 //! `(−1, 1)/√2`; the L's inner corner `t_- = x`, `t_+ = −y` gives `(1, 1)/√2`. A planar loop's
-//! bisectors lie in its plane, so its start stays planar (design §4.1). The fill's start fixes
-//! `S_t(v) = λ_v b` with `λ_v` the mean arc length per knot unit (design §4.2).
+//! bisectors lie in its plane, so its start stays planar. The fill's start fixes
+//! `S_t(v) = λ_v b` with `λ_v` the mean arc length per knot unit.
 //!
-//! # D3 (unchanged)
+//! # Wraps (as on an open side)
 //!
 //! [`super::corner::corner_solve`] is not changed: a corner whose side `b` leans into side `a`'s
 //! neighbour beyond its rounding bound is refused ([`super::targets::WRAP_START`],
-//! [`super::targets::WRAP_END`]), at asked and default orders alike (design D17, the owner). A run
-//! meeting itself at one corner (design §5.2) is solved there with its one plan read at its two
+//! [`super::targets::WRAP_END`]), at asked and default orders alike. A run
+//! meeting itself at one corner is solved there with its one plan read at its two
 //! ends, by its caller.
 //!
 //! Deviations: none (no upstream counterpart). Every step is a fixed sequence over the input's
@@ -133,8 +136,8 @@ pub fn closed_side_plan(side: &SideInput<'_>, cancel: Option<&CancelToken>) -> R
     closed_plan_with(side, None, cancel)
 }
 
-/// [`closed_side_plan`] with an order per piece ([`super::targets::side_plan_orders`]; step 3
-/// design §5.3): the anchor, where the last piece meets the first, solved by
+/// [`closed_side_plan`] with an order per piece ([`super::targets::side_plan_orders`]): the anchor,
+/// where the last piece meets the first, solved by
 /// the `solve_meeting` rule of [`super::targets`] when their orders differ. With every order the side's,
 /// this is [`closed_side_plan`].
 ///

@@ -1,7 +1,7 @@
-//! Replace on one strong case per layout family a face gives (design §11, R2–R11): a box's top
+//! Replace on one strong case per layout family a face gives : a box's top
 //! (one chart), a cylinder's cap (the O-grid) and a plate's top round a drilled hole (the ring),
 //! each a plane face of a solid whose edges meet their neighbours sharply, so the old face's own
-//! orders (D7) are G0 everywhere. A plane face makes the fit exact to rounding (design §7.2: ψ is
+//! orders are G0 everywhere. A plane face makes the fit exact to rounding (ψ is
 //! the plane's affine preimage of the start), so each case checks: the fit's report at rounding
 //! with no station left out; the new face's control points in the old plane (a surface lies in the
 //! hull of its control points, positive weights); a closed valid solid whose volume differs from
@@ -10,7 +10,7 @@
 //! edges glued one to one with the sheet's boundary). The refusals ride on the same cases: a
 //! cylinder's side (it wraps round its seam), and a wall of an open tube (its open edge).
 //!
-//! The shaped path (design §4.3) rides on the box: the start on the replaced cage again is the
+//! The shaped path rides on the box: the start on the replaced cage again is the
 //! cage itself, offsets zero within rounding, and a free point lifted builds a closed solid of more
 //! volume, which the report sees.
 //!
@@ -147,17 +147,17 @@ fn assert_replaced(made: &ReplaceBody, before: &Body, face: usize, z: f64, area:
     }
 }
 
-/// R2's family on a box (one chart): the top of a box 40 × 30 × 20 replaced at the old face's
+/// One chart, on a box: the top of a box 40 × 30 × 20 replaced at the old face's
 /// orders (its edges meet the walls at 90°: G0) is a closed solid of 24000 with its top at z = 20.
 ///
-/// Shaped (design §4.3): the start and fit on the replaced cage ([`replace_start_on`]) is that cage
+/// Shaped: the start and fit on the replaced cage ([`replace_start_on`]) is that cage
 /// again, so each offset `absolute − start` gives each point back within the two roundings of
 /// `s + (x − s)`, `2u(|x − s| + |x|)`; a free point lifted 1 mm and replaced on
 /// ([`replace_on`] with the cage) gives a closed solid of more volume (the basis functions are not
 /// negative, so the lifted point moves no part of the top down and the part over it up), and its
 /// report measures the lift: above rounding.
 ///
-/// Refused (design §7.4): a wall of an open square tube (extruded, not capped), whose top edge
+/// Refused: a wall of an open square tube (extruded, not capped), whose top edge
 /// bounds no other face, with the tip to use Fill.
 #[test]
 fn a_box_top_is_replaced_by_a_flat_one_chart_sheet_and_shaped() {
@@ -230,7 +230,7 @@ fn a_box_top_is_replaced_by_a_flat_one_chart_sheet_and_shaped() {
     );
 }
 
-/// R2 (the O-grid): the top cap of a cylinder of radius 10 and height 20 replaced at the old
+/// The O-grid: the top cap of a cylinder of radius 10 and height 20 replaced at the old
 /// face's orders (G0: the cap meets the side at 90°) is a closed solid of `π · 10² · 20` with its
 /// top at z = 20. The cylinder's side is refused: it wraps round its seam (or, without one, its
 /// loops run round the period), which Replace does not lay a surface round yet, with the tip to
@@ -258,7 +258,7 @@ fn a_cylinder_cap_is_replaced_by_an_o_grid_and_its_side_is_refused() {
     );
 }
 
-/// R7 (the ring): the top of a plate 40 × 40 × 20 with a hole of radius 8 drilled through it,
+/// The ring: the top of a plate 40 × 40 × 20 with a hole of radius 8 drilled through it,
 /// replaced at the old face's orders (G0), lays out as a ring round the hole (the face's outer
 /// loop the rim, its hole's loop the hole, as the record gives them: no nesting asked) and is a
 /// closed solid of `40 · 40 · 20 − π · 8² · 20` with its top at z = 20.

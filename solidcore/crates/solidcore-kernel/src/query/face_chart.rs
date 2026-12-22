@@ -1,4 +1,4 @@
-//! A face's own chart at a point (T-spline Surface, step 3 design §2.3, §7.2): the normal its
+//! A face's own chart at a point: the normal its
 //! loops run round, from its partial derivatives, and a tangent vector's preimage in its
 //! parameters. What Replace measures a vertex's turn about and maps a bisector into the face's
 //! (u, v) by.
@@ -13,16 +13,16 @@
 //! within the face check's angle (`ANG_TOL_DEG`) of parallel, `|S_u × S_v| < |S_u| |S_v| sin 0.5°`:
 //! a pole of the parameters (a sphere's pole, a cone's apex, a NURBS side drawn to a point), or a
 //! place the face check would call flat. There the parameters do not chart the tangent plane, and
-//! Replace refuses the face (design §7.4, D8).
+//! Replace refuses the face.
 //!
 //! # The preimage
 //!
 //! [`tangent_preimage`]: `J⁺ b = (JᵀJ)⁻¹ Jᵀ b` with `J = [S_u S_v]`: the step in (u, v) whose image
-//! is `b`'s part in the tangent plane, so `J J⁺ b = b` for `b` in that plane (design §7.2: both of a
+//! is `b`'s part in the tangent plane, so `J J⁺ b = b` for `b` in that plane (both of a
 //! vertex's edge tangents lie in it, and so does their bisector). Solved by Cramer's rule on the
 //! Gram matrix `G = JᵀJ`, whose determinant is `|S_u × S_v|²` (Lagrange's identity): positive
 //! wherever [`natural_normal`] answers. On a plane `S = o + A (u, v)`, `J = A` everywhere, so the
-//! preimage is `A⁻¹ b` to rounding: what makes Replace's planar fit exact (design §7.2).
+//! preimage is `A⁻¹ b` to rounding: what makes Replace's planar fit exact.
 //!
 //! Deviations: no upstream counterpart.
 

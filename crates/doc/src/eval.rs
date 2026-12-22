@@ -921,7 +921,7 @@ impl ModelBody {
     /// of the body that bounds one face (a sheet's boundary, or a hole's in it) and runs on from it
     /// round to it again. `None` for an edge of two faces, open edges that branch or end before the
     /// loop closes, and a mesh body: a pick then takes the edge alone. What a click on an open edge
-    /// takes in an input with the open-loop chain (T-spline Surface step 3 design §9.2).
+    /// takes in an input with the open-loop chain.
     pub fn open_loop(&self, edge: usize) -> Option<Vec<usize>> {
         kernel::open_loop_of_edge(&self.body, edge)
     }

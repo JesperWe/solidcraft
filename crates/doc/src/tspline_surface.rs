@@ -15,7 +15,7 @@
 //! keeps the last fit, so a detached side keeps its shape. A side may instead run along sketch
 //! curves, planar or 3D ([`AttachTo::Curves`]), found by sketch and curve id on every rebuild and
 //! read exactly: at G0 only, since a curve has no faces beside it. An edge of an attached chain
-//! may meet the faces beside it at its own order ([`EdgeOrder`], design step 3 §5.3): the side is
+//! may meet the faces beside it at its own order ([`EdgeOrder`]): the side is
 //! then tangent along some edges and only touching along others, eased from one to the next.
 //!
 //! A cage point's weight can be changed ([`Definition::weighted`]), within [`MIN_WEIGHT`] to
@@ -24,22 +24,22 @@
 //! ([`Definition::weight_range`]).
 //!
 //! A cage may be several charts, rectangles of grid lines glued side to side
-//! ([`Definition::charts`], [`Definition::joins`]; T-spline Surface step 2 design §2.5). A cage of
+//! ([`Definition::charts`], [`Definition::joins`]). A cage of
 //! one chart saves neither, so it saves exactly as before. Where 3, or 5 and more, charts meet
 //! round an inner corner the cage has a star point ([`Definition::stars`]); a polygon start
 //! ([`Definition::polygon`]) is one star point with a chart per side round it. A side of such a
 //! sheet is a run of chart sides between two corners of the sheet (a polygon's side is two kites'
 //! sides): an attachment ties the whole run, and is saved named by the run's lowest chart
-//! ([`Definition::sheet_run`], design §7), so each side of the sheet has one name.
+//! ([`Definition::sheet_run`]), so each side of the sheet has one name.
 //!
-//! A cage may start as a fill of an opening ([`Start`], step 3 design §4.3, §9.3): the kernel lays
+//! A cage may start as a fill of an opening ([`Start`]): the kernel lays
 //! a cage out for one closed loop of a body's edges (its rim, [`Rim`]), starts it smooth inside
 //! and meets the rim at each edge's order, and with Join ([`Sewn`]) sews the sheet into that body,
 //! which it then stands in for under its name. What is saved is the absolute cage, as for any
 //! T-spline, beside one offset per free point from the start the rim gives: every rebuild works
 //! the start out again, so the inside follows the rim when it moves upstream and keeps the user's
 //! shaping. A fill saves no attached sides: its sides follow the rim. A cage may instead start as a
-//! replacement of a face (`StartKind::Replace`, design §7): laid out on the face's loops, fitted to
+//! replacement of a face (`StartKind::Replace`): laid out on the face's loops, fitted to
 //! the face, met at its edges and sewn back in its place ([`Sewn::face`], kept by its name), saved
 //! and rebuilt the same way, its start fitted to the face on every rebuild.
 
@@ -174,7 +174,7 @@ pub struct FacePin {
 }
 
 /// An edge of an attached chain of edges that meets the faces beside it at its own order, not the
-/// side's (T-spline Surface step 3 design §5.3, per-edge orders): the side is eased from one order
+/// side's: the side is eased from one order
 /// to the next over about one cage square, ending on a cage line, so it stays smooth (C2) there.
 /// The edge is found by its persistent name, as a pin's edge is, the point (in the feature's frame)
 /// where the name is looked for first; so a re-pick or an upstream change that keeps the edge keeps
@@ -215,8 +215,8 @@ pub struct Attachment {
     /// curves, and none saved (no key) where every edge takes the side's order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub edge_orders: Vec<EdgeOrder>,
-    /// How far the side's change of tangent reaches into the sheet ([`Band`], the thin continuity
-    /// band design); none saved (no key) for the band its order takes ([`Band::by_order`]: thin, half
+    /// How far the side's change of tangent reaches into the sheet ([`Band`]); none saved (no key)
+    /// for the band its order takes ([`Band::by_order`]: thin, half
     /// the first cell, at Tangent; Spread at Curvature; none at Touch).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub band: Option<Band>,
@@ -246,7 +246,7 @@ impl Band {
     /// The Spread band.
     pub const SPREAD: Band = Band::Spread(SpreadWord::Spread);
 
-    /// The band a side at `order` takes when none is saved (the owner's decision, 2026-12-21): thin,
+    /// The band a side at `order` takes when none is saved (none by a saved choice): thin,
     /// half the first cell, at Tangent; Spread at Curvature; none applies at Touch.
     pub fn by_order(order: Continuity) -> Band {
         match kt::TBand::by_order(order) {
@@ -335,10 +335,10 @@ pub struct AttachedCurve {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum StartKind {
-    /// A fill of an opening (step 3 design §2–§6): a cage laid out for one closed loop of a
+    /// A fill of an opening: a cage laid out for one closed loop of a
     /// body's edges, started smooth inside it and met at its edges.
     Fill,
-    /// A replacement of a face (step 3 design §7): a cage laid out on the face's loops, fitted to
+    /// A replacement of a face: a cage laid out on the face's loops, fitted to
     /// the face, met at its edges and sewn back into the body in its place ([`Sewn::face`]).
     Replace,
 }
@@ -362,7 +362,7 @@ pub struct Rim {
     /// ([`EdgeOrder`]); none saved where every edge takes `order`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub edge_orders: Vec<EdgeOrder>,
-    /// Marks on the opening's edges ([`RimCorner`], design §9.1's `corners`), each made a vertex of
+    /// Marks on the opening's edges ([`RimCorner`]), each made a vertex of
     /// the layout; none saved where there is none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub corners: Vec<RimCorner>,
@@ -419,7 +419,7 @@ impl Rim {
     }
 }
 
-/// How a T-spline Surface's cage started (design §4.3, §9.3): for a fill, its rim; for a
+/// How a T-spline Surface's cage started: for a fill, its rim; for a
 /// replacement, how it meets the face's neighbours (the face itself is [`Sewn::face`]); the spans
 /// it was laid out with, and one offset per free point of the start, in point order. The start is
 /// the kernel's, worked out again on every rebuild (a replacement's start fitted to the face); each
@@ -434,7 +434,7 @@ pub struct Start {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rim: Option<Rim>,
     /// A replacement's order at every edge without its own; none (not saved) for as the old face
-    /// met its neighbours (design D7), and for a fill, whose rim holds its orders.
+    /// met its neighbours, and for a fill, whose rim holds its orders.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub order: Option<Continuity>,
     /// A replacement's edges with their own order, by name ([`EdgeOrder`]); none saved where there
@@ -491,7 +491,7 @@ impl crate::walk::Walk for Start {
     }
 }
 
-/// A sheet sewn into a body (Join, design §6, §9.3): the body of a fill's rim, or of a replaced
+/// A sheet sewn into a body (Join): the body of a fill's rim, or of a replaced
 /// face, which the sewn body takes the place of, under its name.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, solidcraft_derive::Walk)]
 #[serde(deny_unknown_fields)]
@@ -1312,7 +1312,7 @@ fn named_refusal(feature: &str, e: DocError) -> DocError {
 
 /// A fill's cage after an edit of its grid (`edited`: a split, a split in two, a merge or a weight
 /// change, in the definition's frame) or of its orders ([`with_fill_order`]), rebased in `st` (the model just before the feature) as
-/// component `component` sees it (design §4.3): closed under its sides' attach rule, the start
+/// component `component` sees it: closed under its sides' attach rule, the start
 /// solved on the new grid, and each free point's offset its absolute point less the start's, so the
 /// shape does not move at the edit. Gives the definition and start to save, and the kernel's
 /// answer (the closure's lines, for the reply). Refusals as [`build_fill`]'s.
@@ -1474,7 +1474,7 @@ fn set_own(orders: &mut Vec<EdgeOrder>, name: String, at: Vec3, order: Continuit
 
 /// A fill's saved `offsets` after `moves` (each `(point, move)`, the move in the feature's frame,
 /// as [`Definition::moved`] takes them) of its free points, which `made` (its last build) says
-/// (design §4.3: a move changes a point's offset by the move, and nothing else). `definition` is
+/// (a move changes a point's offset by the move, and nothing else). `definition` is
 /// the fill's, whose frame the offsets are saved in. A point that is not free is refused.
 pub fn fill_offsets(definition: &Definition, offsets: &[Vec3], made: &kt::TFilled<Body>, moves: &[(usize, Vec3)]) -> Result<Vec<Vec3>> {
     let free = made.free.iter().filter(|f| **f).count();
@@ -1805,7 +1805,7 @@ impl Definition {
         Definition::from_local(placement, ts)
     }
 
-    /// A flat polygon start of `sides` sides ([`kt::polygon_cage`]; step 2 design §8.1): a regular
+    /// A flat polygon start of `sides` sides ([`kt::polygon_cage`]): a regular
     /// polygon inscribed in the `size` ellipse (width along the frame's x axis, height along its
     /// y), a corner on +y, of one chart per side round one star point at its middle, each chart a
     /// kite of `spans × spans` squares, degree `degree` both ways. `placement` is the frame of the
@@ -2414,7 +2414,7 @@ mod tests {
         }
     }
 
-    /// A cage of two charts saves its charts and joins and reads back the same (design §2.5): a
+    /// A cage of two charts saves its charts and joins and reads back the same: a
     /// carried knot value is `null`, a join `{"a": [chart, side], "b": [chart, side]}`; the kernel
     /// takes it, and a split in chart 1 merged back gives it back. A cage of one chart saves no
     /// `charts` or `joins` key, as before; more charts than the limit are refused.
@@ -2482,7 +2482,7 @@ mod tests {
         );
         let bare = Attachment { pins: Vec::new(), ..a.clone() };
         assert!(serde_json::to_value(&bare).unwrap().get("pins").is_none(), "no pins, no key");
-        assert!(serde_json::to_value(&a).unwrap().get("edge_orders").is_none(), "no edge of its own order (step 3 §5.3), no key: saved as before");
+        assert!(serde_json::to_value(&a).unwrap().get("edge_orders").is_none(), "no edge of its own order, no key: saved as before");
         // A band is saved only when given: a fraction, or "spread"; none is the order's own.
         assert!(serde_json::to_value(&a).unwrap().get("band").is_none(), "no band, no key: the order's own");
         for (band, word) in [(Band::Thin(0.25), serde_json::json!(0.25)), (Band::SPREAD, serde_json::json!("spread"))] {
@@ -2509,7 +2509,7 @@ mod tests {
         assert_eq!(v["attached"][0]["side"], "t0", "{v}");
         assert_eq!(serde_json::from_value::<crate::FeatureKind>(v).unwrap(), tied);
 
-        // A side along sketch curves (curve attach, T2) saves `curves` in place of the chain's
+        // A side along sketch curves saves `curves` in place of the chain's
         // keys, `{"sketch": id, "curve": id}` each, and reads back the same; it takes G0 only, no
         // pins and no curve twice, refused before the kernel is asked. A copy renumbers its
         // sketches, as a sweep's path's; a curve cut in its sketch is followed by its pieces.
@@ -2582,7 +2582,7 @@ mod tests {
         }
     }
 
-    /// Per-edge orders (step 3 design §5.3): one edge at Tangent saves `{edge, edge_name, order}`
+    /// Per-edge orders: one edge at Tangent saves `{edge, edge_name, order}`
     /// after the side's order and reads back the same (a side without one saves no key, as
     /// `an_attachment_round_trips_and_a_sheet_without_one_saves_as_before` pins). The side's
     /// highest order is the rule's, so Tangent on one edge of a side the cage is linear across is
@@ -2629,7 +2629,7 @@ mod tests {
         assert_eq!(copied.edge_orders[0].edge_name, "F7:side:y0|F7:top", "{copied:?}");
     }
 
-    /// A side of a pentagon (step 2 design §7, case S14): each side of the sheet is two kites'
+    /// A side of a pentagon: each side of the sheet is two kites'
     /// sides, kite 1's `t1` and kite 2's `s1` for the bottom one. An attachment on either part is
     /// saved named by the run's lowest chart, its `chart` key written; the rule and the locked
     /// points take it by either name, and both names at once are one side attached twice. A joined
@@ -2722,7 +2722,7 @@ mod tests {
     }
 
     /// An attachment's chart survives a save, and a copy and paste, which renames what it names
-    /// and keeps the rest (step 2 design, case S27).
+    /// and keeps the rest.
     #[test]
     fn an_attachments_chart_survives_copy_and_paste() {
         let a = Attachment {
@@ -2756,7 +2756,7 @@ mod tests {
         assert_eq!(pasted, copied.kind);
     }
 
-    /// A pentagon start (step 2 design §8.1, case S3): five kites round one star point, saved as
+    /// A pentagon start: five kites round one star point, saved as
     /// chart 0 and four more charts with five joins, and read back the same. The kernel makes it
     /// round its own origin, so the frame's origin moves to the middle of the 40 × 30 box whose
     /// corner the placement names, where the star point is. Its ring is the flat polygon's, so it

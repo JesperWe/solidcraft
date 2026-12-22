@@ -48,7 +48,7 @@
 //! ring round it, in the point's own colour, and hovering it names its lines. With a square of its
 //! rings or the point itself picked, the menu offers Split Round Star Point and Merge Round Star
 //! Point: the split or merge of one square of its rings, which the command takes as the rings
-//! round the star point (step 2 design §6.1, §8.3).
+//! round the star point.
 //!
 //! A fill's rim has its markers (`tspline_rim`), as in the Opening tool: a plain click on the rim
 //! marks it there, a mark or a turn of the grid drags along the rim, and a marker's right-click
@@ -303,7 +303,7 @@ struct FillContinuity {
     order: Option<usize>,
 }
 
-/// An attached side's continuity band as the net lists it (the thin band design).
+/// An attached side's continuity band as the net lists it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct NetBand {
     side: SheetSide,
@@ -617,7 +617,7 @@ fn sides_of_lines(lines: &[[usize; 2]], sides: &[(Option<SheetSide>, Vec<usize>)
     lines.iter().map(|[a, b]| on.get(&key(*a, *b)).copied()).collect()
 }
 
-/// Step 1's reading of the sides from the numbering, kept to show that [`sides_of_lines`] names
+/// The one-chart reading of the sides from the numbering, kept to show that [`sides_of_lines`] names
 /// the same sides on a cage of one chart. The side each cage line lies on, `None` for a line inside
 /// the cage. It is read from the net alone. A line on the cage's outline borders one square, a line inside it two; the outline is
 /// one loop. The control points are numbered row by row from the first row (t's), each row from
@@ -1011,7 +1011,7 @@ pub(crate) fn canvas(app: &mut SolveApp, ui: &mut egui::Ui, painter: &egui::Pain
         };
         painter.circle(s, r, fill, Stroke::new(1.0, t.viewport_top));
         crate::scenario::publish_handle(&format!("tspline:point:{k}"), s);
-        // A star point: a ring round the point, in its own colour (step 2 design §8.3, D10).
+        // A star point: a ring round the point, in its own colour.
         if let Some(n) = e.net.stars.iter().position(|(p, _)| *p == k) {
             painter.circle_stroke(s, r + 3.0, Stroke::new(1.5, fill));
             crate::scenario::publish_handle(&format!("tspline:star:{n}"), s);
@@ -1707,7 +1707,7 @@ pub(crate) fn menu_items(app: &SolveApp) -> Vec<crate::ui_kit::Item> {
         act("ui.tsplineSplitCrosswise", tr!(app, "ui.tspline.split_crosswise"), "surface_tspline_split_crosswise").on(!e.squares.is_empty()),
         act("ui.tsplineMerge", tr!(app, "ui.tspline.merge"), "surface_tspline_merge").on(e.squares.len() >= 2),
     ];
-    // At a star point: its rings split or merged as one (step 2 design §6.1). Whether a merge is the
+    // At a star point: its rings split or merged as one. Whether a merge is the
     // inverse of an earlier ring split is the command's to say: a refusal names the star point.
     if picked_star(e).is_some() {
         v.push(act("ui.tsplineSplitStar", tr!(app, "ui.tspline.split_round_star"), "surface_tspline_split"));
@@ -2094,8 +2094,8 @@ fn picking(app: &mut SolveApp, d: &mut Dialog, feature: u64, stage: Stage, escap
 mod tests {
     use super::*;
 
-    /// The kernel's sheet sides name each line of a cage of one chart as step 1's reading of the
-    /// numbering does, each side its own run on chart 0: a 4 × 3 cubic grid, the same with its
+    /// The kernel's sheet sides name each line of a cage of one chart as the one-chart reading of
+    /// the numbering does, each side its own run on chart 0: a 4 × 3 cubic grid, the same with its
     /// corner squares at `s0, t0` and `s1, t1` split (T-junctions on all four sides), and a linear
     /// 2 × 2 grid. Chart sides of one run name one side of the sheet, and a side with no run none;
     /// a pentagon's lines on its outline name its five sides, two kites' sides each.
@@ -2151,8 +2151,8 @@ mod tests {
         assert_eq!(Side::parse("u0"), None);
     }
 
-    /// A fill's rim markers, as a person uses them (the owner's report: marks went only to a few
-    /// fixed points, and could not be moved). In the Opening tool, a round tube's top rim is picked
+    /// A fill's rim markers, as a person uses them (marks once went only to a few fixed points, and
+    /// could not be moved). In the Opening tool, a round tube's top rim is picked
     /// with one click; a plain click on it again marks the rim where clicked, the edge staying
     /// picked; the mark dragged along the rim moves there. Applied, the fill's cage editor marks
     /// the rim where clicked too, and a mark dragged moves it, one Undo step each. Its side's menu

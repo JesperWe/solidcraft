@@ -17,30 +17,30 @@
 //! T^h_2 = α^2 N^h_uu - 2 α β N^h_us + β^2 E^h'' + γ E^h' + δ N^h_u + κ E^h
 //! ```
 //!
-//! with `α > 0` (the strip leaves the neighbour: design §0, the plan's sign corrected) and `γ`,
+//! with `α > 0` (the strip leaves the neighbour) and `γ`,
 //! `δ`, `κ` free (`σ_tt`, `μ_tt` and the `λ` terms: they change only the parametrisation, so any
-//! choice keeps G2; design §3.4, R13). In Euclidean terms `T_1 = -α N_u + β E'`: `ρ` sets only
+//! choice keeps G2). In Euclidean terms `T_1 = -α N_u + β E'`: `ρ` sets only
 //! the weight's derivative across.
 //!
 //! **Per piece.** Each piece's field is moved onto the side's parameter by an affine change of
 //! parameter (a knot remap: the curve does not change; reversed first when the piece runs
 //! against the side), and `N^h_us` is multiplied by the map's slope. Each piece's rows are then
 //! scaled by one constant so the weights agree where pieces meet (homogeneous scaling changes
-//! no point; design §3.3, R3a). `α, β, ρ` and `γ, δ, κ` are cubic Hermite functions of `u` on
+//! no point). `α, β, ρ` and `γ, δ, κ` are cubic Hermite functions of `u` on
 //! the piece with zero end slopes, except at a corner of two attached sides, where `β` and `ρ`
 //! take the corner's slopes and `γ, δ, κ` are quintic with its slopes and second derivatives
-//! (M2 §3.1, [`super::corner`]). `α` keeps zero slopes everywhere (`α' = 0` at a corner by
+//! ([`super::corner`]). `α` keeps zero slopes everywhere (`α' = 0` at a corner by
 //! construction), so it is monotone between its end values and `α > 0` holds exactly when its
 //! four Bernstein coefficients `(α_0, α_0, α_1, α_1)` are positive, which is checked.
 //!
-//! **One cross vector per vertex** (design §3.4). At every vertex `v` (the side's ends included)
+//! **One cross vector per vertex**. At every vertex `v` (the side's ends included)
 //! the free row's vector `D_free` is projected onto each adjacent piece's tangent plane and
 //! reflected across the curve there if it points into the neighbour. If nothing of it leaves
-//! across the curve, the leave direction `E' × n` is taken (as Patch does, R8). Where two pieces
+//! across the curve, the leave direction `E' × n` is taken (as Patch does). Where two pieces
 //! meet, the vector must leave across both curves: if it does not, the bisector of the leaving
 //! cone (the sum of the two unit leave directions, in the piece's plane) is taken. At a kink of a
-//! filled sheet's loop ([`Vertex::bisect`]: a split point or a passed reflex vertex, step 3 design
-//! §5.5) the loop's G0 bisector `b` is projected instead of the free row, whatever the free row's
+//! filled sheet's loop ([`Vertex::bisect`]: a split point or a passed reflex vertex) the loop's G0
+//! bisector `b` is projected instead of the free row, whatever the free row's
 //! direction: where the two pieces share one tangent plane `T_P` holding both tangents, `b` lies
 //! in it, so both pieces take `b` itself and the region corners there are half the angle; at a
 //! smooth split point the projection is the leave direction in `T_P`; where the planes differ (a
@@ -53,7 +53,7 @@
 //! **One value at a vertex, with no tolerance branch.** The common value `C_j(v)` is the mean of
 //! the two pieces' candidates at an inner vertex and the piece's own at a free end of the side.
 //! A corner where the adjacent side is attached too is not a vertex here: [`side_plan`] leaves
-//! it, and [`super::corner::corner_solve`] gives its values from both sides at once (M2). Each
+//! it, and [`super::corner::corner_solve`] gives its values from both sides at once. Each
 //! piece writes
 //! `C_j(v)` against its own basis `{N^h_u, E^h', E^h}`: in Euclidean terms
 //! `V = (C_xyz - C_w E) / w = a N_u + b E' + V_n` with `V_n` along the normal, so (solving in
@@ -62,10 +62,10 @@
 //! part in the span is taken up exactly by the Hermite end values; what is left, the residual
 //! `r_j(v)`, is added faded: `ψ(u) r_j(v)`, `ψ` the quintic step from 1 at `v` to 0 one fade
 //! length away, flat to second order at both ends (Bernstein coefficients `(1, 1, 1, 0, 0, 0)`,
-//! so `T_j` stays C2: every fade is C2, D6), and 0 beyond. Where the two
+//! so `T_j` stays C2: every fade is C2), and 0 beyond. Where the two
 //! pieces agree (one face, one tangent plane) the residual is rounding and so is its fade;
 //! across a crease, or at a corner the neighbours do not share, G1 (G2) holds exactly outside
-//! the fade and only G0 at `v` itself, where no surface can hold more (design §3.5). Both
+//! the fade and only G0 at `v` itself, where no surface can hold more. Both
 //! pieces' rows then carry the same value at `v`: each row's end control point is set to
 //! `C_j(v)` (a clamped spline's end value), a change the size of rounding, so the strip faces
 //! on both sides share their column bit for bit.
@@ -73,7 +73,7 @@
 //! `α` is not taken from `C_1(v)`: it keeps the piece's own `α(v) > 0`, and the difference
 //! along `N^h_u` joins the faded residual. Taking it from `C_1(v)` would let a crease's mean, or
 //! a corner jet that leaves the neighbour by zero (allowed: only a jet pointing into the
-//! neighbour is refused, D3), give `α ≤ 0` and fold the strip along the whole piece.
+//! neighbour is refused, as a wrap), give `α ≤ 0` and fold the strip along the whole piece.
 //!
 //! **Breaks that are not vertices.** A sheet also breaks a side where its faces end for its own
 //! reasons (a corner face's far end, a chart join), inside one curve of the chain. There two
@@ -95,8 +95,8 @@
 //! the corner at the latest, flat to second order, so the corner's jets are unchanged. Cut at the
 //! break as a vertex, every function went from its value at the vertex to its value at the break
 //! with zero slopes inside the space between them: a difference `d` over a sliver `h` bends the
-//! row by about `d / h²` (the owner's three-pipe sheet: a corner face's far end 0.0028 of a span
-//! past a chain vertex where the neighbour's curvature jumps, the G2 rows bent to a radius of
+//! row by about `d / h²` (as where a corner face's far end lies a few thousandths of a span past a
+//! chain vertex where the neighbour's curvature jumps, the G2 rows bent to a radius of
 //! 0.003 mm). A side with no such break is worked as before, bit for bit.
 //!
 //! Not covered: two *vertices* a hair apart (two of the neighbour's own vertices 0.02 mm apart).
@@ -112,10 +112,10 @@
 //! the order then holds only outside the fade. The side's ends are not counted: a free end has
 //! no residual, and a corner reports what holds there itself ([`SideTargets::corners`]).
 //!
-//! **D3.** At a corner, the adjacent side's edge pointing into the neighbour means the sheet
+//! ***Wraps.** At a corner, the adjacent side's edge pointing into the neighbour means the sheet
 //! would wrap around a convex corner: [`super::corner::corner_solve`] refuses it with
 //! [`WRAP_START`] or [`WRAP_END`] (the corner at the T side's start or end), which the caller
-//! tells apart by equality and turns into a message naming the corner (design §9 D3).
+//! tells apart by equality and turns into a message naming the corner.
 //!
 //! **Plan, corners, rows.** [`side_plan`] works a side up to its vertex values; the corners of
 //! two attached sides are then solved from both sides' plans; [`side_rows`] builds every row.
@@ -174,7 +174,7 @@
 //! ends, which differ by the vertex tolerance at most. [`meet_at_vertices`] sets both to their
 //! homogeneous mean, so the strip faces on both sides share their column in every row.
 //!
-//! **Per-edge orders** (T-spline Surface, step 3 design §5.3, rev 4.4: [`side_plan_orders`]). The
+//! ***Per-edge orders** ([`side_plan_orders`]). The
 //! pieces of a side may differ in order. Each piece is then worked at its own (its rows, its
 //! stretches, its end values); a vertex where the two pieces agree is worked as above, and one
 //! where the order drops from `k_h` to `k_l` by `solve_meeting`: the rows up to `k_l` take one
@@ -184,7 +184,7 @@
 //! the order of its stretch's piece ([`super::corner`]). With every order the side's, every step is
 //! [`side_plan`]'s, call for call.
 //!
-//! **Faces of a thin band** (thin continuity band design, milestone B2: [`regrouped`]). A side
+//! **Faces of a thin band** ([`regrouped`]). A side
 //! with a thin band is planned on the saved cage's breaks, as without one: its fades take one
 //! saved cage span, its corners the saved cage's corner faces, so every target is the one the
 //! side would have without the band. The band's lines move only the corner faces' far ends, to
@@ -227,7 +227,7 @@ use crate::nurbs::crv_reduce::without_smooth_joints;
 
 const OP: &str = "nurbs::srf_attach::targets";
 
-/// The rounded operations behind the D3 test's triple product: `E'`, `V` and `n` each carry at
+/// The rounded operations behind the wrap test's triple product: `E'`, `V` and `n` each carry at
 /// most 8 roundings, the triple product 8 more.
 pub(super) const D3_OPS: usize = 32;
 /// The rounded operations behind a `T_1` residual: the frame's quantities 8, the candidate
@@ -237,11 +237,11 @@ pub(super) const RESIDUAL1_OPS: usize = 48;
 /// The same for a `T_2` residual: the base's products and sums and the mean add 16.
 pub(super) const RESIDUAL2_OPS: usize = 64;
 
-/// The refusal of D3 at the side's start: the sheet would wrap around the outside of the convex
+/// The refusal of a wrap at the side's start: the sheet would wrap around the outside of the convex
 /// corner there. The caller compares a refusal's reason with it and names the corner.
 pub const WRAP_START: &str = "the sheet would wrap around the outside of the convex corner at the \
      start of the side: attach one of the two sides with Touch (G0), or fill the corner";
-/// The refusal of D3 at the side's end ([`WRAP_START`]).
+/// The refusal of a wrap at the side's end ([`WRAP_START`]).
 pub const WRAP_END: &str = "the sheet would wrap around the outside of the convex corner at the \
      end of the side: attach one of the two sides with Touch (G0), or fill the corner";
 
@@ -278,12 +278,12 @@ pub struct Vertex {
     pub d_free: Vec3,
     /// How far along `u` an order that cannot hold at the vertex fades back in (one cage span).
     pub fade: f64,
-    /// At a kink of a filled sheet's loop (a split point or a passed reflex vertex, T-spline
-    /// Surface step 3 design §5.5), the loop's G0 bisector there: the unit bisector of the interior
+    /// At a kink of a filled sheet's loop (a split point or a passed reflex vertex), the loop's G0
+    /// bisector there: the unit bisector of the interior
     /// angle in the plane of the two tangents ([`super::loops::kink_bisector`]). Each piece's cross
     /// direction is then this bisector projected into its own tangent plane, whatever the free
     /// row's direction (module notes, One cross vector per vertex); its length is still the free
-    /// row's. `None` everywhere else, which is step 1's rule.
+    /// row's. `None` everywhere else, which is the free row's rule.
     pub bisect: Option<Vec3>,
 }
 
@@ -583,7 +583,7 @@ pub(super) struct EndValues {
     pub(super) c2: CPoint,
     /// Whether a residual above its rounding bound is faded from this end.
     pub(super) faded: bool,
-    /// At a corner end (M2): the slopes `β', ρ', γ', δ', κ'` in the parameter measured from this
+    /// At a corner end: the slopes `β', ρ', γ', δ', κ'` in the parameter measured from this
     /// end into the piece (`α' = 0` by construction); 0 at every other end.
     pub(super) slopes: [f64; 5],
     /// At a corner end: `γ''` and `κ''` (`δ'' = 0` by construction); at a break that is not a
@@ -664,7 +664,7 @@ pub(super) fn solve_vertex(
         });
     }
     // at a cut both sides are one face: the direction leaves across both as it is; at a kink of
-    // a filled sheet's loop each piece keeps the G0 bisector's projection (step 3 design §5.5)
+    // a filled sheet's loop each piece keeps the G0 bisector's projection
     if let (false, None, [Some(fl), Some(fr)], [Some(dl), Some(dr)]) =
         (cut, vertex.bisect, &frames, dirs)
     {
@@ -774,8 +774,8 @@ fn smooth(frames: &[Option<Frame>; 2]) -> bool {
     angle.is_finite() && angle <= ANG_TOL_RAD
 }
 
-/// The end values at a vertex whose two pieces may differ in order (T-spline Surface, step 3
-/// design §5.3, per-edge orders): `orders` are the pieces' before and after it. Where they agree,
+/// The end values at a vertex whose two pieces may differ in order (per-edge orders): `orders` are
+/// the pieces' before and after it. Where they agree,
 /// or only one piece is there, this is [`solve_vertex`] at that order, today's call. Where the
 /// order drops from `k_h` to `k_l`, the rows up to `k_l` take their common value from both pieces
 /// ([`solve_vertex`] at `k_l`), and the higher piece's rows above `k_l` its own value, as at a free
@@ -838,7 +838,7 @@ fn bernstein(lo: f64, hi: f64, coefs: Vec<f64>) -> Result<CurveFunction> {
 /// The cubic Hermite function from `v0` at `lo` to `v1` at `hi`, its slopes `s0` and `s1`
 /// measured from each end into the piece (`d/du` at `lo`, `-d/du` at `hi`): Bernstein
 /// coefficients `(v0, v0 + h s0 / 3, v1 + h s1 / 3, v1)`, `h = hi - lo`. With zero slopes it is
-/// M1's `(v0, v0, v1, v1)`, monotone between its end values.
+/// `(v0, v0, v1, v1)`, monotone between its end values.
 fn hermite3(lo: f64, hi: f64, [v0, s0]: [f64; 2], [v1, s1]: [f64; 2]) -> Result<CurveFunction> {
     let h = hi - lo;
     bernstein(lo, hi, vec![v0, v0 + h * s0 / 3.0, v1 + h * s1 / 3.0, v1])
@@ -874,7 +874,7 @@ fn hermite5(
 /// `uf`, the fade's far end ([`fade_ends`]), flat to second order at both ends of the fade
 /// (Bernstein coefficients `(1, 1, 1, 0, 0, 0)`, mirrored at the end, on the knots
 /// `[lo^6, u_f^3, hi^6]`, or on `[lo^6, hi^6]` where the fade covers the piece), so the row stays
-/// `C2` (D6), times the constant `r`.
+/// `C2`, times the constant `r`.
 fn faded(lo: f64, hi: f64, uf: f64, at_start: bool, r: CPoint) -> Result<Curve> {
     let rep = |x: f64, n: usize| std::iter::repeat_n(x, n);
     let (coefs, knots): (Vec<f64>, Vec<f64>) = match (at_start, uf > lo && uf < hi) {
@@ -969,7 +969,7 @@ fn row_bound(row: &Curve, levels: usize, magnitude: f64) -> f64 {
 /// For the same reason a far end within that reach of one of `breaks` (the piece's ends, and in a
 /// run the ends of its stretches) is that break, the nearest: the fade ends there in exact
 /// arithmetic. A smooth vertex in the middle of a side of 3 spans lands a rounding off `1.5`
-/// (`1.4999999999999958` on the owner's handle), and its fade of one span then ends a rounding
+/// (`1.4999999999999958`, say), and its fade of one span then ends a rounding
 /// short of the line at `2.5` that ends its stretch: a knot of multiplicity 3 a rounding before
 /// the stretch's end, where the stretches are joined with the degree's copies, which the record
 /// then reads as one knot of more copies than the degree allows.
@@ -1169,7 +1169,7 @@ fn end_fade(
 /// (`t`), and per row the rounding bound of its computation (0 for `T_0`, which is the curve).
 /// `α` is a cubic Hermite function with zero end slopes, `β` and `ρ` cubic with the ends'
 /// slopes, and `γ`, `δ`, `κ` quintic with the ends' slopes and second derivatives on a piece
-/// with a corner end, cubic with zero slopes elsewhere (M2 §3.1). A vertex end pins `T_1`, `T_2`
+/// with a corner end, cubic with zero slopes elsewhere. A vertex end pins `T_1`, `T_2`
 /// to its common values; a corner end does not (its values are read, [`super::corner`]).
 /// `extra` adds to `T_1` and `T_2` the parts over the piece of the fades of the run it lies in
 /// ([`run_fades`]), with their sizes; `None` adds nothing.
@@ -1334,7 +1334,7 @@ pub struct SideTargets {
 pub struct SidePlan {
     /// The side's highest order.
     pub(super) order: usize,
-    /// Per input piece, its order (all the side's on a side of one order; step 3 design §5.3).
+    /// Per input piece, its order (all the side's on a side of one order).
     pub(super) orders: Vec<usize>,
     /// Per stretch: its rows, its values at its start and end, and its fade lengths there.
     pub(super) rows: Vec<Rows>,
@@ -1367,7 +1367,7 @@ impl SidePlan {
         self.order
     }
 
-    /// Per input piece, its order (step 3 design §5.3: per-edge orders).
+    /// Per input piece, its order (per-edge orders).
     #[must_use]
     pub fn orders(&self) -> &[usize] {
         &self.orders
@@ -1424,7 +1424,7 @@ pub fn side_plan(side: &SideInput<'_>, cancel: Option<&CancelToken>) -> Result<S
     plan_with(side, None, cancel)
 }
 
-/// [`side_plan`] with an order per piece (T-spline Surface, step 3 design §5.3, per-edge orders):
+/// [`side_plan`] with an order per piece:
 /// `orders[i]` is piece `i`'s, `side.order` their highest. Each piece's rows are worked at its
 /// own order (its field read to it, its stretches cut where its own targets would jump), every
 /// vertex where the two pieces agree as [`side_plan`] works it, and a vertex where the order drops

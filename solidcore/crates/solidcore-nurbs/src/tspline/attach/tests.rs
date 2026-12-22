@@ -110,7 +110,7 @@ fn piece_at(piece: &Piece, s: f64, t: f64) -> Vec3 {
 /// leaves a column that stops short of it: the rule carries the row along the whole side and the
 /// column out to the frame, by knot insertion, so the surface stays, and a cage that keeps the
 /// rule comes back as it is. A split leaves the cage short of analysis-suitability, so the rule
-/// closes it first (step 2 design §6.4), its new points placed by the split rule: the surface the
+/// closes it first, its new points placed by the split rule: the surface the
 /// knot insertion keeps is the closed cage's. On a cage one span deep, two G2 sides lock rows in common; the rule
 /// adds the two lines at the thirds, and their locked rows are apart. A linear cage takes G0 only.
 #[test]
@@ -228,7 +228,7 @@ fn a_g0_fit_keeps_its_own_side_and_takes_a_curve_of_its_space() {
 /// G1 and G2 on each side: a cage with weights other than 1, fitted to the jets of another cage's
 /// side, meets them at every station (its point and its first two derivatives across, in the
 /// T-spline's own parameter), and its weights stay. On an even cage the cross functions at the
-/// bottom side are the design's table: frame 1/4, −3/4, 3/2; edge 7/12, 1/4, −5/2; first inner row
+/// bottom side are: frame 1/4, −3/4, 3/2; edge 7/12, 1/4, −5/2; first inner row
 /// 1/6, 1/2, 1; the second inner row 0 to second order.
 #[test]
 fn g1_and_g2_fits_meet_their_jets_at_the_stations() {
@@ -272,7 +272,7 @@ fn g1_and_g2_fits_meet_their_jets_at_the_stations() {
     }
 }
 
-/// Thin bands (the `attach` module notes, milestone B1): G1 and G2 on each side of a rational
+/// Thin bands (the `attach` module notes): G1 and G2 on each side of a rational
 /// cage, the band at its least and at its default fraction `f` of the first cell (1 here). The
 /// band adds `k + 1` lines at `j f / (k + 1)` from the side and no other; adding them keeps the
 /// surface; the fit on the banded cage meets the jets at every station; and from `B = f` on the
@@ -357,7 +357,7 @@ fn a_thin_band_keeps_the_surface_and_its_fit_stays_inside_it() {
 /// bottom: a corner face [0, 1]², the bottom strip in two, [1, 2.5] and [2.5, 4] × [0, 1], the left
 /// strip [0, 1] × [1, 3] and the core [1, 4] × [1, 3]. They tile the domain, each is the sheet, and
 /// the six pairs that share a stretch of side agree along it. The split cage is closed to
-/// analysis-suitability before the rule (step 2 design §6.4), so the sheet is the closed cage's.
+/// analysis-suitability before the rule, so the sheet is the closed cage's.
 #[test]
 fn attached_pieces_are_the_sheet_and_meet_along_their_sides() {
     let split = cage([4, 3]).split_squares(&[[2.5, 1.5]]).unwrap();
@@ -429,7 +429,7 @@ fn attached_pieces_are_the_sheet_and_meet_along_their_sides() {
     assert_eq!(shared, 6);
 }
 
-// Sides of an atlas: runs of chart sides through joins (step 2 design §7, milestone M3; S13, S14).
+// Sides of an atlas: runs of chart sides through joins.
 
 /// The `n`-gon start of `spans` spans per kite (the `star_atlas` module notes), every point moved
 /// by a seeded amount, up to ½ along x and y and 2 along z, weights 1.
@@ -494,7 +494,7 @@ fn run_jet(ts: &TSpline, run: &SheetRun, u: f64) -> [Vec3; 3] {
     [p, if flip { -d1 } else { d1 }, d2]
 }
 
-/// S14, the runs: a side of the pentagon is two chart sides, kite 1's `T1` (its own parameter
+/// The runs: a side of the pentagon is two chart sides, kite 1's `T1` (its own parameter
 /// the run's) and kite 2's `S1` (against it), joined at the middle of the polygon's side (u = 0),
 /// between its two sheet corners; either part names it; the five sides are five runs; on the flat
 /// start the side is straight through the join. A joined side is no side of the sheet. (A ring's
@@ -587,7 +587,7 @@ fn ring_cage(seed: u64, lines: &[f64]) -> TSpline {
     TSpline::from_charts([3, 3], &ts.chart_defs(), ts.joins(), ctrl).unwrap()
 }
 
-/// T-spline Surface step 3, closed runs (design §5.1) and stops (§5.4). A ring's inner side, named
+/// Closed runs and stops. A ring's inner side, named
 /// by any chart's part, is one closed run: named by chart 0, its four parts from chart 0's start
 /// (the anchor, u = 0) round to it again (u = 8), joined at 2, 4 and 6, its ends the anchor's two
 /// joined sides. The rule adds nothing (the band holds on every part, the run closing on
@@ -684,9 +684,9 @@ fn a_ring_s_side_is_a_closed_run_fitted_round_its_loop() {
     }
 }
 
-/// S13 and S14, the band: on triangles and pentagons with the star point 2 and 3 squares from
-/// the side, the cage keeps the band along the whole side, across its join (B1, B2 on every
-/// chart's extended chart): the rule adds nothing, closes nothing and splits no ring. Chart 0's
+/// The band: on triangles and pentagons with the star point 2 and 3 squares from
+/// the side, the cage keeps the band along the whole side, across its join (read on every chart's
+/// extended chart): the rule adds nothing, closes nothing and splits no ring. Chart 0's
 /// side names its run on an atlas too. (A split square at the side, which this test refused before
 /// refinement across charts was built, is `the_rule_refines_a_polygon_side_across_its_join`'s.)
 #[test]
@@ -703,7 +703,7 @@ fn a_polygon_side_keeps_the_band_across_its_join() {
     }
 }
 
-/// S14, the fit: a polygon side fitted at G0, G1 and G2 to another polygon's jets along its whole
+/// The fit: a polygon side fitted at G0, G1 and G2 to another polygon's jets along its whole
 /// run meets them at every station, on both charts and at the join, its weights kept; it locks
 /// its frame and edge rows (and its first inner row at G2) on both charts, the join's points once.
 #[test]
@@ -741,7 +741,7 @@ fn fits_along_a_polygon_side_meet_their_jets_on_both_charts() {
     }
 }
 
-/// S14, the faces: two sides of a pentagon meeting at its vertex 2 (a corner of kite 1), one of
+/// The faces: two sides of a pentagon meeting at its vertex 2 (a corner of kite 1), one of
 /// them split at a point in each of its two charts. Every chart is cut into its pieces: kite 1
 /// has the corner face and two strips, kite 2 its strip in two; every piece is the sheet; the two
 /// strips of the first side meet along the join as one surface; and keyed with the star faces,
@@ -850,7 +850,7 @@ fn a_polygon_side_is_cut_chart_by_chart_and_its_faces_pair_across_the_join() {
     super::super::tests::assert_faces_pair(&keyed, ts.homogeneous().len(), &side);
 }
 
-/// S13 in the cage: G2 on a side with the star point 2 and 3 squares from it, on triangles and
+/// Beside a star point: G2 on a side with the star point 2 and 3 squares from it, on triangles and
 /// pentagons. The cage keeps the band; the fit moves the locked rows; no strip meets a star square
 /// in an area (rule (Z)); and at 2 squares the rows the fit moved are inputs of Fan and Peters'
 /// faces: the star faces of the fitted cage are not the unfitted cage's.
@@ -910,9 +910,9 @@ fn a_g2_side_near_a_star_point_keeps_the_band_and_feeds_the_star_faces() {
                 );
             }
 
-            // B1, a thin band of half the first cell: its lines lie 1½ to 2 squares from the
+            // a thin band of half the first cell: its lines lie 1½ to 2 squares from the
             // star point at 2 squares (2½ to 3 at 3), inside its rings' reach of 3 squares, so the
-            // rule splits the rings on the saved cage (D8), reported; the lines then keep the
+            // rule splits the rings on the saved cage, reported; the lines then keep the
             // surface, and the fit, whose rows lie in the band, more than one (halved) ring square
             // from the star point, meets its jets and no longer feeds the star faces.
             let bands = [(1, Side::T1, 2, BAND_DEFAULT)];
@@ -1041,7 +1041,8 @@ fn a_run_from_a_low_side_into_a_high_side_fits_its_jets() {
     }
 }
 
-/// Step 1's spacing through a join: two charts stacked, the lower one a single square deep, its
+/// The spacing of attached sides through a join: two charts stacked, the lower one a single square
+/// deep, its
 /// side `T0` and the upper one's `T1` attached; one line (the join, `t = 1`) lies between their edge
 /// rows (`t = 0` and `t = 2`). At G2 and G1 the locked rows are apart (`d_a + d_b = 1 ≤ 1`), and the
 /// rule adds nothing. At G2 and G2 they would share the join's points (`2 > 1`): the rule walks
@@ -1202,7 +1203,7 @@ fn the_rule_refines_a_polygon_side_across_its_join() {
     }
 }
 
-/// D8 for a refinement's cut (design §6.2): a row at `t = 2.5` across kite 1 of a 4-span pentagon
+/// Ring splits a refinement's cut asks for: a row at `t = 2.5` across kite 1 of a 4-span pentagon
 /// crosses the squares round the star point (its rings reach 3 squares). The least `k ≥ 1` with
 /// `2.5 ≥ 3/2^k` is 1, so the rings are split once first (an edit, reported once in `round_star`,
 /// the star point as numbered in the result), and the cut then passes outside the new rings (which
@@ -1227,9 +1228,10 @@ fn a_cut_across_a_cluster_splits_the_rings_first() {
     same_surface(&ringed, &refined);
 }
 
-/// S12's last case: a hexagon's two opposite sides (kite 0's `T1` with kite 1's `S1`, and kite 3's
+/// Close opposite sides: a hexagon's two opposite sides (kite 0's `T1` with kite 1's `S1`, and kite
+/// 3's
 /// `T1` with kite 4's `S1`) attached at G2 and G2 across its star point. The star point stands 2
-/// squares from each side, so at least 4 lines lie between the two edge rows (design §6.2), more
+/// squares from each side, so at least 4 lines lie between the two edge rows, more
 /// than the 2 the locked rows need: no spacing cut is made, and the rule adds nothing.
 #[test]
 fn opposite_sides_round_a_star_point_need_no_spacing_cut() {
@@ -1350,12 +1352,13 @@ fn a_refinement_splits_the_faces_its_records_need() {
 ///   missing.
 ///
 /// Neither cut's edges lie inside a ring square (their squares' middles are 1.75 from the star point
-/// one way), so D8 for the cuts asks for nothing. But for a cubic each T-junction's extension runs
+/// one way), so the cuts ask for no ring split. But for a cubic each T-junction's extension runs
 /// 2 faces on in the missing edge's direction: the row's covers `s ∈ [½, 2]` at `t = 1¼` and the
 /// column's `t ∈ [½, 2]` at `s = 1¼`, so they meet at `(1¼, 1¼)` and the cage is not
 /// analysis-suitable. The closure closes it by carrying one of the two new T-junctions' lines
 /// across its face, which is the square `[1, 1½]²` either way, whose middle `(1¼, 1¼)` lies within
-/// 1.5 of the star point: a ring square. So the closure stops for D8: the line at `x = 1¼` clears the
+/// 1.5 of the star point: a ring square. So the closure stops for a ring split: the line at `x =
+/// 1¼` clears the
 /// rings after the least `k ≥ 1` with `1¼ ≥ 1.5/2^k` (`k = 1`). That ring split is made on the cage
 /// before the cuts and the round starts again; the rings then reach `0.75`, and no line at
 /// `s = 1¼` or `t = 1¼` can enter them, so nothing further splits them. The report names the star

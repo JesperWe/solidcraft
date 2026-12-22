@@ -170,7 +170,7 @@ pub struct SelInput {
     pub(crate) chain_seeds: Vec<(Sel, Option<Vec<Sel>>)>,
     /// The items as the chains last wrote them: a difference is a pick or a removal to follow.
     pub(crate) chain_written: Vec<Sel>,
-    /// The open-loop chain (T-spline Surface step 3 design §9.2): an edge picked that bounds one
+    /// The open-loop chain: an edge picked that bounds one
     /// face (a sheet's boundary, or a hole's in it) brings the whole loop of such edges it lies on,
     /// when that loop closes ([`crate::dialogs::Dialog::sync_input_chains`]). An edge of two faces,
     /// or one on open edges that branch or end, stays the edge alone (and its Tangent Chain, when

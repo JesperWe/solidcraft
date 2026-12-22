@@ -1,7 +1,7 @@
 //! A side of a T-spline cage attached to a curve, the cage's half of it: the refinement rule that
 //! makes the cage one tensor B-spline next to the side, the fit of the rows there to a boundary
 //! jet, the flags of the points a fit sets, and the rectangles an attached sheet's faces are cut
-//! from (T-spline Surface, connect step 1, design §2 and §4). The kernel builds the exact faces and
+//! from. The kernel builds the exact faces and
 //! their targets; this module keeps the cage close to them and lays the faces out.
 //!
 //! References: Sederberg, Zheng, Bakenov, Nasri 2003, "T-splines and T-NURCCs" (ACM ToG 22(3)),
@@ -24,7 +24,7 @@
 //! `(p − 1)/2`, so a side with no frame lines where the degree asks for some (a side to be
 //! joined) is not attached.
 //!
-//! # The rule (§4.1)
+//! # The rule
 //!
 //! A blending function anchored on row `c` has `h + 1` row knots on each side of its own (2003
 //! §3), so it is non-zero on the first span across, between rows `h` and `h + 1`, exactly when
@@ -36,7 +36,7 @@
 //! down through the complete rows to row `p − h = h + 1` at most, so it vanishes on the first span.
 //!
 //! A cage that is not analysis-suitable is first closed to suitability
-//! ([`TSpline::closed_to_suitable`], step 2 design §6.4): its T-junctions' lines are carried across
+//! ([`TSpline::closed_to_suitable`]): its T-junctions' lines are carried across
 //! their faces, the new points placed by the split rule, so the sheet may shift slightly there, as
 //! on a split; the lines added are reported ([`TSpline::attach_rule_closed`]). A suitable cage is
 //! not touched. On the suitable cage, refining to a suitable T-mesh gives nested spaces (Scott et
@@ -57,7 +57,7 @@
 //! the two edge rows. Missing lines are added in the spans between: each new line goes to the span
 //! whose pieces are longest (the first on a tie), and each span is cut evenly.
 //!
-//! # The fit (§4.2)
+//! # The fit
 //!
 //! Over the first span the surface is `S = A/W`, with `A = Σ_a N_a(u) Σ_c R_c(x) w_ac P_ac` and
 //! `W` the same with the weights alone: `N_a` the B-splines of the side's padded knot vector `U`
@@ -81,10 +81,10 @@
 //!    G0 solves the edge row.
 //!
 //! `R_c⁽ʲ⁾(τ)` comes from each blending function's own knots. On the padded uniform knots
-//! `[−1, −1, −1, 0, 1, …]` it is the design's table: frame `1/4, −3/4, 3/2`; edge `7/12, 1/4,
+//! `[−1, −1, −1, 0, 1, …]` it is: frame `1/4, −3/4, 3/2`; edge `7/12, 1/4,
 //! −5/2`; first inner row `1/6, 1/2, 1`; the second inner row vanishes to second order at a simple
-//! knot. The 3 × 3 determinant is 3/2 and the G1 one 1/2. With weights 1 this is the design's
-//! Cartesian fit; with other weights the surface still meets the jets at every station.
+//! knot. The 3 × 3 determinant is 3/2 and the G1 one 1/2. With weights 1 this is the Cartesian fit;
+//! with other weights the surface still meets the jets at every station.
 //!
 //! **Stations.** `U` has `n + p` functions on `n` spans (`p` the degree along). The stations are
 //! the domain's two ends, its interior knots, and `h` more in each end span at its `(h + 1)`-ths
@@ -99,7 +99,7 @@
 //! Two adjacent attached sides both fit the points where their rows cross. [`TSpline::fit_sides`]
 //! fits the sides one after the other, each on the result so far, so the side fitted last wins
 //! at a point both fit and meets its own jets given the points the others set. The winner is the
-//! one tie rule of the attachment (T-spline connect, M2 §6): the lower order wins, and on equal
+//! one tie rule of the attachment : the lower order wins, and on equal
 //! orders a T side ([`Side::T0`], [`Side::T1`]) wins over an S side, whatever the order of the
 //! list. The sequence is sorted by a full key: order descending, then S sides before T sides,
 //! then by side; so the winner comes last. That holds on a cage of one chart. On an atlas the runs
@@ -109,7 +109,7 @@
 //! `corner_block`'s (the lower order, `a` on a tie). The faces are exact either way (they take the
 //! targets, not the cage's rows); only how close the cage stays to them differs (the `run` notes).
 //!
-//! # Pieces (§2)
+//! # Pieces
 //!
 //! [`TSpline::attached_pieces`] cuts the clamped one-tensor form ([`TSpline::as_one_tensor`]) into
 //! rectangles of the domain: a strip along each attached side over its first span across, split
@@ -121,20 +121,20 @@
 //! # Atlases
 //!
 //! On a cage of several charts a side of the sheet is a run of chart sides through joins (the
-//! `run` submodule, step 2 design §7): the calls named `…_on` ([`TSpline::attach_rule_report`],
+//! `run` submodule): the calls named `…_on` ([`TSpline::attach_rule_report`],
 //! [`TSpline::fit_sides_on`], [`TSpline::attached_pieces_on`] and the others) name a side by its
-//! chart and read it along the whole run, each chart's pieces cut from its extended copy (step 2
-//! design §4.1). The calls here name a side of chart 0 and go to them on an atlas, except
+//! chart and read it along the whole run, each chart's pieces cut from its extended copy. The
+//! calls here name a side of chart 0 and go to them on an atlas, except
 //! [`TSpline::attached_pieces`], whose one list of pieces is one chart's.
 //!
 //! # Filled sheets
 //!
 //! A sheet side with no corner round a ring of charts is a closed run, fitted with a periodic
 //! knot vector at its knots, and a run may be pinned to its chain by stops (the `loops`
-//! submodule, T-spline Surface step 3 design §5.1 and §5.4). A run of one order and no stop, every
+//! submodule). A run of one order and no stop, every
 //! side of a one-chart cage among them, is fitted exactly as before.
 //!
-//! **Per-edge orders** (step 3 design §5.3, rev 4.4; [`TSpline::fit_sides_pieces_on`],
+//! **Per-edge orders** ([`TSpline::fit_sides_pieces_on`],
 //! [`TSpline::locked_pieces_on`]). A run may be cut in pieces of different orders. Each column is
 //! then locked and solved to its own depth, the highest order of the pieces its function's support
 //! meets (one straddling a change takes the higher); the column coefficients are interpolated for
@@ -145,7 +145,7 @@
 //!
 //! # Thin bands
 //!
-//! (Thin continuity band design, milestone B1.) On the saved cage a G1 side's fit moves its frame
+//! On the saved cage a G1 side's fit moves its frame
 //! and edge rows, and a G2 side's its first inner row too, and each cubic function reaches two
 //! knot spans past its own row: the tangent's change spreads about two cells into the sheet, the
 //! curvature's three. A *thin band* keeps it within `B = f ×` the first cell (`f` from
@@ -169,11 +169,11 @@
 //!
 //! Star points: inside a star point's rings the surface is Fan and Peters' construction, which no
 //! knot insertion keeps, and a band line within three ring squares of one would need its rings
-//! split first (D8). That is an edit of the saved cage, so the rule makes it there
+//! split first. That is an edit of the saved cage, so the rule makes it there
 //! ([`TSpline::attach_rule_banded`], reported in `round_star`), and the lines then pass outside the
 //! rings; [`TSpline::banded_on`] refuses, as a defect, a band whose lines would still need one.
 //!
-//! Deviations from the design: the Cartesian fit is written on the homogeneous numerator with the
+//! Choices: the Cartesian fit is written on the homogeneous numerator with the
 //! weights fixed (the same fit for weights 1; for others it still meets the jets at the stations);
 //! opposite attached sides get at least two spans between their edges, so their strips do not
 //! overlap; degrees across other than 1 and 3 are refused; `free_direction` returns a result.
@@ -193,7 +193,7 @@ mod run;
 pub use loops::{Stop, StopPin};
 pub use run::{BandTrace, ChartPieces, RunFit, RunFitPieces, RunPart, RunPieces, SheetRun};
 
-/// A piece of a run with its order (T-spline Surface, step 3 design §5.3): its interval of the
+/// A piece of a run with its order: its interval of the
 /// run's parameter and its order, 0 to 2.
 pub type PieceOrder = ([f64; 2], usize);
 
@@ -202,8 +202,8 @@ pub type PieceOrder = ([f64; 2], usize);
 pub const BAND_LEAST: f64 = 0.1;
 /// The most fraction of the first cell a thin band takes: the band ends inside the first cell.
 pub const BAND_MOST: f64 = 0.5;
-/// The fraction of the first cell a thin band takes unless a side gives its own (the owner's
-/// decision, 2026-12-21: half of the first cell).
+/// The fraction of the first cell a thin band takes unless a side gives its own : half of the first
+/// cell.
 pub const BAND_DEFAULT: f64 = 0.5;
 
 /// A thin band on a run (module notes, Thin bands): the chart and side of the run's name (any of
@@ -493,7 +493,7 @@ impl TSpline {
         Ok(out)
     }
 
-    /// The sheet with the attached `sides` cut into its faces' rectangles (design §2): its clamped
+    /// The sheet with the attached `sides` cut into its faces' rectangles: its clamped
     /// one-tensor form ([`TSpline::as_one_tensor`]) as a strip along each attached side over its
     /// first span across, split along the side at `splits` (per side, its chain's vertices, in its
     /// own parameter along); a corner face where two attached sides meet, its far sides where the
@@ -842,8 +842,8 @@ impl TSpline {
         TSpline::with_frames(self.mesh.clone(), self.degree, self.frames(), ctrl)
     }
 
-    /// [`TSpline::fit_one`] with an order per piece of the side (`(interval along it, order)`;
-    /// step 3 design §5.3): each column fitted to its lock depth ([`open_fit_orders`]).
+    /// [`TSpline::fit_one`] with an order per piece of the side (`(interval along it, order)`):
+    /// each column fitted to its lock depth ([`open_fit_orders`]).
     fn fit_one_pieces(
         &self,
         side: Side,
@@ -869,8 +869,8 @@ impl TSpline {
         TSpline::with_frames(self.mesh.clone(), self.degree, self.frames(), ctrl)
     }
 
-    /// The points of the first inner row of `side` at its columns of lock depth 2 (step 3 design
-    /// §5.3: a column straddling a G2 piece locks that row too), on a cage of one chart.
+    /// The points of the first inner row of `side` at its columns of lock depth 2 (a column
+    /// straddling a G2 piece locks that row too), on a cage of one chart.
     fn deep_points(&self, side: Side, pieces: &[PieceOrder]) -> SplineResult<Vec<usize>> {
         let strip = self.strip(side)?;
         let FitOrders::PerColumn { columns, .. } =
@@ -908,12 +908,12 @@ struct FitStrip<'a> {
     edge: usize,
 }
 
-/// The orders a strip's fit reads (T-spline Surface, step 3 design §5.3, per-edge orders): one for
+/// The orders a strip's fit reads: one for
 /// the whole run, or per column its lock depth (the highest order of the pieces its function's
 /// support meets) and per station the order of the piece its jet comes from, whose rows above that
 /// order are the cage's own (read before the fit and held fixed).
 enum FitOrders {
-    /// One order for every column and station: step 1 and 2's fit.
+    /// One order for every column and station: the fit of sides of one order.
     One(usize),
     /// Per column and per station.
     PerColumn {
@@ -960,7 +960,8 @@ impl FitOrders {
     /// Whether the lists fit `count` columns and stations, each order at most 2.
     fn fits(&self, count: usize) -> bool {
         match self {
-            // step 1 and 2's fit, which refuses an order above 2 where it solves the rows
+            // the fit of sides of one order, which refuses an order above 2 where it solves the
+            // rows
             Self::One(_) => true,
             Self::PerColumn { columns, stations } => {
                 columns.len() == count
@@ -973,7 +974,7 @@ impl FitOrders {
 
 /// The highest order of a run's pieces (`(interval of the run's parameter, order)`) that meet
 /// `support` in an interval, or touch it where none does, each piece also read shifted by each of
-/// `shifts` (step 3 design §5.3). Refused where no piece meets it: the pieces do not cover the
+/// `shifts`. Refused where no piece meets it: the pieces do not cover the
 /// run there.
 fn piece_orders_at(
     pieces: &[PieceOrder],
@@ -1030,7 +1031,7 @@ fn fit_rows(
     fit_rows_orders(ctrl, strip, &FitOrders::One(order), jets, name)
 }
 
-/// [`fit_rows`] with an order per column and per station ([`FitOrders`]; step 3 design §5.3):
+/// [`fit_rows`] with an order per column and per station ([`FitOrders`]):
 /// the column coefficients interpolated for the rows `0..=` the highest order, a station's rows
 /// above its own order the cage's own `A_j` there; column `a` solves its rows `0..=` its depth, the
 /// G0 edge placement where that is 0. With one order, [`fit_rows`]'s arithmetic, step for step.
@@ -1154,7 +1155,7 @@ fn fit_rows_orders(
 }
 
 /// The cage's own rows, which a station on a piece of a lower order is fitted to above its order
-/// (step 3 design §5.3: read from the cage before the fit and held fixed).
+/// (read from the cage before the fit and held fixed).
 struct Own<'a> {
     ctrl: &'a [HPoint],
     orders: &'a FitOrders,
@@ -1413,7 +1414,7 @@ impl View<'_> {
 /// vertices at `values`: the end values repeated `(p + 1)/2` more times, as rays that leave the
 /// mesh repeat the end line (2003 §3; [`TSpline::to_tensor`] pads the same way). The ends of a run
 /// of one chart are where its rays leave the mesh; a run across joins pads only its ends at sheet
-/// corners (milestone M3).
+/// corners.
 fn padded(values: &[f64], p: usize) -> Vec<f64> {
     let h = p.div_ceil(2);
     let (Some(&first), Some(&last)) = (values.first(), values.last()) else {

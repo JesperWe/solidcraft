@@ -140,8 +140,8 @@ impl Grid {
     /// carrying an edge at row `j`; along t, rows carrying an edge at column `i`. Nearest
     /// first; a ray that leaves the mesh repeats the boundary line (clamped ends). Through a
     /// sheet side that line is the outermost frame line. A side with no frame lines is one to be
-    /// joined, where the ray's exit continues into the neighbour (step 2 design §3.1, milestone
-    /// M1); a grid of one chart has no neighbour, so there too the ray repeats its last line.
+    /// joined, where the ray's exit continues into the neighbour; a grid of one chart has no
+    /// neighbour, so there too the ray repeats its last line.
     pub(crate) fn ray(
         &self,
         i: usize,
@@ -180,7 +180,7 @@ impl Grid {
     /// repeats the last line. Through a sheet side that is the clamped end the knots have. Through a
     /// side with no frame lines the exit is reported: an atlas's knots lie beyond it, in the
     /// neighbour, and an extended chart grows until no function that meets its chart exits through
-    /// a cut side (step 2 design §3.1, §4.1; the `atlas` module notes).
+    /// a cut side (the `atlas` module notes).
     pub(crate) fn ray_exits(
         &self,
         i: usize,

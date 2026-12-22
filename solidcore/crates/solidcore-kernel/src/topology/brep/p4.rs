@@ -2296,18 +2296,19 @@ pub(crate) fn stitch_faces_with_gap_report(
 /// leaves them within about the tolerance of the surface, as on a face snapped to its surface's
 /// ends; a larger one is no rounding but a strip of the face, which must not be cut off.
 ///
-/// What was seen: the strays past an extension's joint on the owner's `pipe-e2e.sc` (2026-12-20)
+/// What was seen: the strays past an extension's joint on a stitched sheet of T-spline and swept
+/// faces
 /// ran from 1e-12 (vertex solves) to 1.02e-6 and 1.19e-6 (trims of offset edges), against
 /// snapping tolerances of about 1e-2: the largest is about 1.2e-4 of the snap, so this bound
 /// takes it with a margin of about 8.
 ///
 /// What breaks at ten times either way. At `1e-4` the bound is about 1e-6 of a 1e-2 snap, below
 /// the 1.19e-6 stray: that face keeps its sliver, and its net fails `SmBSplineSurface` test #2
-/// again (the symmetric thicken's back skin, face 94). At `1e-2` strays up to about 1e-4 of the
+/// again (seen on a symmetric thicken's back skin). At `1e-2` strays up to about 1e-4 of the
 /// parameter (some 1e-4 mm on these faces, ten times their tolerance) are cut as rounding: a face
 /// loses a strip of real surface, and its trims and edges are left farther off the net than
 /// their tolerances, for the check to refuse. A judgement inside that window, not a proved
-/// bound: a reviewer should weigh it.
+/// bound.
 const SLIVER_STRAY: f64 = 1e-3;
 
 /// `SmBrep::ShrinkGeometry`: shrinks each face's UV domain to its trim curves (snapped
@@ -2489,7 +2490,7 @@ fn shrink(k: &Kernel, b: &mut Brep, nets: bool) -> Result<()> {
             // its surface extended across smooth edges by a margin of rounding size and its
             // trims straying 1.02e-6 past the extension's joint, came out with a span of that
             // width and coincident control points along its `C0` knot lines there, refused by
-            // test #2 (the owner's pipe-e2e.sc thickened, 2026-12-20). Without the test, each
+            // test #2 (a stitched sheet with G2 T-spline caps, thickened). Without the test, each
             // such bound runs on to the snapping tolerance past the knot where the surface
             // goes that far, and else (the rest of the surface past the knot thinner than
             // that: the extension itself a sliver) stops at the knot, leaving the trims as far

@@ -1,5 +1,5 @@
-//! The turn of an opening's rim at a vertex, and the rim's vector area (T-spline Surface, step 3
-//! design §2.3): what Fill's layout classes a rim vertex by.
+//! The turn of an opening's rim at a vertex, and the rim's vector area: what Fill's layout classes
+//! a rim vertex by.
 //!
 //! Upstream: none (not in SMLib).
 //!
@@ -11,13 +11,13 @@
 //! up to 8; a rational curve's integrand is integrated to the rule's accuracy, far inside what the
 //! fold band and the convexity sign need). The opening lies on the loop's left about `A`.
 //!
-//! # The turn (design §2.3)
+//! # The turn
 //!
 //! [`rim_turn`] at a vertex with the incoming and outgoing tangents `t_−`, `t_+` (along the loop)
 //! and the loop's `A`:
 //! - `φ`, the angle between `−t_−` and `t_+` (the face check's own quantity), in `[0°, 180°]`;
 //! - **pinched**: `φ` below the check's [`ANG_TOL_DEG`]: a cusp (convex, a corner whose two
-//!   derivatives are parallel) or a slit (reflex): refused by the caller, naming the vertex (D2);
+//!   derivatives are parallel) or a slit (reflex): refused by the caller, naming the vertex;
 //! - **smooth**: `φ` within [`ANG_TOL_DEG`] of 180° (`srf_attach::loops::runs_on`, the one test a
 //!   kink's bisector uses too): a straight point, `θ = 180°` exactly. Its
 //!   convexity is not read (the corner plane there is rounding's). This does decide something:
@@ -26,14 +26,14 @@
 //!   readings are straight, so its class does not depend on the snap;
 //! - **fold**: the corner plane nearly contains `A`, the angle between `A` and that plane below the
 //!   fold band [`FOLD_BAND_DEG`] (`|Â · n̂_c| < sin 30° = 1/2`), or `A = 0`: the rim folds over a
-//!   crease, and `θ` is the unfolded material angle (§2.3, rule 2), which this query does not
+//!   crease, and `θ` is the unfolded material angle, which this query does not
 //!   measure: refused by the caller, naming the vertex. [`rim_turn_on_face`] never reports one;
 //! - **ordinary**: convex when `A · (t_− × t_+) > 0`, `θ = φ`; reflex otherwise, `θ = 360° − φ`.
 //!   A corner when `θ` is below the caller's corner band ([`CORNER_BAND_DEG`] for Fill), else
 //!   straight; a straight point whose two region corners `θ/2` would lie within [`ANG_TOL_DEG`] of
-//!   180° (`θ > 360° − 2·ANG_TOL_DEG = 359°`) is a slit (§2.3, the r = 2 test).
+//!   180° (`θ > 360° − 2·ANG_TOL_DEG = 359°`) is a slit.
 //!
-//! The two bands are the design's named, owner-approved choices (D14); [`ANG_TOL_DEG`] is the face
+//! The two bands are named choices; [`ANG_TOL_DEG`] is the face
 //! check's. Near a band's edge a vertex reads one class or the other, and either fills: the corner
 //! band only chooses between a corner of the layout and a straight point inside a region's side
 //! (both build, the second with a split point or a kink), and the fold band between a turn measured
@@ -51,7 +51,7 @@
 //! where the two edges share no face: the rim passes from one face of the body to another there.
 //!
 //! Deviations: no upstream counterpart. The unfolded material angle at a fold is not measured
-//! yet (step 3 milestone F1a): a fold is reported, and Fill refuses it, naming the vertex.
+//! yet: a fold is reported, and Fill refuses it, naming the vertex.
 
 use crate::error::{Result, SolidError};
 use crate::geom::tol::ANG_TOL_DEG;
@@ -63,9 +63,9 @@ use crate::query::edge_turn::angle_between_deg;
 
 const OP: &str = "query::rim_turn";
 
-/// Fill's corner band (design §3.1, D14): a rim vertex whose turn is below it is a corner.
+/// Fill's corner band: a rim vertex whose turn is below it is a corner.
 pub const CORNER_BAND_DEG: f64 = 135.0;
-/// The fold band (design §2.3, D14): a vertex whose corner plane lies within it of the loop's
+/// The fold band: a vertex whose corner plane lies within it of the loop's
 /// vector area folds over a crease. Its sine is 1/2, which [`rim_turn`] compares with.
 pub const FOLD_BAND_DEG: f64 = 30.0;
 /// The sine of [`FOLD_BAND_DEG`], exactly.
@@ -101,7 +101,7 @@ pub enum RimTurn {
         theta: f64,
     },
     /// The two tangents within the check's angle of running back on each other: a cusp where
-    /// convex, a slit where reflex (refused, D2). `φ` in degrees.
+    /// convex, a slit where reflex (refused). `φ` in degrees.
     Pinched {
         /// The angle between `−t_−` and `t_+`.
         phi: f64,
@@ -206,7 +206,7 @@ pub fn rim_turn_on_face(
 }
 
 /// Whether a hole's vertex of turn `theta` about the opening (degrees, [`rim_turn`]'s `θ`) is a
-/// corner of the hole (design §3.3): the hole's own turn there, `360° − θ`, below `corner_band`
+/// corner of the hole: the hole's own turn there, `360° − θ`, below `corner_band`
 /// (a corner of the island the hole is round, where the opening's turn is reflex), or `θ` itself
 /// below it (where the island's outline turns inward, a corner of the opening).
 #[must_use]
@@ -270,9 +270,9 @@ pub fn loop_area(curves: &[(&Curve, bool)]) -> Result<Vec3> {
 mod tests {
     use super::*;
 
-    /// A fold (design §2.3, F11): the rim's tangents at a right angle, as at a box's corner, but
+    /// A fold: the rim's tangents at a right angle, as at a box's corner, but
     /// the loop's vector area along the corner plane, as where a rim crosses a box's crease
-    /// straight; with the area square to it (the open box's rim, F30), the same tangents make a
+    /// straight; with the area square to it (the open box's rim), the same tangents make a
     /// corner of 90°. On a face both edges bound (the plane `z = 0`, its partials `x`, `y`), the
     /// same tangents with an area tilted about 10° out of the corner plane (`x + y/2 + z/5`, a
     /// window's corner on a pipe) are measured about the face's normal: a corner of 90°, not a
