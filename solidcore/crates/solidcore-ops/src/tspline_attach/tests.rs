@@ -2337,9 +2337,10 @@ fn turning(lines: &[Vec<Vec3>]) -> Vec<f64> {
 ///   Tangent and the first inner row at Curvature. So where the star point stands more than 2 (at
 ///   Curvature 3) squares from the sides the middle's normals are as they were, to rounding.
 ///   Nearer, the change's slope along a line through a square of the middle is, to first order, a
-///   quadratic with at most one extremum, so it varies there by at most twice its largest value;
-///   and the change should die down from the sides inwards, so that value is at most the turn the
-///   attachment made at the sheet's sides. Hence a line there turns at most twice that turn more.
+///   quadratic. One that stays within `m` of nothing goes at most from `m` to `-m` and back, so it
+///   varies by at most `4 m`; and the change should die down from the sides inwards, so `m` is at
+///   most the turn the attachment made at the sheet's sides. Hence a line there turns at most 4
+///   times that turn more.
 #[test]
 fn attaching_keeps_a_star_sheets_grid_and_smoothness() {
     crate::test_corpus::rig_fixes();
@@ -2441,7 +2442,7 @@ fn attaching_keeps_a_star_sheets_grid_and_smoothness() {
                     .zip(turning(&is))
                     .map(|(a, b)| b - a)
                     .fold(f64::MIN, f64::max);
-                if over > 2.0 * brought + 1e-9 {
+                if over > 4.0 * brought + 1e-9 {
                     wrong.push(format!(
                         "{case}: a line in the middle turns {over} more, the sides {brought}"
                     ));
