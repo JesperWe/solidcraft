@@ -326,7 +326,8 @@ pub fn hole_corner(theta: f64, corner_band: f64) -> bool {
 
 /// The speed a curve across an opening leaves its rim with (module notes, The speed across): at the
 /// rim's point `at`, whose tangent is `along`, leaving in the direction `leave`, `curves` the
-/// opening's curves. The least over the points the rim meets the plane square to it at `at` in;
+/// opening's curves, in knots that give the opening's width `units`: the length a knot unit has
+/// there. The least over the points the rim meets the plane square to it at `at` in;
 /// `None` where it meets it nowhere else, or only straight behind, and where a curve is past the
 /// sizes `bezier_spans` takes: no room is known then, and the caller keeps its speed. A meeting within `tolerance` of
 /// `at` is `at` itself.
@@ -338,6 +339,7 @@ pub fn speed_across(
     at: Vec3,
     along: Vec3,
     leave: Vec3,
+    units: f64,
     tolerance: f64,
 ) -> Result<Option<f64>> {
     let unit = |v: Vec3| {
@@ -373,7 +375,7 @@ pub fn speed_across(
                 let chord = p - at;
                 let length = chord.length();
                 let ahead = length + chord.dot(out);
-                if length <= tolerance || !(ahead > 0.0) {
+                if length <= tolerance || ahead.is_nan() || ahead <= 0.0 {
                     continue;
                 }
                 let speed = 2.0 * length * length / ahead;
@@ -383,7 +385,7 @@ pub fn speed_across(
             }
         }
     }
-    Ok(least)
+    Ok(least.map(|l| l / units))
 }
 
 /// A link's derivative `d` along its own parameter as the rim's tangent along the loop: `d` where
@@ -470,7 +472,7 @@ mod tests {
             let (a, b) = (half(1.0), half(-1.0));
             let at = Vec3::new(2.0 * k, 0.0, 0.0);
             let y = Vec3::new(0.0, 1.0, 0.0);
-            let speed = |d: Vec3| speed_across(&[&a, &b], at, y, d, 1e-9).unwrap();
+            let speed = |d: Vec3| speed_across(&[&a, &b], at, y, d, 1.0, 1e-9).unwrap();
             let flat = speed(Vec3::new(-1.0, 0.0, 0.0)).unwrap();
             assert!((flat - 4.0 * k).abs() < 1e-12 * k, "{flat}");
             let risen = speed(Vec3::new(-0.5, 0.3, 0.75f64.sqrt())).unwrap();

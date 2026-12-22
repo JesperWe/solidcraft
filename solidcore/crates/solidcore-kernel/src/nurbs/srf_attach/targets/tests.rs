@@ -391,7 +391,7 @@ fn a_free_row_turns_about_the_edge_at_a_smooth_vertex() {
         ] {
             let t = made(d, order).unwrap();
             assert!(!t.faded, "G{order}, {d:?}: one plane");
-            let want = Vec3::new(0.0, leaves * d.y.hypot(d.z), 0.0);
+            let want = Vec3::new(0.0, leaves * det::hypot(d.y, d.z), 0.0);
             for p in &t.pieces {
                 let c = cross(p, 1.0);
                 assert!(
@@ -567,7 +567,7 @@ fn what_a_vertex_brings_runs_on_through_a_joint() {
     };
     let lines = [0.5, 1.0, 1.5];
     let rows = |b: &Curve, order: usize| {
-        let tilted = Vec3::new(0.0, 0.1f64.sin(), 0.1f64.cos());
+        let tilted = Vec3::new(0.0, det::sin(0.1), det::cos(0.1));
         let fa = plane(&a, tilted, Sense::Natural, 2).unwrap();
         let fb = plane(b, Vec3::Z, Sense::Natural, 2).unwrap();
         let pieces = [piece(&fa, [0.0, 1.0]), piece(&fb, [1.0, 2.0])];

@@ -1895,7 +1895,7 @@ impl SidePlan {
             let step =
                 c.e1.knots()
                     .windows(2)
-                    .map(|w| w[1] - w[0])
+                    .map(|w| if let [a, b] = w { b - a } else { 0.0 })
                     .filter(|h| *h > 0.0)
                     .fold(f64::INFINITY, f64::min);
             let lift = c.e.degree() as f64 / step;
@@ -2309,12 +2309,11 @@ pub(super) fn run_values(plan: &mut SidePlan) -> Result<()> {
             let x = plan.rows.get(k).ok_or_else(missing)?.bounds().0;
             // where the side follows its free row, its own `α`
             let pull = plan.pulls.iter().find(|(from, to, _)| *from < k && k < *to);
-            let al = match pull {
-                Some((_, _, c)) => pull_at(c, x)?,
-                None => {
-                    let [v, s, _] = f(x, a.alpha, a.alpha_slope, b.alpha, b.alpha_slope);
-                    [v, s]
-                }
+            let al = if let Some((_, _, c)) = pull {
+                pull_at(c, x)?
+            } else {
+                let [v, s, _] = f(x, a.alpha, a.alpha_slope, b.alpha, b.alpha_slope);
+                [v, s]
             };
             let de = f(x, a.delta, a.slopes[3], b.delta, b.slopes[3]);
             let rh = f(x, a.rho, a.slopes[1], b.rho, b.slopes[1]);

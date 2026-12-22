@@ -1418,9 +1418,10 @@ fn slow_to_the_room(
                 let on = record.faces.get(face).ok_or(Error::Argument)?;
                 let pcurve = pcurve_curve(&used.pcurve)?;
                 let into = into_face(on, &pcurve, used.forward, place_param(l, f)?)?;
-                let speed = speed_across(&curves, at, along, -into, tolerance).map_err(status)?;
+                let speed =
+                    speed_across(&curves, at, along, -into, units, tolerance).map_err(status)?;
                 if let Some(s) = speed {
-                    least = least.min(s / units);
+                    least = least.min(s);
                 }
             }
         }

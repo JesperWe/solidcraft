@@ -1372,7 +1372,7 @@ fn scaled_profile(profile: &[Profile], k: f64) -> Vec<Profile> {
                 start: *start,
                 end: *end,
             },
-            _ => panic!("a profile of lines and arcs"),
+            Profile::Nurbs { .. } => panic!("a profile of lines and arcs"),
         })
         .collect()
 }
@@ -1433,7 +1433,7 @@ fn bend_and_heights(made: &Filled, k: f64) -> [f64; 3] {
         for i in 0..=12 {
             for j in 0..=12 {
                 let (p, _, _) = f.surface.derivs([at(u0, u1, i), at(v0, v1, j)]).unwrap();
-                let h = p.x.hypot(p.y) / k - 25.0;
+                let h = det::hypot(p.x, p.y) / k - 25.0;
                 (high, low) = (high.max(h), low.min(h));
             }
         }
