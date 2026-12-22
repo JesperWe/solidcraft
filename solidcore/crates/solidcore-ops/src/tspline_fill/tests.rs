@@ -30,13 +30,13 @@
 #![allow(clippy::disallowed_methods)]
 
 use super::*;
-use crate::body::{make_box, make_cylinder};
+use crate::body::{make_box, make_cone, make_cylinder};
 use crate::boolean::{boolean, BooleanOp};
 use crate::eval_curve::ExactCurve;
 use crate::history::{Change, FaceOrigin, History};
 use crate::sweep::{extrude, Curve as Profile, DraftCorner};
 use crate::tspline_sheet::sheet_record;
-use solidcore::math::det;
+use solidcore::math::{det, Vec3};
 use solidcore::nurbs::math::CPoint;
 use solidcore_nurbs::layout::{quad_layout, Family, Point};
 use solidcore_nurbs::tspline::attach::Side;
@@ -1191,6 +1191,59 @@ fn fills_of_windows_in_curved_faces_continue_the_faces() {
                 3 - order,
                 &made.filled.sheet.cage,
             );
+        }
+    }
+}
+
+/// A round opening in a cone's side, filled at Tangent and Curvature, never turns back on itself:
+/// its normal stays on the cone's outward side at every sampled point. A cone counts its angle and
+/// its height in different scales, and the rim meets every slope between them. Where the direction
+/// across the rim was turned in those two scales instead of on the cone, it ran almost along the
+/// rim where the rim runs up the cone, and the strip beside it folded there. Two opening sizes on
+/// one cone, so the fold is not one proportion's.
+#[test]
+fn a_round_opening_in_a_cone_fills_without_folding_at_its_rim() {
+    crate::test_corpus::rig_fixes();
+    // radius 25 at z = 0 and 15 at z = 70: 20 at the opening's middle, z = 35
+    let slope = (25.0 - 15.0) / 70.0;
+    for r in [9.0, 5.0] {
+        let bar = bar_across_x(&[0.0, PI].map(|a| arc_about_x([-40.0, 0.0, 35.0], r, a, a + PI)));
+        let (sheet, chain) = window_sheet(
+            make_cone([0.0; 3], 25.0, 15.0, 70.0).unwrap(),
+            bar,
+            &|s: &Surface| matches!(s, Surface::Cone { .. }),
+            &|p: [f64; 3]| p[0] > 0.0 && p[2] > 20.0 && p[2] < 50.0,
+        );
+        for order in [1, 2] {
+            let made = fill(
+                &FillRim {
+                    order,
+                    spans: 3,
+                    ..rim(&sheet, &chain)
+                },
+                true,
+            )
+            .unwrap();
+            for (k, f) in made.filled.sheet.faces.iter().enumerate() {
+                let [[u0, u1], [v0, v1]] = f.rect;
+                let mut facing = Vec::new();
+                for i in 0..=96 {
+                    for j in 0..=12 {
+                        // inside the rectangle: its ends can lie a rounding past the domain
+                        let u = u0 + (u1 - u0) * (f64::from(i) + 0.5) / 97.0;
+                        let v = v0 + (v1 - v0) * (f64::from(j) + 0.5) / 13.0;
+                        let (p, du, dv) = f.surface.derivs([u, v]).unwrap();
+                        let out = Vec3::new(p.x, p.y, slope * p.x.hypot(p.y));
+                        facing.push(Vec3::from(du).cross(Vec3::from(dv)).dot(out));
+                    }
+                }
+                let ahead = facing.iter().filter(|&&d| d > 0.0).count();
+                assert!(
+                    ahead == 0 || ahead == facing.len(),
+                    "radius {r} G{order}: face {k} turns back at {ahead} of {} points",
+                    facing.len()
+                );
+            }
         }
     }
 }

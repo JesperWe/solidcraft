@@ -214,7 +214,13 @@ pub fn cone_apex(origin: Vec3, axis: Vec3, radius_at_origin: f64, slope: f64) ->
 
 /// One station of a [`sampled`] field: the face parametrised across the edge as
 /// `N(s, u) = S(c(s) + u d(s))`, `c` the pcurve as a function of the edge's parameter `s` and
-/// `d` its tangent turned towards the face ([`into_face`]'s turn), so (the chain rule)
+/// `d` the direction for which `N_u` is the edge's own `E'` turned a quarter in the face's tangent
+/// plane, towards the face: `d = turn(S_u . E', S_v . E') / |S_u x S_v|`, [`into_face`]'s turn of
+/// the pcurve's tangent where `S_u` and `S_v` are square to each other and of length 1. Turned in
+/// the parameters alone, `N_u` leans with their scales: on a cone, whose angle and height differ in
+/// scale by its radius, it ran almost along a round opening's rim wherever the rim runs up the
+/// cone, and the strip beside the rim folded. Where the face has no tangent plane (`S_u x S_v = 0`)
+/// the pcurve's tangent is turned as it is. So (the chain rule)
 ///
 /// ```text
 /// N_u  = S_u d_0 + S_v d_1
@@ -241,13 +247,38 @@ pub fn station(
     let [pp, qq] = c2;
     let (a, b) = (p * r1, q * r1);
     let second = [pp * r1 * r1 + p * r2, qq * r1 * r1 + q * r2];
-    let [d0, d1] = turn([a, b], forward);
-    let [e0, e1] = turn(second, forward);
+    // `S_u` and `S_v` along the edge, the edge's own `E' = S_u c'_0 + S_v c'_1` and its derivative
+    let (su1, sv1) = (suu * a + suv * b, suv * a + svv * b);
+    let tangent = su * a + sv * b;
+    let tangent1 = su1 * a + sv1 * b + su * second[0] + sv * second[1];
+    // the quarter turn in the tangent plane, in the basis `S_u, S_v` (the notes above)
+    let (normal, normal1) = (su.cross(sv), su1.cross(sv) + su.cross(sv1));
+    let area = normal.length();
+    let ([d0, d1], [e0, e1]) = if area > 0.0 {
+        let m = [su.dot(tangent), sv.dot(tangent)];
+        let m1 = [
+            su1.dot(tangent) + su.dot(tangent1),
+            sv1.dot(tangent) + sv.dot(tangent1),
+        ];
+        let shrink = normal.dot(normal1) / area / area;
+        (
+            turn(m.map(|x| x / area), forward),
+            turn(
+                [
+                    (m1[0] - m[0] * shrink) / area,
+                    (m1[1] - m[1] * shrink) / area,
+                ],
+                forward,
+            ),
+        )
+    } else {
+        (turn([a, b], forward), turn(second, forward))
+    };
     Station {
         param,
         n_u: su * d0 + sv * d1,
         n_uu: suu * (d0 * d0) + suv * (2.0 * d0 * d1) + svv * (d1 * d1),
-        n_us: (suu * a + suv * b) * d0 + (suv * a + svv * b) * d1 + su * e0 + sv * e1,
+        n_us: su1 * d0 + sv1 * d1 + su * e0 + sv * e1,
     }
 }
 

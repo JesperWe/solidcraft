@@ -415,7 +415,14 @@ fn a_station_is_the_faces_parametrisation_across_the_pcurve() {
         let r = s * s + s;
         let rd = 2.0 * s + 1.0;
         let (a, b) = (rd, 2.0 * r * rd);
-        let d = if forward { [-b, a] } else { [b, -a] };
+        // `E'`, and `N_u` a quarter turn of it in the face's tangent plane, towards the face
+        let e = Vec3::new(a, b, (2.0 * r + r * r) * a + r * b);
+        assert!(st.n_u.dot(e).abs() <= 1e-12 * e.dot(e), "{forward}");
+        assert!((st.n_u.length() - e.length()).abs() <= 1e-12 * e.length());
+        let left = if forward { [-b, a] } else { [b, -a] };
+        assert!(st.n_u.x * left[0] + st.n_u.y * left[1] > 0.0, "{forward}");
+        // the face's `x` and `y` are its parameters, so `N_u`'s are the direction `d`
+        let d = [st.n_u.x, st.n_u.y];
         let n = |u: f64| surf(r + u * d[0], r * r + u * d[1]);
         let h = 1e-4;
         let nu = (n(h) - n(-h)) / (2.0 * h);
