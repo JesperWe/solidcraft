@@ -54,6 +54,12 @@
 //! marks it there, a mark or a turn of the grid drags along the rim, and a marker's right-click
 //! makes it a corner, straight, or takes it away (`surface.tspline.mark`, which lays the fill out
 //! again: shaping is lost).
+//!
+//! The sides of a fill, or of a T-spline that replaced a face, are attached to the edges it was made
+//! on: they never offer Attach Side or Detach Side. Continuity changes a side's edges, Edge
+//! Continuity one of them, and All Sides Continuity, in the menu wherever it opens, all at once
+//! (`surface.tspline.edge_order`; the points shaped keep their places where they stay free). A
+//! replacement also offers As the face was.
 
 use std::collections::{BTreeSet, HashMap};
 
@@ -268,6 +274,8 @@ pub struct Net {
     flips: Vec<Flip>,
     /// The edges of the attached chains of edges, each with its continuity.
     chain_edges: Vec<ChainEdge>,
+    /// How a fill or a replacement meets its edges; `None` for any other sheet.
+    fill: Option<FillContinuity>,
     /// The bodies a side may attach to, as the net names them (made before the T-spline in the
     /// timeline); `None` while the net cannot be read, when the command alone decides.
     attachable: Option<BTreeSet<String>>,
@@ -284,6 +292,15 @@ pub struct Net {
     fill_marks: Vec<(Vec3, bool)>,
     /// A fill's rim edges as display polylines: what its markers drag along and a click marks.
     fill_rim: Vec<Vec<Vec3>>,
+}
+
+/// How a fill or a replacement meets the edges it was made on, as saved.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct FillContinuity {
+    /// Whether it replaced a face, so it may meet its edges as the face did.
+    face: bool,
+    /// The continuity of every edge without its own; `None` for as the face was.
+    order: Option<usize>,
 }
 
 /// An attached side's continuity band as the net lists it (the thin band design).
@@ -305,6 +322,15 @@ pub struct NetBand {
 impl Net {
     fn locked(&self, k: usize) -> bool {
         self.locked.get(k).copied().unwrap_or(false)
+    }
+
+    /// How a fill or a replacement meets the edges along `side` (every edge for `None`): their one
+    /// continuity, `None` where they differ, and whether they all follow the replaced face.
+    fn met(&self, side: Option<SheetSide>) -> (Option<usize>, bool) {
+        let along = || self.chain_edges.iter().filter(move |c| side.is_none_or(|s| s == c.side));
+        let as_face = self.fill.is_some_and(|f| f.face && f.order.is_none()) && along().all(|c| !c.own);
+        let first = along().next().map(|c| c.order);
+        (first.filter(|order| !as_face && along().all(|c| c.order == *order)), as_face)
     }
 }
 
@@ -341,6 +367,9 @@ pub struct Edit {
     /// The attached sides when the editor opened, as saved (an empty list for none): Cancel puts
     /// them back too.
     pub original_attached: Value,
+    /// A fill's or replacement's start when the editor opened, as saved (its continuity and its
+    /// shaping; null for any other sheet): Cancel puts it back with the definition.
+    pub original_start: Value,
     /// Picking the edges a side attaches to, while it lasts.
     pub stage: Option<Stage>,
     /// While picking edges or curves: the body or sketch made after the T-spline that the last
@@ -406,6 +435,7 @@ pub fn open(app: &mut SolveApp, feature: u64) {
     let Some(kind) = saved(app, feature) else { return };
     let original = kind.get("definition").cloned().unwrap_or(Value::Null);
     let original_attached = attached_of(&kind);
+    let original_start = kind.get("start").cloned().unwrap_or(Value::Null);
     let opening = OPENINGS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let mut e = Edit {
         feature,
@@ -414,6 +444,7 @@ pub fn open(app: &mut SolveApp, feature: u64) {
         squares: BTreeSet::new(),
         original,
         original_attached,
+        original_start,
         stage: None,
         later: None,
         menu_flip: None,
@@ -522,6 +553,7 @@ fn refresh(app: &SolveApp, e: &mut Edit) {
         on_curves,
         flips,
         chain_edges,
+        fill: n.fill_continuity.as_ref().map(|c| FillContinuity { face: c.of == "face", order: continuity::parse(&c.order) }),
         attachable: Some(n.attachable.into_iter().collect()),
         attachable_sketches: Some(n.attachable_sketches.into_iter().collect()),
         weights: n.weights,
@@ -1125,6 +1157,9 @@ pub(crate) fn rim_click(app: &mut SolveApp, proj: &Proj, p: Pos2, add: bool) -> 
     let at = match tspline_rim::under(proj, &markers, p).and_then(|n| markers.get(n)) {
         Some(m) if m.origin == tspline_rim::Origin::Turn => m.at,
         Some(_) => return true,
+        // An edge's diamond stands on the rim: it is right-clicked for its continuity, and a click
+        // on it never lays the fill out again.
+        None if hit(app, proj, p).map(Pick::of).is_some_and(|k| matches!(k, Pick::Edge(_))) => return true,
         None => match tspline_rim::nearest_on_rim(proj, &e.net.fill_rim, p).filter(|(_, off)| *off <= tspline_rim::RIM_REACH) {
             Some((at, _)) => at,
             None => return false,
@@ -1502,6 +1537,54 @@ fn level_rows(app: &SolveApp, prefix: &str, levels: &[usize], current: Option<us
         .collect()
 }
 
+/// The rows of a fill's or replacement's continuity menus, one per level in `levels`, radio-checked
+/// at `current` (none where the edges differ); with `as_face`, As the face was first, checked where
+/// it is set.
+fn fill_rows(app: &SolveApp, prefix: &str, levels: &[usize], current: Option<usize>, as_face: Option<bool>) -> Vec<crate::ui_kit::Item> {
+    let radio = |row: crate::ui_kit::Item, on: bool| {
+        let mut row = row.checked(on);
+        row.radio = true;
+        row
+    };
+    let mut rows = Vec::with_capacity(levels.len() + 1);
+    if let Some(on) = as_face {
+        let row = crate::context_menu::act(&format!("{prefix}AsFace"), tr!(app, "ui.tspline.replace_as_face"), "continuity");
+        rows.push(radio(row.with(json!({"order": "as_face"})), on));
+    }
+    let named = level_rows(app, &format!("{prefix}G"), levels, None, None);
+    rows.extend(named.into_iter().zip(levels).map(|(row, level)| radio(row, current == Some(*level))));
+    rows
+}
+
+/// The order a row of [`fill_rows`] carries, as `surface.tspline.edge_order` takes it.
+fn fill_order_word(p: &Value) -> Option<&'static str> {
+    match p.get("order")? {
+        Value::String(word) => (word == "as_face").then_some("as_face"),
+        level => Some(continuity::word(usize::try_from(level.as_u64()?).ok()?)),
+    }
+}
+
+/// All Sides Continuity ▸ a row: every edge of the open fill or replacement at once.
+pub(crate) fn set_all_sides(app: &mut SolveApp, p: &Value) {
+    let Some(e) = app.dialog.as_ref().and_then(edit) else { return };
+    let Some(order) = fill_order_word(p) else { return };
+    let params = json!({"feature": e.feature, "order": order});
+    run_order(app, params);
+}
+
+/// Run a change of continuity (`surface.tspline.edge_order`); where shaped points of a fill could
+/// not keep their places, the status line says how many. A refusal goes there too.
+fn run_order(app: &mut SolveApp, params: Value) {
+    match app.run(EDGE_ORDER, params) {
+        Ok(reply) => {
+            if let Some(count) = reply.get("refitted").and_then(Value::as_u64).filter(|n| *n > 0) {
+                app.set_status(tr!(app, "ui.tspline.points_refitted", count = &count.to_string()).to_string(), false);
+            }
+        }
+        Err(error) => app.set_status(crate::friendly_error(EDGE_ORDER, &error), true),
+    }
+}
+
 /// The thin bands Continuity Band offers, by their fraction of the first cell, widest first.
 const BAND_ROWS: [(f64, &str); 3] = [(0.5, "ui.tspline.band_thin_half"), (0.25, "ui.tspline.band_thin_quarter"), (0.1, "ui.tspline.band_thin_tenth")];
 
@@ -1608,12 +1691,13 @@ pub(crate) fn menu_items(app: &SolveApp) -> Vec<crate::ui_kit::Item> {
     // none). The side's own level takes the edge's away.
     if let Some(c) = e.menu_edge.and_then(|k| e.net.chain_edges.get(k)) {
         let levels = offered_levels(&e.net, c.side, Some(c.order));
-        let mut v = vec![Item::submenu(
-            "ui.tsplineEdgeContinuity",
-            tr!(app, "ui.tspline.edge_continuity"),
-            "continuity",
-            level_rows(app, "ui.tsplineEdgeG", &levels, Some(c.order), None),
-        )];
+        // An edge of a replacement that follows the old face may have its own taken away again.
+        let rows = if e.net.fill.is_some_and(|f| f.face && f.order.is_none()) {
+            fill_rows(app, "ui.tsplineEdge", &levels, c.own.then_some(c.order), Some(!c.own))
+        } else {
+            level_rows(app, "ui.tsplineEdgeG", &levels, Some(c.order), None)
+        };
+        let mut v = vec![Item::submenu("ui.tsplineEdgeContinuity", tr!(app, "ui.tspline.edge_continuity"), "continuity", rows)];
         v.extend(tail());
         return v;
     }
@@ -1629,7 +1713,27 @@ pub(crate) fn menu_items(app: &SolveApp) -> Vec<crate::ui_kit::Item> {
         v.push(act("ui.tsplineSplitStar", tr!(app, "ui.tspline.split_round_star"), "surface_tspline_split"));
         v.push(act("ui.tsplineMergeStar", tr!(app, "ui.tspline.merge_round_star"), "surface_tspline_merge"));
     }
-    if let Some(side) = picked_side(e) {
+    if let Some(fill) = e.net.fill {
+        // Its sides are attached to the edges it was made on, and stay so: only how they meet them
+        // changes, along the picked side or all round.
+        let picked = picked_side(e);
+        if let Some(side) = picked.filter(|side| e.net.chain_edges.iter().any(|c| c.side == *side)) {
+            let (level, as_face) = e.net.met(Some(side));
+            let rows = fill_rows(
+                app,
+                "ui.tsplineContinuity",
+                &offered_levels(&e.net, side, level),
+                level,
+                (fill.face && fill.order.is_none()).then_some(as_face),
+            );
+            v.push(Item::submenu("ui.tsplineContinuity", tr!(app, "ui.tspline.continuity"), "continuity", rows));
+        }
+        let (level, as_face) = e.net.met(None);
+        // A linear cage offers Touch alone, where As the face was may ask for more.
+        let linear = e.net.degree.contains(&1);
+        let rows = fill_rows(app, "ui.tsplineAll", &offered_levels(&e.net, (0, Side::S0), level), level, (fill.face && !linear).then_some(as_face));
+        v.push(Item::submenu("ui.tsplineAll", tr!(app, "ui.tspline.all_sides_continuity"), "continuity", rows));
+    } else if let Some(side) = picked_side(e) {
         match e.net.attached.iter().find(|(s, _)| *s == side).map(|(_, level)| *level) {
             None => v.push(Item::submenu(
                 "ui.tsplineAttach",
@@ -1754,10 +1858,19 @@ fn attach_picked(app: &mut SolveApp, d: &mut Dialog, feature: u64, stage: Stage)
 }
 
 /// Continuity ▸ a level on an attached side: attach it again at that level. Without edges the
-/// command keeps the side's saved chain and pins.
+/// command keeps the side's saved chain and pins. On a fill or a replacement, the continuity of
+/// every edge along the side.
 pub(crate) fn reattach(app: &mut SolveApp, p: &Value) {
     let Some(e) = app.dialog.as_ref().and_then(edit) else { return };
     let Some(side) = picked_side(e) else { return };
+    // A fill's or replacement's side keeps its edges: only their continuity changes.
+    if e.net.fill.is_some() {
+        let Some(order) = fill_order_word(p) else { return };
+        let mut params = json!({"feature": e.feature, "order": order});
+        side_params(&mut params, side);
+        run_order(app, params);
+        return;
+    }
     let mut params = json!({"feature": e.feature, "order": continuity::word(level_param(e, side, p))});
     side_params(&mut params, side);
     run(app, ATTACH, params);
@@ -1795,11 +1908,16 @@ pub(crate) fn automatic(app: &mut SolveApp) {
 pub(crate) fn set_edge_order(app: &mut SolveApp, p: &Value) {
     let Some(e) = app.dialog.as_ref().and_then(edit) else { return };
     let Some(c) = e.menu_edge.and_then(|k| e.net.chain_edges.get(k)) else { return };
-    let asked = p.get("order").and_then(Value::as_u64).and_then(|n| usize::try_from(n).ok()).unwrap_or(0);
-    let level = offered_levels(&e.net, c.side, Some(c.order)).into_iter().filter(|level| *level <= asked).max().unwrap_or(0);
-    let mut params = json!({"feature": e.feature, "edge": [c.at.x, c.at.y, c.at.z], "order": continuity::word(level)});
+    let order = if e.net.fill.is_some() {
+        let Some(order) = fill_order_word(p) else { return };
+        order
+    } else {
+        let asked = p.get("order").and_then(Value::as_u64).and_then(|n| usize::try_from(n).ok()).unwrap_or(0);
+        continuity::word(offered_levels(&e.net, c.side, Some(c.order)).into_iter().filter(|level| *level <= asked).max().unwrap_or(0))
+    };
+    let mut params = json!({"feature": e.feature, "edge": [c.at.x, c.at.y, c.at.z], "order": order});
     side_params(&mut params, c.side);
-    run(app, EDGE_ORDER, params);
+    run_order(app, params);
 }
 
 /// Split the picked squares in four (the menu's Split in Four).
@@ -1880,16 +1998,23 @@ pub(crate) fn cancel(app: &mut SolveApp) {
     }
 }
 
-/// Put the feature back as it was when the editor opened, if it changed since: its definition and
-/// its attached sides. False when that was refused (the reason goes to the status line).
+/// Put the feature back as it was when the editor opened, if it changed since: its definition, its
+/// attached sides and a fill's or replacement's start, whose offsets and orders go with the cage. False
+/// when that was refused (the reason goes to the status line).
 pub(crate) fn cancelled(app: &mut SolveApp, e: &Edit) -> bool {
     let Some(now) = saved(app, e.feature) else { return true };
     let definition = now.get("definition").is_some_and(|d| *d == e.original);
     let attached = attached_of(&now) == e.original_attached;
-    if definition && attached {
+    let start = now.get("start").unwrap_or(&Value::Null) == &e.original_start;
+    if definition && attached && start {
         return true;
     }
-    let mut set = json!({"definition": e.original});
+    // Each whole: a key the opening state did not write is cleared, not left as it is now.
+    let whole = |was: &Value, key: &str| solidcraft_engine::cmd::tspline_whole(was.clone(), now.get(key));
+    let mut set = json!({"definition": whole(&e.original, "definition")});
+    if !start {
+        set["start"] = whole(&e.original_start, "start");
+    }
     if !attached {
         set["attached"] = e.original_attached.clone();
     }
@@ -2030,7 +2155,8 @@ mod tests {
     /// fixed points, and could not be moved). In the Opening tool, a round tube's top rim is picked
     /// with one click; a plain click on it again marks the rim where clicked, the edge staying
     /// picked; the mark dragged along the rim moves there. Applied, the fill's cage editor marks
-    /// the rim where clicked too, and a mark dragged moves it, one Undo step each.
+    /// the rim where clicked too, and a mark dragged moves it, one Undo step each. Its side's menu
+    /// then changes its continuity, never attaching it, and Cancel puts the fill back.
     #[test]
     fn fill_rim_marks_go_where_clicked_and_drag_along_the_rim() {
         let mut h = crate::scenario::Harness::new();
@@ -2078,6 +2204,7 @@ mod tests {
         assert!(saved(&h).len() == 1, "the mark saved: {:?}", saved(&h));
 
         // The cage editor: a click on the rim marks it there, one Undo step.
+        let opened = super::saved(&h.app, id);
         open(&mut h.app, id);
         h.settle();
         let steps = h.app.session.undo.len();
@@ -2095,5 +2222,25 @@ mod tests {
         let at = |q: &solidcraft_engine::schema::surface_tspline::TsplineFillMark| Vec3::new(q.at[0], q.at[1], q.at[2]);
         assert!(m.len() == 2 && m.iter().any(|q| near(at(q), -r, -r)) && !m.iter().any(|q| near(at(q), -r, r)), "moved: {m:?}");
         assert!(h.app.dialog.as_ref().is_some_and(|d| matches!(d.kind, Kind::TsplineEdit(_))), "the editor stays open");
+
+        // The rim's side, a line of it picked: attached to the opening, so its menu offers its
+        // continuity, Tangent checked, and never Attach Side or Detach Side. All Sides Continuity
+        // changes it, and Cancel puts the fill back as it was opened: its marks and continuity.
+        let e = edit_mut(&mut h.app).unwrap();
+        let line = e.net.sides.iter().position(Option::is_some).unwrap();
+        e.lines = BTreeSet::from([line]);
+        let checked = |h: &crate::scenario::Harness, menu: &str| {
+            let items = menu_items(&h.app);
+            assert!(!items.iter().any(|i| i.id == "ui.tsplineAttach" || i.id == "ui.tsplineDetach"), "a fill's side stays attached");
+            let rows = items.into_iter().find(|i| i.id == menu).map(|i| i.children).unwrap_or_default();
+            rows.into_iter().filter(|r| r.checked == Some(true)).map(|r| r.id).collect::<Vec<String>>()
+        };
+        assert_eq!(checked(&h, "ui.tsplineContinuity"), ["ui.tsplineContinuityG1"]);
+        assert_eq!(checked(&h, "ui.tsplineAll"), ["ui.tsplineAllG1"]);
+        set_all_sides(&mut h.app, &json!({"order": 2}));
+        h.settle();
+        assert_eq!(checked(&h, "ui.tsplineAll"), ["ui.tsplineAllG2"], "{:?}", h.app.status);
+        cancel(&mut h.app);
+        assert_eq!(super::saved(&h.app, id), opened, "Cancel puts the fill back: {:?}", h.app.status);
     }
 }

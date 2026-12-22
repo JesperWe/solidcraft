@@ -991,6 +991,101 @@ fn curved_windows() -> Vec<Window> {
     windows
 }
 
+/// The square of side 20's tube, its top rim filled at G1 with 4 spans: one chart whose 3 × 3 middle
+/// points are free, one of them beside a corner of the opening, whose hidden frame points follow it.
+/// Every free point moved, the start is the unshaped fill's to the bit, so the offsets kept from it
+/// put each free point back where it was moved to. Before, the start held those hidden points where
+/// the shaped cage had them, and a move beside a corner shifted every other free point (by up to 2
+/// here for a move of 1) at each build.
+#[test]
+fn a_start_reads_the_grid_and_not_the_shape() {
+    crate::test_corpus::rig_fixes();
+    let (sheet, chain) = rim_of(&polygon(&[
+        [0.0, 0.0],
+        [20.0, 0.0],
+        [20.0, 20.0],
+        [0.0, 20.0],
+    ]));
+    for order in [1, 2] {
+        let r = FillRim {
+            order,
+            spans: 4,
+            ..rim(&sheet, &chain)
+        };
+        let cage = fill(&r, true).unwrap().filled.sheet.cage;
+        let (start, roles) = fill_start_on(&r, &cage).unwrap();
+        let mut points = cage.points();
+        let mut free = 0;
+        for (k, p) in points.iter_mut().enumerate() {
+            if roles[k] == Role::Free {
+                p.z += 1.0;
+                free += 1;
+            }
+        }
+        assert_eq!(free, if order == 1 { 9 } else { 1 }, "G{order}");
+        let shaped = fill_on(&r, true, Some(&with_points(&cage, &points)))
+            .unwrap()
+            .filled
+            .sheet
+            .cage;
+        let (again, again_roles) = fill_start_on(&r, &shaped).unwrap();
+        assert_eq!((again, again_roles), (start, roles), "G{order}");
+    }
+}
+
+/// The fill of `chain`'s rim on `sheet` at order `from`, its cage `cage`, shaped (its middle free
+/// point moved 1 along y) and then met at order `to` as the app changes it: the cage closed under
+/// the new orders' rule, the start solved on it, each free point kept, filled on again. The cage
+/// keeps the spans it was laid out with, though a new fill at `to` would take others (G1 at 4 clear
+/// of the star points, G2 at 3): the rule adds no point and splits no star point's rings, each free
+/// point is where it was to the bit (`fill_on` never moves one), and every seam meets the face
+/// within the angle floor. A G2 fill's stars stand too near its rim for a thin band, so taken to G1
+/// it is Spread, as the G1 fill taken to G2 is.
+fn changes_order(
+    name: &str,
+    sheet: &Body,
+    chain: &[(usize, bool)],
+    from: usize,
+    to: usize,
+    cage: &TSpline,
+) {
+    let at = |order| FillRim {
+        order,
+        ..rim(sheet, chain)
+    };
+    let (start, roles) = fill_start_on(&at(from), cage).unwrap();
+    let free: Vec<usize> = (0..roles.len())
+        .filter(|&k| roles[k] == Role::Free)
+        .collect();
+    let mut points = cage.points();
+    points[free[free.len() / 2]].y += 1.0;
+    let shaped = with_points(cage, &points);
+    let (again, _) = fill_start_on(&at(from), &shaped).unwrap();
+    assert_eq!(
+        again, start,
+        "{name}: the start reads the grid, not the points"
+    );
+    let (ruled, report) = fill_ruled_on(&at(to), &shaped).unwrap();
+    assert_eq!(ruled, shaped, "{name} G{from} to G{to}: the grid is kept");
+    assert!(report.round_star.is_empty() && report.closed.is_empty());
+    let made = fill_on(&at(to), true, Some(&ruled)).unwrap();
+    let sheet = &made.filled.sheet;
+    let kept = assert_free_as_attached(&at(to), &ruled, &sheet.locked);
+    assert!(kept > 0, "{name} G{from} to G{to}: no free point");
+    let (_, roles) = fill_start_on(&at(to), &ruled).unwrap();
+    for ((a, b), role) in points.iter().zip(sheet.cage.points()).zip(&roles) {
+        assert!(*role != Role::Free || *a == b, "{name}: {a:?} became {b:?}");
+    }
+    for seam in &sheet.seams {
+        assert!(
+            seam.angle <= solidcore::geom::tol::ANG_TOL_RAD && seam.band.is_none(),
+            "{name} G{from} to G{to}: {}°, band {:?}",
+            seam.angle.to_degrees(),
+            seam.band
+        );
+    }
+}
+
 /// Windows in curved faces filled at G1 and at G2, each joined to its face copied out as a sheet
 /// (the owner's handle, reduced). Each rim is one smooth loop, so each fill is an O-grid, its
 /// neighbour's field sampled or analytic. The windows:
@@ -1029,7 +1124,8 @@ fn curved_windows() -> Vec<Window> {
 /// first cell, reported with a width from the side to its inner edge and a tightest radius, and
 /// the spans are 4 so the stars stand clear of its lines (the module notes, step 4); at G2 the
 /// side is Spread, no band, the spans the ring rule's 3. With the band the windows stand out
-/// within 0.023 of their sagittas, as before it.
+/// within 0.023 of their sagittas, as before it. Each fill is then shaped and met at the other
+/// order ([`changes_order`]).
 #[test]
 fn fills_of_windows_in_curved_faces_continue_the_faces() {
     crate::test_corpus::rig_fixes();
@@ -1086,6 +1182,14 @@ fn fills_of_windows_in_curved_faces_continue_the_faces() {
             assert!(
                 farthest <= radius + 0.1 * sagitta,
                 "{name} G{order}: the fill reaches {farthest} from the face's axis, past {radius} + {sagitta} / 10"
+            );
+            changes_order(
+                name,
+                sheet,
+                chain,
+                order,
+                3 - order,
+                &made.filled.sheet.cage,
             );
         }
     }

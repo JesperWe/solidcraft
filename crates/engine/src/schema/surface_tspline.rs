@@ -180,6 +180,13 @@ fn order_schema(_: &mut SchemaGenerator) -> Schema {
         "description": "g0: the side runs along the chain; g1: also tangent to the faces beside it; g2: also matching their curvature. The orders the kernel builds, g0 only where the cage is linear across the side (s0 and s1 by its degree along s, t0 and t1 along t), and g0 only for sketch curves, which have no faces beside them."})
 }
 
+/// The orders `surface.tspline.edge_order` takes: an attached side's, and a replacement's
+/// `as_face`.
+fn order_or_face_schema(_: &mut SchemaGenerator) -> Schema {
+    json_schema!({"type": "string", "enum": ["g0", "g1", "g2", "as_face"],
+        "description": "g0: the edge is only touched; g1: also tangent to the faces beside it; g2: also matching their curvature (g1 and g2 where the cage is cubic across the side, and not along sketch curves); as_face: for a T-spline that replaced a face, as the old face met it."})
+}
+
 /// A sketch curve a side runs along: a curve of a sketch, by the sketch and the curve's id.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -305,25 +312,29 @@ pub struct ContinueParams {
     pub face: Option<Point3>,
 }
 
-/// Give one edge of an attached side's chain its own continuity (per-edge orders).
+/// Give one edge of an attached side's chain its own continuity (per-edge orders), or change how a
+/// fill or a replacement meets an edge, a side's edges, or all of them.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(deny_unknown_fields)]
 pub struct EdgeOrderParams {
     /// The T-spline Surface feature, by id or name.
     pub feature: IdOrName,
-    /// The attached side whose chain holds the edge.
+    /// The attached side whose chain holds the edge. On a fill or a replacement, given without
+    /// `edge`, every edge along that side changes; left out with `edge`, all of them do.
+    #[serde(default)]
     #[schemars(schema_with = "side_schema")]
-    pub side: String,
+    pub side: Option<String>,
     /// The chart whose side it is (default 0; any chart side of the side of the sheet, as for
     /// attach).
     #[serde(default)]
     pub chart: Option<usize>,
     /// A world point on the edge (mm): an edge of the side's chain, as the net's `chain_edges`
-    /// lists them.
-    pub edge: Point3,
+    /// lists them. Only a fill or a replacement may leave it out.
+    #[serde(default)]
+    pub edge: Option<Point3>,
     /// How the side meets the faces beside that edge. The side's own order takes the edge's own
     /// order away, so it follows the side's again.
-    #[schemars(schema_with = "order_schema")]
+    #[schemars(schema_with = "order_or_face_schema")]
     pub order: String,
 }
 
@@ -407,7 +418,8 @@ pub struct TsplineNet {
     /// Each control point's weight, in the order of `points`, frame points included: 1 leaves the
     /// surface as the points alone shape it, more pulls it towards the point, less loosens it.
     pub weights: Vec<f64>,
-    /// The attached sides.
+    /// The attached sides; for a fill or a replacement every side, each at the highest order of its
+    /// edges (`chain_edges` gives each edge's).
     pub attached: Vec<TsplineAttached>,
     /// One widget per attached edge with two faces beside it, at G1 and G2: the face it continues.
     /// Empty when the sheet does not build.
@@ -429,6 +441,9 @@ pub struct TsplineNet {
     /// A fill's layout as built (its corners and split points, for the editor's markers); null for
     /// a sheet that is not a fill, and where the fill does not build.
     pub fill_layout: Option<TsplineFillLayout>,
+    /// How a fill or a replacement meets its edges, as saved: what `surface.tspline.edge_order`
+    /// changes on it. Null for any other sheet.
+    pub fill_continuity: Option<TsplineFillContinuity>,
     /// A fill's marks on its rim, as saved: what `surface.tspline.mark` changes. Empty for a sheet
     /// that is not a fill.
     pub fill_marks: Vec<TsplineFillMark>,
@@ -438,6 +453,16 @@ pub struct TsplineNet {
     /// each on its exact edge). Empty for a sheet that is not a fill; an edge no longer found is
     /// left out.
     pub fill_rim: Vec<Vec<[f64; 3]>>,
+}
+
+/// How a fill or a replacement meets the edges it was made on, as saved.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct TsplineFillContinuity {
+    /// What it was made on: `opening` or `face`.
+    pub of: String,
+    /// The order of every edge without its own (`chain_edges[].own`): g0, g1, g2, or `as_face` for a
+    /// replacement that meets each edge as the old face did.
+    pub order: String,
 }
 
 /// A mark on a fill's rim, as the net lists it.
@@ -570,6 +595,11 @@ pub struct TsplineEdited {
     /// run's lowest chart (the seam's own name). Left out for other edits.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub side: Option<TsplineSheetSide>,
+    /// After a change of how a fill or a replacement meets its edges: how many of the control
+    /// points you had shaped no longer stand where they did, now set by the edges or by a grid line
+    /// the new order added beside them. Left out for other edits.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub refitted: Option<usize>,
 }
 
 /// A grid line added to close the cage to analysis-suitability.

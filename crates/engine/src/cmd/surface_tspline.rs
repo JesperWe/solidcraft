@@ -49,7 +49,10 @@
 //! change keeps the absolute points and rebases (`solidcraft_doc::tspline_surface::rebase_fill`:
 //! the start solved again on the new grid, the offsets taken from it), so the shape does not move
 //! at the edit. `surface.tspline.join` sews the fill in or takes it out. A fill's sides follow its
-//! rim, so attach, detach, continue and edge_order refuse it.
+//! rim, so attach, detach and continue refuse it, and the net lists them as attached.
+//! `surface.tspline.edge_order` changes how a fill or a replacement meets its edges: one edge, a
+//! side's, or all of them. The cage keeps its layout and, once shaped, its points
+//! (`write_reordered`); an unshaped one takes the start of its new orders.
 //!
 //! `surface.tspline.replace` replaces a face (design §7, §9.1): the kernel lays a cage out on the
 //! face's loops, fits it to the face and sews it back in its place; the reply adds how closely it
@@ -67,7 +70,9 @@ use solidcraft_geom::prelude::*;
 use solidcraft_kernel::Construction;
 use solidcraft_kernel::Continuity;
 use solidcraft_kernel::api::{Vec2, Vec3};
-use solidcraft_kernel::tspline::{BAND_LEAST, BAND_MOST, FILL_SPANS, TAddedLine, TAttached, TDir, TFillFamily, TFilled, TFlip, TRowCut, TSeam};
+use solidcraft_kernel::tspline::{
+    BAND_LEAST, BAND_MOST, FILL_SPANS, TAddedLine, TAttached, TDir, TFillFamily, TFillSide, TFilled, TFlip, TRowCut, TSeam,
+};
 
 use super::CommandSpec;
 use super::features::{add_feature, add_feature_local, plane_param};
@@ -79,7 +84,7 @@ use crate::schema::surface_tspline::{
     TsplineFillLayout, TsplineFillResult, TsplineFillSeam, TsplineFillStar, TsplineFlip, TsplineNet, TsplineParams, TsplineReplaceFit,
     TsplineReplaceResult, TsplineSheetSide, TsplineSide, TsplineSquare, TsplineStar, TsplineWeightRange, WeightParams, WeightRangeParams,
 };
-use crate::schema::surface_tspline::{BandParams, MarkParams, TsplineBand, TsplineFillMark};
+use crate::schema::surface_tspline::{BandParams, MarkParams, TsplineBand, TsplineFillContinuity, TsplineFillMark};
 use crate::schema::types::Point3;
 use crate::schema::{TypedContract, output_schema_for};
 use crate::{Result, Session};
@@ -105,9 +110,14 @@ const MARK: TypedContract<MarkParams> = TypedContract::new();
 const LOCKED: &str = "a locked point follows its attachment: detach the side to move it";
 /// What a move of a point a fill's rim locks is told.
 const LOCKED_FILL: &str = "This point follows the fill's rim, so it doesn't move. Tip: move a point inside the fill.";
-/// What attach, detach, continue and edge_order are told for a fill.
-const FILL_SIDES: &str =
-    "A fill's sides follow its rim, so they aren't attached one by one. Tip: fill the opening again to change its rim or how it meets it.";
+/// What attach, detach, continue and band are told for a fill or a replacement.
+const FILL_SIDES: &str = "This T-spline's sides are attached to the edges it was made on, and stay so. Tip: change how they meet them with their Continuity (surface.tspline.edge_order).";
+/// What a linear fill or replacement is told of an order above Touch.
+const LINEAR_FILL: &str = "A linear T-spline meets its edges at Touch (g0) only. Tip: make it again with degree 3 for Tangent or Curvature.";
+/// What a change of continuity is told that would leave no control point free.
+const NO_ROOM: &str = "This grid is too coarse for that continuity: its sides would hold every control point, and the surface could swing far off. Tip: split all its squares in four first, then change the continuity.";
+/// The order that lets a replacement meet its edges as the old face did.
+const AS_FACE: &str = "as_face";
 /// What an attachment to edges and curves at once is told.
 const MIXED: &str = "A side attaches to a body's edges or to sketch curves, not both. Tip: include the edges in a 3D sketch (Include 3D Geometry) and pick them there with the curves.";
 
@@ -133,7 +143,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         .contract(&SPLIT)
         .output(output_schema_for::<TsplineEdited>)
         .params(
-            "feature: id|name of a T-spline Surface; squares: [[s, t] | {chart, at: [s, t]}] parameter points, each inside a grid square to split in four ([s, t] is in chart 0, a cage's only chart unless it has several; grid line k of a new grid has knot value k, so square (i, j) holds [i + 0.5, j + 0.5]). A cross goes in each square and nowhere else: the new points sit on the cage, halfway along the square's sides and at its middle, and no other point moves. The surface changes near the split, its outline included. cut?: both|lengthwise|crosswise (default both, in four): lengthwise and crosswise cut each square in two instead, by one line through its middle along or across the row the squares make (the way picked neighbours lie, beside it or across a join; for a square with none, along its longer pair of sides as the cage measures them), its 2 points halfway along the square's sides, so a row of squares beside an edge cut lengthwise gains one row of points parallel to it and no line across; squares that make no one row (an L, a block two wide) are refused, naming a square. A square in a star point's rings (a net square with `star` set) splits every square within two rings of its cluster's star points instead (once per cluster with a cut), and the cage is closed to analysis-suitability after it; the reply's `round_star` names each such star point and `closed` the lines added.",
+            "feature: id|name of a T-spline Surface; squares: [[s, t] | {chart, at: [s, t]}] parameter points, each inside a grid square to split in four ([s, t] is in chart 0, a cage's only chart unless it has several; grid line k of a new grid has knot value k, so square (i, j) holds [i + 0.5, j + 0.5]). A cross goes in each square and nowhere else: the new points sit on the cage, halfway along the square's sides and at its middle, and no other point moves. The surface changes near the split, its outline included. cut?: both|lengthwise|crosswise (default both, in four): lengthwise and crosswise cut each square in two instead, by one line through its middle along or across the row the squares make (the way picked neighbours lie, beside it or across a join; for a square with none, along its longer pair of sides as the cage measures them), its 2 points halfway along the square's sides, so a row of squares beside an edge cut lengthwise gains one row of points parallel to it and no line across; squares that make a block (two wide or more, an L, the whole grid) are all cut the same way, lengthwise along the block's longer direction as the cage measures it and crosswise across it, so a whole tall grid cut crosswise doubles its rows; a block that turns round a star point is refused, naming a square. A square in a star point's rings (a net square with `star` set) splits every square within two rings of its cluster's star points instead (once per cluster with a cut), and the cage is closed to analysis-suitability after it; the reply's `round_star` names each such star point and `closed` the lines added.",
         ),
     CommandSpec::new("surface.tspline.merge", "Merge T-spline Squares", crate::checked!("surface.tspline.merge", merge))
         .icon("surface_tspline_merge")
@@ -177,7 +187,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         .contract(&EDGE_ORDER)
         .output(output_schema_for::<TsplineEdited>)
         .params(
-            "feature: id|name of a T-spline Surface; side: s0|s1|t0|t1, a side attached to a body's edges; chart?: its chart (default 0; any chart side of the side of the sheet, as for attach); edge: [x,y,z] world point on an edge of its chain (the net's chain_edges[].at); order: g0|g1|g2, how the side meets the faces beside that edge alone (the orders attach builds; g1 and g2 where the cage is cubic across the side). The side is eased from one edge's order to the next over about one cage square past the vertex between them, so it stays smooth there; every other edge keeps its order. The side's own order takes the edge's own order away. The edge is kept by its persistent name, as the chain's edges are, so it keeps its order through upstream changes that keep it, and an edge the chain no longer holds loses it. A side along sketch curves takes g0 only: a higher order is refused with the reason.",
+            "feature: id|name of a T-spline Surface; side: s0|s1|t0|t1, a side attached to a body's edges; chart?: its chart (default 0; any chart side of the side of the sheet, as for attach); edge: [x,y,z] world point on an edge of its chain (the net's chain_edges[].at); order: g0|g1|g2 (or as_face, below), how the side meets the faces beside that edge alone (the orders attach builds; g1 and g2 where the cage is cubic across the side). The side is eased from one edge's order to the next over about one cage square past the vertex between them, so it stays smooth there; every other edge keeps its order. The side's own order takes the edge's own order away. The edge is kept by its persistent name, as the chain's edges are, so it keeps its order through upstream changes that keep it, and an edge the chain no longer holds loses it. A side along sketch curves takes g0 only: a higher order is refused with the reason. For a T-spline made by surface.tspline.fill or surface.tspline.replace, whose sides are always attached, `side` and `edge` may be left out: with `edge`, that edge of the opening or face alone changes; with `side` alone, every edge along that side; with neither, all of them. An edge is changed whole, also where a mark cuts it between two sides. order as_face lets a replacement meet its edges as the old face did (one edge or side only while the rest follow it: the net's fill_continuity.order is as_face). The layout stays; points you moved keep their places wherever they stay free, and the reply's refitted counts those that could not (g2 holds the first inner row too, g1 only the edge); an unshaped surface takes the smooth start of its new orders. Refused where the grid is so coarse that the sides would hold every point (split its squares first).",
         ),
     CommandSpec::new("surface.tspline.band", "Set T-spline Continuity Band", crate::checked!("surface.tspline.band", band))
         .icon("surface_tspline")
@@ -362,9 +372,11 @@ fn write_fill(
     sewn: Option<Option<&Sewn>>,
     besides: &Besides,
 ) -> Result<Value> {
+    let saved = s.doc.feature(f.id).map(|x| serde_json::to_value(&x.kind)).transpose().map_err(|e| bad(cmd, e.to_string()))?;
+    let was = |key: &str| saved.as_ref().and_then(|k| k.get(key));
     let mut set = serde_json::Map::new();
-    set.insert("definition".into(), serde_json::to_value(definition).map_err(|e| bad(cmd, e.to_string()))?);
-    set.insert("start".into(), serde_json::to_value(start).map_err(|e| bad(cmd, e.to_string()))?);
+    set.insert("definition".into(), whole(serde_json::to_value(definition).map_err(|e| bad(cmd, e.to_string()))?, was("definition")));
+    set.insert("start".into(), whole(serde_json::to_value(start).map_err(|e| bad(cmd, e.to_string()))?, was("start")));
     if let Some(sewn) = sewn {
         set.insert("sewn".into(), serde_json::to_value(sewn).map_err(|e| bad(cmd, e.to_string()))?);
     }
@@ -380,17 +392,132 @@ fn write_fill(
 /// (the free points and their offsets are the rebase's). `besides` is what the edit did besides;
 /// the rule's closure is added to it.
 fn write_rebased(s: &mut Session, cmd: &str, f: &Found, fill: &Fill, edited: Definition, besides: Besides) -> Result<Value> {
+    let Rebased { definition, start, besides, .. } = rebased(s, cmd, f, fill, &edited, true, besides)?;
+    write_fill(s, cmd, f, &definition, &start, None, &besides)
+}
+
+/// A fill rebased and built once ([`rebased`]).
+struct Rebased {
+    definition: Definition,
+    start: Start,
+    made: TFilled<solidcraft_kernel::Body>,
+    besides: Besides,
+}
+
+/// `edited` rebased for `fill`, whose start names the orders to meet its edges at, and built, its
+/// cage as fitted ([`write_rebased`]). With `keep` off the free points take the start itself, on the
+/// same grid, in place of keeping their places.
+fn rebased(s: &mut Session, cmd: &str, f: &Found, fill: &Fill, edited: &Definition, keep: bool, mut besides: Besides) -> Result<Rebased> {
     s.flush_deferred_edits();
     let st = s.model.state_before(f.id);
-    let (definition, start, rebased) =
-        ts::rebase_fill(&s.doc, &st, f.component, &f.name, &edited, &fill.start, fill.sewn.as_ref()).map_err(|e| bad(cmd, e.to_string()))?;
-    let rebased_fill = Fill { start: start.clone(), sewn: fill.sewn.clone() };
-    let made = build_fill(s, cmd, f, &definition, &rebased_fill)?;
-    let definition = definition.fitted(made.cage).map_err(|e| bad(cmd, e.to_string()))?;
-    let mut besides = besides;
-    besides.closed.extend(rebased.closed.iter().copied());
-    besides.round_star.extend(rebased.round_star.iter().copied());
-    write_fill(s, cmd, f, &definition, &start, None, &besides)
+    let (definition, mut start, answer) =
+        ts::rebase_fill(&s.doc, &st, f.component, &f.name, edited, &fill.start, fill.sewn.as_ref()).map_err(|e| bad(cmd, e.to_string()))?;
+    if !keep {
+        start.offsets.fill(Vec3::ZERO);
+    }
+    let made = build_fill(s, cmd, f, &definition, &Fill { start: start.clone(), sewn: fill.sewn.clone() })?;
+    let definition = definition.fitted(made.cage.clone()).map_err(|e| bad(cmd, e.to_string()))?;
+    besides.closed.extend(answer.closed.iter().copied());
+    besides.round_star.extend(answer.round_star.iter().copied());
+    Ok(Rebased { definition, start, made, besides })
+}
+
+/// `surface.tspline.edge_order` on a fill or a replacement: the edge at `edge`, every edge along
+/// `side`, or with neither all of them, met at `order`. The cage as built is rebased for the new
+/// orders (design §4.3) on its own layout: a shaped one keeps every free point where it is, one the
+/// new orders hold is fitted to the edges (the reply counts those the user had placed); an unshaped
+/// one takes the new orders' start, as a fill made at them does. A change that changes nothing
+/// writes nothing.
+fn write_reordered(s: &mut Session, cmd: &str, f: &Found, fill: &Fill, q: &EdgeOrderParams, p: &Value) -> Result<Value> {
+    let order = if q.order.trim() == AS_FACE {
+        if fill.start.kind == StartKind::Fill {
+            return Err(bad(cmd, "An opening has no old face to follow. Tip: choose Touch (g0), Tangent (g1) or Curvature (g2)."));
+        }
+        None
+    } else {
+        Some(crate::params::continuity(cmd, p.get("order"), "`order`", Construction::TsplineAttach)?)
+    };
+    if f.definition.degree.contains(&1) && order != Some(Continuity::G0) {
+        return Err(bad(cmd, LINEAR_FILL));
+    }
+    let side = q.side.as_deref().map(|v| side_param(v, cmd)).transpose()?;
+    if q.chart.is_some() && side.is_none() {
+        return Err(bad(cmd, "`chart` goes with `side`: give both, or neither for every edge"));
+    }
+    let made = build_fill(s, cmd, f, &f.definition, fill)?;
+    let mut besides = Besides::default();
+    let edges: Option<Vec<Vec3>> = match (&q.edge, side) {
+        (Some(edge), _) => {
+            let at = solidcraft_doc::apply_point(&f.to_frame, edge.0);
+            if !at.is_finite() {
+                return Err(bad(cmd, "`edge` must be a finite point"));
+            }
+            Some(vec![at])
+        }
+        (None, Some(side)) => {
+            let part = (q.chart.unwrap_or(0), side.kernel());
+            let along = made.layout.sides.iter().find(|x| x.parts.contains(&part)).ok_or_else(|| {
+                bad(
+                    cmd,
+                    format!("{} meets no edge: it lies inside the sheet. Tip: use a side the net lists in `sides`.", ts::side_name(part.0, side)),
+                )
+            })?;
+            besides = besides.on(along.chart, Side::from_kernel(along.side));
+            Some(along.edges.iter().map(|(at, _)| *at).collect())
+        }
+        (None, None) => None,
+    };
+    let st = s.model.state_before(f.id);
+    let start = ts::with_fill_order(&s.doc, &st, f.component, &fill.start, fill.sewn.as_ref(), edges.as_deref(), order)
+        .map_err(|e| bad(cmd, e.to_string()))?;
+    besides.refitted = Some(0);
+    if start == fill.start {
+        return reply(cmd, f, &f.definition, &besides);
+    }
+    let current = f.definition.fitted(made.cage.clone()).map_err(|e| bad(cmd, e.to_string()))?;
+    let next = Fill { start, sewn: fill.sewn.clone() };
+    // Shaping made for the old orders may cross the new ones, which only the build shows, some of it
+    // in the timeline's rebuild, where a fill is sewn: a refusal with no way out of its own gets one.
+    let unsuited = |e: crate::EngineError| {
+        let e = match e {
+            crate::EngineError::BadParams { msg, .. } => msg,
+            e => e.to_string(),
+        };
+        if e.contains("Tip: ") {
+            return bad(cmd, e);
+        }
+        bad(
+            cmd,
+            format!(
+                "{}. Tip: these edges don't take this continuity with the surface as it is shaped now: move the points beside them back towards their neighbours, or choose another.",
+                e.trim_end_matches('.')
+            ),
+        )
+    };
+    let mut done = rebased(s, cmd, f, &next, &current, ts::is_shaped(&fill.start), besides).map_err(unsuited)?;
+    // Sides that between them hold every point leave nothing to carry the sheet from one to the
+    // other: it can swing far off the opening (a four-cornered one of 2 spans at Curvature did).
+    if made.free.contains(&true) && !done.made.free.contains(&true) {
+        return Err(bad(cmd, NO_ROOM));
+    }
+    done.besides.refitted = Some(ts::refitted(&made, &done.made));
+    write_fill(s, cmd, f, &done.definition, &done.start, None, &done.besides).map_err(unsuited)
+}
+
+/// `new`, a field as it is to be saved, with every key it leaves out that `old`, the saved one, has
+/// set empty: `timeline.edit` merges objects, so a key a definition or a start no longer writes (the
+/// edges' own orders, the marks, the further charts) would otherwise stay as it was.
+pub fn whole(new: Value, old: Option<&Value>) -> Value {
+    let (Value::Object(mut new), Some(Value::Object(old))) = (new.clone(), old) else { return new };
+    for (key, was) in old {
+        let now = match (new.remove(key), was) {
+            (Some(now), _) => whole(now, Some(was)),
+            (None, Value::Array(_)) => json!([]),
+            (None, _) => Value::Null,
+        };
+        new.insert(key.clone(), now);
+    }
+    Value::Object(new)
 }
 
 /// The side `v` names.
@@ -509,6 +636,7 @@ pub fn net(s: &Session, id: u64) -> Result<TsplineNet> {
     let before = s.model.state_before(id);
     let (definition, locked, flips, seams, fill_layout) = shown(s, &f);
     let definition = &definition;
+    let (fill_layout, fill_sides) = fill_layout.map_or((None, Vec::new()), |(layout, sides)| (Some(layout), sides));
     // The lines, squares, frame points, star points and sides from one build of the cage.
     let net = definition.net().map_err(|e| bad(cmd, e.to_string()))?;
     Ok(TsplineNet {
@@ -529,7 +657,13 @@ pub fn net(s: &Session, id: u64) -> Result<TsplineNet> {
             .map(|q| TsplineSide {
                 chart: q.chart,
                 side: Side::from_kernel(q.side).as_str().into(),
-                run: q.run.map(|(chart, side)| sheet_side(chart, Side::from_kernel(side))),
+                // A fill names each of its sides, one closed round its rim among them.
+                run: fill_sides
+                    .iter()
+                    .find(|x| x.parts.contains(&(q.chart, q.side)))
+                    .map(|x| (x.chart, x.side))
+                    .or(q.run)
+                    .map(|(chart, side)| sheet_side(chart, Side::from_kernel(side))),
                 points: q.points,
             })
             .collect(),
@@ -544,6 +678,12 @@ pub fn net(s: &Session, id: u64) -> Result<TsplineNet> {
                 order: a.order.as_str().into(),
                 to: if a.body().is_some() { "edges" } else { "curves" }.into(),
             })
+            .chain(fill_sides.iter().map(|x| TsplineAttached {
+                chart: x.chart,
+                side: Side::from_kernel(x.side).as_str().into(),
+                order: x.order.as_str().into(),
+                to: "edges".into(),
+            }))
             .collect(),
         flips: flips
             .into_iter()
@@ -562,6 +702,7 @@ pub fn net(s: &Session, id: u64) -> Result<TsplineNet> {
         chain_edges: ts::chain_edges(&s.doc, &before, f.component, &f.attached)
             .into_iter()
             .map(|e| TsplineChainEdge { chart: e.chart, side: e.side.as_str().into(), at: world(e.at), order: e.order.as_str().into(), own: e.own })
+            .chain(fill_chain_edges(s, &before, &f, &fill_sides))
             .collect(),
         // The bodies and sketches the sheet is built among: a side attaches to these and no others.
         attachable: before.bodies.iter().filter(|b| !b.body.is_mesh()).map(|b| b.name.clone()).collect(),
@@ -589,6 +730,14 @@ pub fn net(s: &Session, id: u64) -> Result<TsplineNet> {
             })
             .collect(),
         fill_layout,
+        fill_continuity: f.fill.as_ref().map(|x| TsplineFillContinuity {
+            of: match x.start.kind {
+                StartKind::Fill => "opening",
+                StartKind::Replace => "face",
+            }
+            .into(),
+            order: x.start.rim.as_ref().map(|r| r.order).or(x.start.order).map_or(AS_FACE, Continuity::as_str).into(),
+        }),
         fill_marks: f
             .fill
             .iter()
@@ -611,6 +760,40 @@ pub fn net(s: &Session, id: u64) -> Result<TsplineNet> {
             .map(|line| line.into_iter().map(world).collect())
             .collect(),
     })
+}
+
+/// The edges a fill's or replacement's sides `sides` meet, as the net lists an attached side's: each
+/// once a side (not once per piece where a mark cuts it) with the order it is met at and whether it
+/// is its own.
+fn fill_chain_edges(s: &Session, before: &solidcraft_doc::ModelState, f: &Found, sides: &[TFillSide]) -> Vec<TsplineChainEdge> {
+    let Some(fill) = &f.fill else { return Vec::new() };
+    let edges: Vec<(&TFillSide, Vec3, Continuity)> = sides.iter().flat_map(|x| x.edges.iter().map(move |(at, order)| (x, *at, *order))).collect();
+    let points: Vec<Vec3> = edges.iter().map(|(_, at, _)| *at).collect();
+    let own = ts::own_orders(&s.doc, before, f.component, &fill.start, fill.sewn.as_ref(), &points);
+    let mut seen: Vec<(usize, Side, usize)> = Vec::with_capacity(edges.len());
+    edges
+        .into_iter()
+        .zip(own)
+        .filter(|((x, ..), (edge, _))| {
+            let Some(edge) = *edge else { return true };
+            let key = (x.chart, Side::from_kernel(x.side), edge);
+            let new = !seen.contains(&key);
+            if new {
+                seen.push(key);
+            }
+            new
+        })
+        .map(|((x, at, order), (_, own))| {
+            let w = solidcraft_doc::apply_point(&f.frame, at);
+            TsplineChainEdge {
+                chart: x.chart,
+                side: Side::from_kernel(x.side).as_str().into(),
+                at: [w.x, w.y, w.z],
+                order: order.as_str().into(),
+                own,
+            }
+        })
+        .collect()
 }
 
 /// How far a rim edge's sample may stand off the edge between its points (mm): fine enough that
@@ -640,14 +823,14 @@ fn rim_polylines(s: &Session, before: &solidcraft_doc::ModelState, f: &Found, ri
 /// rebuild fits the locked rows, and the saved cage keeps only the last edit's fit, so a chain that
 /// moved since leaves it behind). A saved attachment the kernel refuses still gives the saved cage:
 /// no point locked, no widget.
-fn shown(s: &Session, f: &Found) -> (Definition, Vec<bool>, Vec<TFlip>, Vec<TSeam>, Option<TsplineFillLayout>) {
+fn shown(s: &Session, f: &Found) -> (Definition, Vec<bool>, Vec<TFlip>, Vec<TSeam>, Option<(TsplineFillLayout, Vec<TFillSide>)>) {
     if let Some(fill) = &f.fill {
         // A fill as built, its rim rows fitted and locked (with Join off: the cage does not depend
         // on it, and the net is read on the window thread); it has no flip widgets.
         let before = s.model.state_before(f.id);
         let built = ts::build_fill(&s.doc, &before, f.component, &f.name, &f.definition, &fill.start, fill.query_sewn()).ok().and_then(|made| {
             let locked = fill_held(&made);
-            let layout = layout_reply(&made, &f.frame);
+            let layout = (layout_reply(&made, &f.frame), made.layout.sides.clone());
             let fitted = f.definition.fitted(made.cage).ok()?;
             (locked.len() == fitted.points.len()).then_some((fitted, locked, Vec::new(), Vec::new(), Some(layout)))
         });
@@ -686,6 +869,8 @@ struct Besides {
     closed: Vec<TAddedLine>,
     round_star: Vec<usize>,
     side: Option<(usize, Side)>,
+    /// How many points the user had placed a change of a fill's orders could not keep in place.
+    refitted: Option<usize>,
 }
 
 impl Besides {
@@ -695,6 +880,7 @@ impl Besides {
             closed: edits.iter().flat_map(|e| e.closed.iter().copied()).collect(),
             round_star: edits.iter().flat_map(|e| e.round_star.iter().copied()).collect(),
             side: None,
+            refitted: None,
         }
     }
 
@@ -727,6 +913,7 @@ fn reply(cmd: &str, f: &Found, definition: &Definition, besides: &Besides) -> Re
         closed: closed_lines(&besides.closed),
         round_star: besides.round_star.clone(),
         side: besides.side.map(|(chart, side)| sheet_side(chart, side)),
+        refitted: besides.refitted,
     };
     serde_json::to_value(reply).map_err(|e| bad(cmd, e.to_string()))
 }
@@ -1274,15 +1461,27 @@ fn continue_face(s: &mut Session, p: &Value) -> Result<Value> {
 /// `surface.tspline.edge_order`: give one edge of an attached side's chain of edges its own order,
 /// or, at the side's own order, take it away. The cage is refined for the side's highest order,
 /// and the side fitted again; a change that changes nothing (Touch on a side along sketch curves,
-/// the side's order on an edge that has none of its own) writes nothing.
+/// the side's order on an edge that has none of its own) writes nothing. A fill or a replacement
+/// is [`write_reordered`]'s.
 fn edge_order(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "surface.tspline.edge_order";
     let q: EdgeOrderParams = serde_json::from_value(p.clone()).map_err(|e| bad(cmd, e.to_string()))?;
     let f = tspline_feature(s, p, cmd)?;
-    not_for_fill(&f, cmd, FILL_SIDES)?;
-    let (chart, side) = chart_param(&f, q.chart, side_param(&q.side, cmd)?, cmd)?;
+    if let Some(fill) = f.fill.clone() {
+        return write_reordered(s, cmd, &f, &fill, &q, p);
+    }
+    let (Some(side), Some(edge)) = (&q.side, &q.edge) else {
+        return Err(bad(
+            cmd,
+            "give `side` and `edge`: only a fill or a replacement changes a whole side or every edge here. Tip: surface.tspline.attach with `order` changes an attached side",
+        ));
+    };
+    if q.order.trim() == AS_FACE {
+        return Err(bad(cmd, "`order` as_face is for a T-spline that replaced a face. Tip: choose g0, g1 or g2"));
+    }
+    let (chart, side) = chart_param(&f, q.chart, side_param(side, cmd)?, cmd)?;
     let order = crate::params::continuity(cmd, p.get("order"), "`order`", Construction::TsplineAttach)?;
-    let edge = solidcraft_doc::apply_point(&f.to_frame, q.edge.0);
+    let edge = solidcraft_doc::apply_point(&f.to_frame, edge.0);
     s.flush_deferred_edits();
     let st = s.model.state_before(f.id);
     let attached = ts::with_edge_order(&s.doc, &st, f.component, &f.attached, chart, side, edge, order).map_err(|e| bad(cmd, e.to_string()))?;

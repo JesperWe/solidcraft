@@ -14,9 +14,9 @@ use solidcraft_kernel_api::record::Vec3;
 
 pub use solidcraft_kernel_api::tspline::{
     BAND_DEFAULT, BAND_LEAST, BAND_MOST, CageSquare, FILL_SPANS, MAX_CHARTS, MAX_POINTS, MAX_VALENCE, MAX_WEIGHT, MIN_WEIGHT, TAddedLine, TAttached,
-    TBand, TBandSeam, TChain, TChart, TCurve, TDir, TFill, TFillFamily, TFillLayout, TFillRebased, TFillSaved, TFilled, TFlip, TJoin, TMarkClass,
-    TNet, TReplace, TReplaceFit, TReplaced, TReweighted, TRimMark, TRowCut, TRuled, TRun, TSeam, TSheetSide, TSide, TSplineDef, TSplineError, TSplit,
-    TStar, TTie, TWeightChange, TWeightRange, sentence,
+    TBand, TBandSeam, TChain, TChart, TCurve, TDir, TFill, TFillFamily, TFillLayout, TFillRebased, TFillSaved, TFillSide, TFilled, TFlip, TJoin,
+    TMarkClass, TNet, TReplace, TReplaceFit, TReplaced, TReweighted, TRimMark, TRowCut, TRuled, TRun, TSeam, TSheetSide, TSide, TSplineDef,
+    TSplineError, TSplit, TStar, TTie, TWeightChange, TWeightRange, sentence,
 };
 
 #[cfg(not(feature = "solidcore"))]

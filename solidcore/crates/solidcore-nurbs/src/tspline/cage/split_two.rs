@@ -11,9 +11,16 @@
 //! row, so a row of squares beside the sheet's edge gains one row of points between the edge and the
 //! next row and no line across; [`RowCut::Crosswise`] cuts across it. A picked square with no picked
 //! neighbour is a row of its own along its longer pair of sides, measured on the cage in 3D (each
-//! side the polyline through the cage points on it; a tie runs along s). A square whose picked
-//! neighbours lie both along and across it (an L, a block two squares wide) has no one row: the
-//! edit is refused, naming the square, with the tip to pick one row.
+//! side the polyline through the cage points on it; a tie runs along s).
+//!
+//! Where a square has picked neighbours both along and across it (a block two squares wide, an L,
+//! the whole grid), the connected squares are a block, and every one is cut the same way: a block
+//! runs along its longer direction as a lone square does, so the whole of a tall grid cut crosswise
+//! gains a row in every row. Its length in a direction is that of the longest line of its squares
+//! inside one chart (a line at a square's middle, each square it crosses counted by the mean of its
+//! two sides along it, on the cage in 3D; a tie runs along s of its first picked square's chart).
+//! The direction is carried from square to square, across joins as well. Round a star point it can
+//! come back turned, so that along and across mean nothing: the edit is refused, naming a square.
 //!
 //! # The edit
 //!
@@ -35,7 +42,7 @@ use super::super::{Dir, Side, SplineError, SplineResult, TSpline};
 use super::{cut_in, missing_line, square_values, AtlasEdges, Edges};
 
 /// Which way [`TSpline::split_squares_in_two`] cuts each picked square: along or across the row
-/// the picked squares make (the `split_two` module notes).
+/// or block the picked squares make (the `split_two` module notes).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RowCut {
     /// Along the row: a row of squares beside an edge gains one row of points parallel to it.
@@ -58,7 +65,7 @@ impl TSpline {
     /// where they are; each cut's new points go on the cage, halfway along the square's sides. A
     /// square in a star point's rings splits its cluster's rings instead, once per cluster, closed
     /// to analysis-suitability, as [`TSpline::split_squares_report`] reports it. Refused: a point
-    /// in no square, a chart the cage does not have, and squares that make no one row.
+    /// in no square, a chart the cage does not have, and a block that turns round a star point.
     pub fn split_squares_in_two(
         &self,
         squares: &[(usize, [f64; 2])],
@@ -139,11 +146,13 @@ impl TSpline {
     fn cut_lines(&self, picks: &[Pick], cut: RowCut, edits: &AtlasEdges) -> SplineResult<Vec<Dir>> {
         // Per pick, whether a picked neighbour lies along s and along t, in its chart.
         let mut ways = vec![[false; 2]; picks.len()];
+        let mut met: Vec<[(usize, Dir); 2]> = Vec::new();
         for (a, pa) in picks.iter().enumerate() {
             for (b, pb) in picks.iter().enumerate().skip(a + 1) {
                 let Some((da, db)) = self.neighbours(pa, pb, edits) else {
                     continue;
                 };
+                met.push([(a, da), (b, db)]);
                 for (k, d) in [(a, da), (b, db)] {
                     if let Some([along_s, along_t]) = ways.get_mut(k) {
                         let slot = if d == Dir::S { along_s } else { along_t };
@@ -152,15 +161,16 @@ impl TSpline {
                 }
             }
         }
+        let blocks = self.block_ways(picks, &ways, &met, edits)?;
         picks
             .iter()
-            .zip(&ways)
-            .map(|(p, way)| {
-                let row = match *way {
-                    [true, true] => return Err(self.no_one_row(p)),
-                    [true, false] => Dir::S,
-                    [false, true] => Dir::T,
-                    [false, false] => {
+            .zip(ways.iter().zip(blocks))
+            .map(|(p, (way, block))| {
+                let row = match (block, *way) {
+                    (Some(d), _) => d,
+                    (None, [true, false]) => Dir::S,
+                    (None, [false, true]) => Dir::T,
+                    (None, _) => {
                         let e = edits.charts.get(p.chart).ok_or_else(missing_line)?;
                         if sides_length(e, &p.rect, Dir::T) > sides_length(e, &p.rect, Dir::S) {
                             Dir::T
@@ -176,6 +186,61 @@ impl TSpline {
                 })
             })
             .collect()
+    }
+
+    /// Per pick, the way its block runs in its chart, or `None` where the connected picks are a row
+    /// (module notes). `ways` and `met` are the picked neighbours, as `cut_lines` reads them.
+    fn block_ways(
+        &self,
+        picks: &[Pick],
+        ways: &[[bool; 2]],
+        met: &[[(usize, Dir); 2]],
+        edits: &AtlasEdges,
+    ) -> SplineResult<Vec<Option<Dir>>> {
+        let mut out = vec![None; picks.len()];
+        let mut seen = vec![false; picks.len()];
+        for first in 0..picks.len() {
+            if seen.get(first) != Some(&false) {
+                continue;
+            }
+            // The connected squares, each with what the first one's s is in its chart.
+            let mut block: Vec<(usize, Dir)> = vec![(first, Dir::S)];
+            let mut turned = None;
+            let mut next = 0;
+            while let Some(&(k, of_s)) = block.get(next) {
+                next += 1;
+                if let Some(s) = seen.get_mut(k) {
+                    *s = true;
+                }
+                for &[a, b] in met {
+                    for ((from, d_from), (to, d_to)) in [(a, b), (b, a)] {
+                        if from != k {
+                            continue;
+                        }
+                        let there = if d_from == d_to { of_s } else { other(of_s) };
+                        match block.iter().find(|q| q.0 == to) {
+                            Some(q) if q.1 != there => turned = Some(to),
+                            Some(_) => {}
+                            None => block.push((to, there)),
+                        }
+                    }
+                }
+            }
+            if !block.iter().any(|q| ways.get(q.0) == Some(&[true, true])) {
+                continue;
+            }
+            if let Some(p) = turned.and_then(|k| picks.get(k)) {
+                return Err(self.turned_block(p));
+            }
+            let along = block_length(picks, &block, edits, false);
+            let across = block_length(picks, &block, edits, true);
+            for (k, of_s) in block {
+                if let Some(o) = out.get_mut(k) {
+                    *o = Some(if across > along { other(of_s) } else { of_s });
+                }
+            }
+        }
+        Ok(out)
     }
 
     /// The ways `a` and `b` lie from each other, each in its own chart, when they share a side:
@@ -235,9 +300,9 @@ impl TSpline {
         overlap > 0.5 * (hi - lo).min(y1 - y0)
     }
 
-    /// The refusal of squares that make no one row, naming the square `p` whose picked neighbours
-    /// lie both along and across it.
-    fn no_one_row(&self, p: &Pick) -> SplineError {
+    /// The refusal of a block whose direction comes back turned round a star point, naming its
+    /// square `p`.
+    fn turned_block(&self, p: &Pick) -> SplineError {
         let [[s0, s1], [t0, t1]] = p.rect;
         let of = if self.chart_count() > 1 {
             format!(" of chart {}", p.chart)
@@ -245,11 +310,49 @@ impl TSpline {
             String::new()
         };
         SplineError::Invalid(format!(
-            "the picked squares make no one row to cut along or across: the square at ({}, {}){of} has picked neighbours both along s and along t. Tip: select one row of squares, one square wide.",
+            "the picked squares go round a star point, so they have no one direction to cut along or across: the square at ({}, {}){of} is reached both ways. Tip: select the squares on one side of the star point.",
             (s0 + s1) / 2.0,
             (t0 + t1) / 2.0
         ))
     }
+}
+
+/// The other way.
+fn other(d: Dir) -> Dir {
+    match d {
+        Dir::S => Dir::T,
+        Dir::T => Dir::S,
+    }
+}
+
+/// The length of `block` (each pick with what the block's first way is in its chart) along its
+/// first way, or `across` it: its longest line of squares inside one chart (module notes).
+fn block_length(picks: &[Pick], block: &[(usize, Dir)], edits: &AtlasEdges, across: bool) -> f64 {
+    let squares: Vec<(&Pick, Dir)> = block
+        .iter()
+        .filter_map(|&(k, d)| Some((picks.get(k)?, if across { other(d) } else { d })))
+        .collect();
+    let spans = |p: &Pick, d: Dir| match d {
+        Dir::S => p.rect[1],
+        Dir::T => p.rect[0],
+    };
+    squares
+        .iter()
+        .map(|&(line, d)| {
+            let [lo, hi] = spans(line, d);
+            let at = 0.5 * (lo + hi);
+            squares
+                .iter()
+                .filter(|&&(p, pd)| {
+                    let [lo, hi] = spans(p, d);
+                    p.chart == line.chart && pd == d && lo < at && at < hi
+                })
+                .filter_map(|&(p, _)| {
+                    Some(0.5 * sides_length(edits.charts.get(p.chart)?, &p.rect, d))
+                })
+                .sum()
+        })
+        .fold(0.0, f64::max)
 }
 
 /// The way `b` lies from `a` when they share a side in one chart: [`Dir::S`] beside it along s.

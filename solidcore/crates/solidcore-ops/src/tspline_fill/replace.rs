@@ -68,21 +68,20 @@ use solidcore::query::face_chart::tangent_preimage;
 use solidcore_nurbs::tspline::attach::{RunFit, Side};
 use solidcore_nurbs::tspline::correspondence::{loop_winds, FitMeasure, Station};
 use solidcore_nurbs::tspline::start::{KinkColumn, Role};
-use solidcore_nurbs::tspline::TSpline;
+use solidcore_nurbs::tspline::{SplitReport, TSpline};
 use solidcore_record::brep::{Brep, Loop};
 use solidcore_record::Vec3 as PlainVec3;
 
 use super::join::{sewn_replaced, FillBody, RimLoops};
 use super::{
     banded_sheet, cage_err, cancelled, declined, laid_out_on, partials_on, pass_one, pass_two,
-    place_param, pole_at, rim_jets, rule_of, same_atlas, ties_of, uv_on, FillRim, FillStart,
-    Filled, Laid, Link, ON_CAGE,
+    place_param, pole_at, rim_jets, rule_of, ruled_on, same_atlas, seated, uv_on, FillRim,
+    FillStart, Filled, Laid, Link, ON_CAGE,
 };
 use crate::body::Body;
 use crate::pcurve;
 use crate::query::Query;
 use crate::tangent::edges_smooth_ordered;
-use crate::tspline_attach::{EdgeOrders, TieLayout};
 use crate::{Error, Result};
 
 /// A face to replace (module notes).
@@ -392,10 +391,7 @@ fn fitted(
     face: usize,
 ) -> Result<(TSpline, Vec<Role>)> {
     let (start, roles) = if laid.sides.iter().any(|s| s.order > 0) {
-        let ties = ties_of(&laid.record, &laid.sides);
-        let layouts: Vec<TieLayout> = laid.sides.iter().map(|s| s.layout.clone()).collect();
-        let orders: Vec<EdgeOrders> = laid.sides.iter().map(|s| s.orders.clone()).collect();
-        let (cage, roles, _) = pass_two(&start.0, &ties, &layouts, &orders)?;
+        let (cage, roles, _) = pass_two(&start.0, &laid.record, &laid.sides)?;
         (cage, roles)
     } else {
         start
@@ -466,22 +462,19 @@ pub fn replace(rf: &ReplaceFace<'_>) -> Result<ReplaceBody> {
 pub fn replace_on(rf: &ReplaceFace<'_>, cage: Option<&TSpline>) -> Result<ReplaceBody> {
     let read = read(rf)?;
     let tolerance = rf.body.tolerance()?;
-    let laid = laid_out_on(&read.rim, Some(read.face))?;
+    let laid = laid_out_on(&read.rim, Some(read.face), cage)?;
     let psi = psi_of(&laid, read.face)?;
     let record = laid.record.clone();
     let query = Query::new(&record);
     let (start, roles) = pass_one(&laid.cage, &laid)?;
     let (used, sheet) = {
-        let ties = ties_of(&laid.record, &laid.sides);
-        let layouts: Vec<TieLayout> = laid.sides.iter().map(|s| s.layout.clone()).collect();
-        let orders: Vec<EdgeOrders> = laid.sides.iter().map(|s| s.orders.clone()).collect();
         if let Some(given) = cage {
             same_atlas(&laid.cage, &laid.sides, given)?;
-            let sheet = banded_sheet(given, &ties, &layouts, &orders)?;
+            let sheet = banded_sheet(given, &laid.record, &laid.sides)?;
             (given.clone(), sheet)
         } else {
             let (fit, _) = fitted(&laid, (start.clone(), roles.clone()), &psi, &query, rf.face)?;
-            let sheet = banded_sheet(&fit, &ties, &layouts, &orders)?;
+            let sheet = banded_sheet(&fit, &laid.record, &laid.sides)?;
             (fit, sheet)
         }
     };
@@ -515,6 +508,19 @@ pub fn replace_on(rf: &ReplaceFace<'_>, cage: Option<&TSpline>) -> Result<Replac
     })
 }
 
+/// `cage`, a cage of the face's layout as an edit left it (or the orders changed since), closed
+/// under its sides' attach rule at the face's orders, as Fill's `fill_ruled_on`: what
+/// [`replace_start_on`] takes.
+///
+/// # Errors
+/// [`replace_on`]'s reading and layout errors; [`Error::Refused`] for a cage not of the face's
+/// layout; the rule's.
+pub fn replace_ruled_on(rf: &ReplaceFace<'_>, cage: &TSpline) -> Result<(TSpline, SplitReport)> {
+    let read = read(rf)?;
+    let laid = laid_out_on(&read.rim, Some(read.face), Some(cage))?;
+    ruled_on(&laid, cage)
+}
+
 /// The start and fit on `cage`, a cage of the face's layout as the user has edited it (design
 /// §4.3, the rebase; as Fill's `fill_start_on`): pass 1, pass 2 where an edge asks G1 or G2, and
 /// the fit, on its T-mesh, ψ from the layout's own cage. The cage the app's offsets are measured
@@ -526,7 +532,7 @@ pub fn replace_on(rf: &ReplaceFace<'_>, cage: Option<&TSpline>) -> Result<Replac
 /// layout or that its sides' attach rule would still refine; the fit's.
 pub fn replace_start_on(rf: &ReplaceFace<'_>, cage: &TSpline) -> Result<(TSpline, Vec<Role>)> {
     let read = read(rf)?;
-    let laid = laid_out_on(&read.rim, Some(read.face))?;
+    let laid = laid_out_on(&read.rim, Some(read.face), Some(cage))?;
     same_atlas(&laid.cage, &laid.sides, cage)?;
     let (ruled, _) = rule_of(cage, &laid.sides).map_err(|e| cage_err(&e))?;
     if ruled != *cage {
@@ -538,7 +544,7 @@ pub fn replace_start_on(rf: &ReplaceFace<'_>, cage: &TSpline) -> Result<(TSpline
     let psi = psi_of(&laid, read.face)?;
     let record = laid.record.clone();
     let query = Query::new(&record);
-    let first = pass_one(cage, &laid)?;
+    let first = pass_one(&seated(&laid, cage)?, &laid)?;
     let (fit, roles) = fitted(&laid, first, &psi, &query, rf.face)?;
     if fit.points().len() != cage.points().len() {
         return Err(Error::Internal(

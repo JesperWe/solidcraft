@@ -49,7 +49,7 @@ use solidcraft_kernel_api::tspline::{
     TJoin, TNet, TReweighted, TRowCut, TRuled, TRun, TSeam, TSheetSide, TSide, TSplineDef, TSplineError, TSplit, TStar, TTie, TWeightChange,
     TWeightRange, sentence,
 };
-use solidcraft_kernel_api::tspline::{TBand, TBandSeam, TMarkClass, TReplace, TReplaceFit, TReplaced};
+use solidcraft_kernel_api::tspline::{TBand, TBandSeam, TFillSide, TMarkClass, TReplace, TReplaceFit, TReplaced};
 use solidcraft_kernel_api::{Construction, Continuity, TSplines, Vec3};
 
 use super::Solidcore;
@@ -445,6 +445,28 @@ fn fill_layout(start: &FillStart, links: &[(usize, bool)], sheet: &AttachedSheet
             }
         }
     }
+    // Each side with its edges, a piece of a marked edge as one, at its own order where it has one.
+    let sides = start
+        .sides
+        .iter()
+        .filter_map(|s| {
+            let run = sheet.cage.sheet_run(s.chart, s.side).ok()?;
+            let edges = s.chain.iter().enumerate().filter_map(|(k, &(e, forward))| {
+                let own = s.orders.iter().find(|&&(i, _)| i == k).map_or(s.order, |&(_, o)| o);
+                let edge = record.edges.get(e)?;
+                let curve = solidcore_ops::eval_curve::ExactCurve::read(edge.parameters()).ok()?;
+                let at = curve.point(solidcore_nurbs::tspline::atlas_layout::interval_at(edge.interval, 0.5, forward))?;
+                Some((at, Continuity::from_order(own)?))
+            });
+            Some(TFillSide {
+                chart: s.chart,
+                side: plain_side(s.side),
+                parts: run.parts.iter().map(|p| (p.chart, plain_side(p.side))).collect(),
+                order: Continuity::from_order(s.order)?,
+                edges: edges.collect(),
+            })
+        })
+        .collect();
     TFillLayout {
         family: family(layout.family),
         charts: start.plan.charts.len(),
@@ -455,6 +477,7 @@ fn fill_layout(start: &FillStart, links: &[(usize, bool)], sheet: &AttachedSheet
         splits: layout.splits.len(),
         passed_reflex: layout.passed.iter().filter_map(|p| at(p.vertex)).collect(),
         degenerate_corners,
+        sides,
     }
 }
 
@@ -633,10 +656,11 @@ fn face_picks(replace: &TReplace<'_, Body>) -> Result<FacePicks> {
         .collect();
     let mut orders: Vec<(usize, usize)> = Vec::with_capacity(replace.orders.len());
     for &(edge, g) in &replace.orders {
-        let place = links
-            .iter()
-            .position(|&e| e == edge)
-            .ok_or_else(|| KernelError::Invalid(format!("an edge's own order is on edge {edge}, which is not one of the face's edges")))?;
+        let place = links.iter().position(|&e| e == edge).ok_or_else(|| {
+            KernelError::Invalid(format!(
+                "an edge's own order is on edge {edge}, which is not one of the face's edges. Tip: pick an edge round the face"
+            ))
+        })?;
         if orders.iter().any(|&(p, _)| p == place) {
             return Err(KernelError::Invalid(format!("two orders on one edge of the face (edge {edge})")));
         }
@@ -898,12 +922,10 @@ impl TSplines for Solidcore {
     fn tspline_fill_rebase(&self, fill: &TFill<'_, Body>, cage: &TSplineDef) -> Result<TFillRebased> {
         let picks = rim_picks(fill)?;
         let rim = picks.rim(fill);
-        // The sides at their orders, as the layout ties them: the edited cage is closed under their
-        // rule first, as an attachment closes its cage, then the start is solved on it.
-        let laid = fill_ops::fill_start(&rim).map_err(fill_err)?;
-        let sides: Vec<(usize, Side, usize)> = laid.sides.iter().map(|s| (s.chart, s.side, s.order)).collect();
+        // The edited cage is closed under its sides' rule at their orders first, as an attachment
+        // closes its cage, then the start is solved on it.
         let edited = spline(cage).map_err(|e| KernelError::Invalid(format!("T-spline: {e}")))?;
-        let (ruled, report) = edited.attach_rule_banded(&sides, &laid.run_bands()).map_err(|e| KernelError::Invalid(e.to_string()))?;
+        let (ruled, report) = fill_ops::fill_ruled_on(&rim, &edited).map_err(fill_err)?;
         let (start, roles) = start_on(&rim, &ruled)?;
         let absolute = ruled.points();
         let offsets = fill_start::offsets(&start, &absolute, &roles).map_err(fill_defect)?;
@@ -976,14 +998,10 @@ impl TSplines for Solidcore {
     fn tspline_replace_rebase(&self, replace: &TReplace<'_, Body>, cage: &TSplineDef) -> Result<TFillRebased> {
         let picks = face_picks(replace)?;
         let rf = picks.face(replace);
-        // The sides at their orders, as the face's layout ties them (read from a replacement on the
-        // layout's own cage): the edited cage is closed under their rule first, as an attachment
+        // The edited cage is closed under its sides' rule at their orders first, as an attachment
         // closes its cage, then the start and fit are solved on it.
-        let laid = fill_ops::replace_on(&rf, None).map_err(fill_err)?;
-        let sides: Vec<(usize, Side, usize)> = laid.fill.filled.start.sides.iter().map(|s| (s.chart, s.side, s.order)).collect();
         let edited = spline(cage).map_err(|e| KernelError::Invalid(format!("T-spline: {e}")))?;
-        let (ruled, report) =
-            edited.attach_rule_banded(&sides, &laid.fill.filled.start.run_bands()).map_err(|e| KernelError::Invalid(e.to_string()))?;
+        let (ruled, report) = fill_ops::replace_ruled_on(&rf, &edited).map_err(fill_err)?;
         let (start, roles) = start_by(&ruled, |unit| fill_ops::replace_start_on(&rf, unit))?;
         let absolute = ruled.points();
         let offsets = fill_start::offsets(&start, &absolute, &roles).map_err(fill_defect)?;

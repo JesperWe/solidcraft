@@ -989,7 +989,10 @@ fn a_merge_takes_two_or_more_squares_that_make_a_rectangle() {
 /// crosswise a row, 2 points each. The ring of 4 charts of 2 × 2 squares round a hole: its 8
 /// squares beside the rim (t from 0 to 1), lengthwise across the joins, gain one full row at
 /// t = 0.5 in every chart, 8 points round (shared on the joins), no column, no T-junction. A
-/// 2 × 2 block, or an L, makes no one row and is refused, naming a square, with the tip.
+/// 2 × 2 block (50 × 30) runs along s, the longer way: lengthwise, rows at t = 0.5 and 1.5 from
+/// s = 0 to 2, 3 points and one in the frame band each; crosswise as many, in columns. An L of 3 of
+/// its squares runs along s too, its short row one point less. The whole of the 60 × 100 cage cut
+/// crosswise gains a row in each of its 4 rows and no column.
 #[test]
 fn a_split_in_two_cuts_along_or_across_the_row_the_squares_make() {
     let ts = cage([4, 4]);
@@ -1071,13 +1074,23 @@ fn a_split_in_two_cuts_along_or_across_the_row_the_squares_make() {
     assert!(along.is_analysis_suitable());
 
     let block = [[0.5, 0.5], [1.5, 0.5], [0.5, 1.5], [1.5, 1.5]].map(|q| (0, q));
-    for picks in [&block[..], &block[..3]] {
-        let r = ts.split_squares_in_two(picks, RowCut::Lengthwise);
-        assert!(
-            matches!(&r, Err(SplineError::Invalid(m)) if m.contains("no one row") && m.contains("Tip: select one row")),
-            "{r:?}"
-        );
+    for (picks, more) in [(&block[..], 8), (&block[..3], 7)] {
+        let (along, _) = ts.split_squares_in_two(picks, RowCut::Lengthwise).unwrap();
+        let (across, _) = ts.split_squares_in_two(picks, RowCut::Crosswise).unwrap();
+        assert_eq!(along.points().len(), ts.points().len() + more);
+        assert_eq!(across.points().len(), ts.points().len() + more);
+        assert_eq!(along.mesh().s_knots(), ts.mesh().s_knots(), "rows only");
+        assert_eq!(across.mesh().t_knots(), ts.mesh().t_knots(), "columns only");
     }
+    let all: Vec<(usize, [f64; 2])> = tall
+        .cage_squares()
+        .unwrap()
+        .iter()
+        .map(|q| (q.chart, q.at))
+        .collect();
+    let (doubled, _) = tall.split_squares_in_two(&all, RowCut::Crosswise).unwrap();
+    assert_eq!(doubled.cage_squares().unwrap().len(), 32);
+    assert_eq!(doubled.mesh().s_knots(), tall.mesh().s_knots());
 }
 
 /// The grid lines carried across give one tensor surface, the same as the T-spline with its

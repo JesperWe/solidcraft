@@ -43,6 +43,7 @@
 //! the face, met at its edges and sewn back in its place ([`Sewn::face`], kept by its name), saved
 //! and rebuilt the same way, its start fitted to the face on every rebuild.
 
+use cad_geom::vec_geom::Vec3Geom as _;
 use serde::{Deserialize, Serialize};
 use solidcraft_kernel::api::Vec3;
 use solidcraft_kernel::tspline::{self as kt, TChart, TJoin, TRun, TSide, TSplineDef, TSplineError};
@@ -1310,7 +1311,7 @@ fn named_refusal(feature: &str, e: DocError) -> DocError {
 }
 
 /// A fill's cage after an edit of its grid (`edited`: a split, a split in two, a merge or a weight
-/// change, in the definition's frame), rebased in `st` (the model just before the feature) as
+/// change, in the definition's frame) or of its orders ([`with_fill_order`]), rebased in `st` (the model just before the feature) as
 /// component `component` sees it (design §4.3): closed under its sides' attach rule, the start
 /// solved on the new grid, and each free point's offset its absolute point less the start's, so the
 /// shape does not move at the edit. Gives the definition and start to save, and the kernel's
@@ -1345,6 +1346,130 @@ pub fn rebase_fill(
     let definition = edited.fitted(rebased.cage.clone())?;
     let offsets = rebased.offsets.iter().map(|o| edited.placement.local_vector(*o)).collect();
     Ok((definition, Start { offsets, ..start.clone() }, rebased))
+}
+
+/// How far a fill's free point stands off its start, or off where it stood, before it counts as
+/// shaped or moved (mm): above the rounding of a rebuild, far below any move a user makes.
+const STANDS: f64 = 1e-6;
+
+/// Whether the fill `start` was shaped: a free point stands off the start.
+pub fn is_shaped(start: &Start) -> bool {
+    start.offsets.iter().any(|o| o.len() > STANDS)
+}
+
+/// How many of the free points a fill's user had placed (`before`, its last build, off the start)
+/// no longer stand there in `after`, its build at other orders: now held by the edges and fitted to
+/// them, or moved by a line the rule added beside them. Told by index on one grid, by place where
+/// the rule changed it.
+pub fn refitted(before: &kt::TFilled<Body>, after: &kt::TFilled<Body>) -> usize {
+    let same_grid = before.cage.points.len() == after.cage.points.len();
+    let stands = |k: usize, p: Vec3| after.free.get(k) == Some(&true) && after.cage.points.get(k).is_some_and(|q| q.dist(p) <= STANDS);
+    let free = before.free.iter().zip(&before.cage.points).enumerate().filter(|(_, (free, _))| **free);
+    free.zip(&before.offsets)
+        .filter(|(_, offset)| offset.len() > STANDS)
+        .filter(|((k, (_, p)), _)| if same_grid { !stands(*k, **p) } else { !(0..after.cage.points.len()).any(|j| stands(j, **p)) })
+        .count()
+}
+
+/// For each of `edges` (points on a fill's or replacement's edges, in the feature's frame), the edge
+/// it lies on, by its index in the body the start is made on, and whether `start` gives that edge its
+/// own order, by its name; in `st` (the model just before the feature) as component `component` sees
+/// it. Two pieces of an edge a mark cuts are one edge here.
+pub fn own_orders(
+    doc: &crate::Document,
+    st: &crate::ModelState,
+    component: u64,
+    start: &Start,
+    sewn: Option<&Sewn>,
+    edges: &[Vec3],
+) -> Vec<(Option<usize>, bool)> {
+    let orders = start.rim.as_ref().map_or(&start.edge_orders, |r| &r.edge_orders);
+    let none = vec![(None, false); edges.len()];
+    let Ok(shown) = crate::state_in_frame(doc, st, component) else { return none };
+    let Some(b) = start.target(sewn).and_then(|body| shown.body(body)) else { return none };
+    let own: Vec<usize> = orders.iter().filter_map(|e| crate::naming::locate_edge(b, &e.edge_name, e.edge.0).ok().map(|h| h.edge)).collect();
+    edges.iter().map(|p| edge_at(b, *p)).map(|e| (e, e.is_some_and(|e| own.contains(&e)))).collect()
+}
+
+/// `start` with its sheet meeting the edges at `edges` (points on them, in the feature's frame;
+/// none: every edge) at `order`, or with `None` as the replaced face met them. In `st` (the model
+/// just before the feature) as component `component` sees it; each edge kept by its name. Every
+/// edge at once becomes the start's own order and takes the edges' own away; so do edges that come
+/// to one order one by one. Refused with a tip, changing nothing: a point on no edge the sheet
+/// meets, and `None` where there is no old face or, for some edges only, where the replacement
+/// itself no longer follows it. The offsets are the old orders': rebase next ([`rebase_fill`]).
+pub fn with_fill_order(
+    doc: &crate::Document,
+    st: &crate::ModelState,
+    component: u64,
+    start: &Start,
+    sewn: Option<&Sewn>,
+    edges: Option<&[Vec3]>,
+    order: Option<Continuity>,
+) -> Result<Start> {
+    let mut out = start.clone();
+    let shown = crate::state_in_frame(doc, st, component)?;
+    let body = start.target(sewn).ok_or_else(|| invalid("the saved start is malformed"))?;
+    if let Some(rim) = &mut out.rim {
+        let order = order.ok_or_else(|| invalid("An opening has no old face to follow. Tip: choose Touch (g0), Tangent (g1) or Curvature (g2)."))?;
+        let Some(edges) = edges else {
+            rim.order = order;
+            rim.edge_orders.clear();
+            return Ok(out);
+        };
+        let b = shown.body(body).ok_or_else(|| rim_not_before(body))?;
+        let chain = chain_edge_indices(b, &rim.edges, &rim.edge_names);
+        for at in edges {
+            let name = edge_at(b, *at)
+                .and_then(|i| chain.iter().position(|c| *c == Some(i)))
+                .and_then(|k| rim.edge_names.get(k).cloned())
+                .ok_or_else(|| invalid("The point is on no edge of the fill's rim. Tip: pick an edge round the opening."))?;
+            set_own(&mut rim.edge_orders, name, *at, order, Some(rim.order));
+        }
+        // Every edge at one order of its own: that is the rim's order.
+        let distinct = chain.iter().flatten().collect::<std::collections::BTreeSet<_>>().len();
+        if rim.edge_orders.len() == distinct && rim.edge_orders.iter().all(|e| e.order == order) {
+            rim.order = order;
+            rim.edge_orders.clear();
+        }
+        return Ok(out);
+    }
+    let Some(edges) = edges else {
+        out.order = order;
+        out.edge_orders.clear();
+        return Ok(out);
+    };
+    if order.is_none() && start.order.is_some() {
+        return Err(invalid(
+            "This replacement no longer follows the old face, so one edge can't either. Tip: set all sides to As the face was first, then change the edges that differ.",
+        ));
+    }
+    if shown.body(body).is_none() {
+        return Err(face_not_before(body));
+    }
+    for at in edges {
+        let name = crate::edge_names_for(&shown, &Some(body.clone()), &[*at]).into_iter().next().unwrap_or_default();
+        if name.is_empty() {
+            return Err(invalid("The point is on no edge of the replaced face. Tip: pick an edge round it."));
+        }
+        match order {
+            Some(order) => set_own(&mut out.edge_orders, name, *at, order, start.order),
+            None => out.edge_orders.retain(|e| e.edge_name != name),
+        }
+    }
+    Ok(out)
+}
+
+/// Give the edge named `name` the order `order` in `orders`, or at `base`, the order of every edge
+/// not listed, take its own away. An edge at `order` already keeps its entry as it is.
+fn set_own(orders: &mut Vec<EdgeOrder>, name: String, at: Vec3, order: Continuity, base: Option<Continuity>) {
+    if orders.iter().any(|e| e.edge_name == name && e.order == order) {
+        return;
+    }
+    orders.retain(|e| e.edge_name != name);
+    if base != Some(order) {
+        orders.push(EdgeOrder { edge: Position(at), edge_name: name, order });
+    }
 }
 
 /// A fill's saved `offsets` after `moves` (each `(point, move)`, the move in the feature's frame,

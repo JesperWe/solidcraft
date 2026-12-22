@@ -449,7 +449,8 @@ pub struct TSplit {
 /// Which way [`TSplines::tspline_split_in_two`] cuts each picked square: along or across the row
 /// the picked squares make. A square's row runs the way its picked neighbours lie (beside it in its
 /// chart or across a join), and a square with none runs along its longer pair of sides, measured on
-/// the cage.
+/// the cage. A block (two squares wide or more, an L) is cut one way throughout, by its longer
+/// direction.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TRowCut {
     /// Along the row: a row of squares beside an edge gains one row of points parallel to it.
@@ -570,6 +571,24 @@ pub struct TFillLayout {
     /// The corners where the walls lean so the fill only touches right at the corner, with the
     /// order it holds there.
     pub degenerate_corners: Vec<(Vec3, Continuity)>,
+    /// The sheet's sides, one per run of the layout, each with the edges it meets.
+    pub sides: Vec<TFillSide>,
+}
+
+/// A side of a filled or replacing sheet ([`TFillLayout::sides`]): how it meets its edges.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TFillSide {
+    /// The chart of the side's name: its run's lowest chart.
+    pub chart: usize,
+    /// That chart's side.
+    pub side: TSide,
+    /// Every chart side it runs along, its own name among them.
+    pub parts: Vec<(usize, TSide)>,
+    /// The highest order among its edges.
+    pub order: Continuity,
+    /// The edges it meets, in order along it: each the edge's point at the middle of its interval
+    /// and the order it is met at. An edge a mark cuts is listed once per piece.
+    pub edges: Vec<(Vec3, Continuity)>,
 }
 
 /// A filled opening ([`TSplines::tspline_fill`]).
@@ -810,8 +829,8 @@ pub trait TSplines: Backend {
     ///
     /// # Errors
     ///
-    /// As [`TSplines::tspline_split`]; squares that make no one row (an L, a block two squares
-    /// wide), naming a square, with the tip to pick one row.
+    /// As [`TSplines::tspline_split`]; a block of squares that turns round a star point, naming
+    /// a square, with the tip to pick those on one side of it.
     fn tspline_split_in_two(&self, ts: &TSplineDef, squares: &[(usize, [f64; 2])], cut: TRowCut) -> Result<TSplit, TSplineError>;
     /// [`TSplines::tspline_merge`], then the attachment rule for `sides` on its result, as
     /// [`TSplines::tspline_attach_rule`] takes them with their `bands` (with no side, the merge
@@ -897,7 +916,7 @@ pub trait TSplines: Backend {
     /// corners changed upstream), an offset count other than the free points'.
     fn tspline_fill(&self, fill: &TFill<'_, Self::Form>) -> Result<TFilled<Self::Form>, Self::Error>;
     /// `cage`, the cage of the fill `fill` names (its `saved` not read) after an edit of its grid (a
-    /// split, a split in two, a merge, a weight change), rebased (design §4.3): closed under its
+    /// split, a split in two, a merge, a weight change) or a change of the orders `fill` names, rebased (design §4.3): closed under its
     /// sides' attach rule at their orders, the start solved on it, and each free point's offset its
     /// absolute point less the start's, so the shape does not move at the edit.
     ///

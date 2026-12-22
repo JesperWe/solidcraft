@@ -24,7 +24,7 @@ fn schemas_and_the_key_check_agree() {
     );
     assert_keys(input_schema_for::<JoinParams>(), &["feature", "join"]);
     assert_keys(input_schema_for::<BandParams>(), &["band", "chart", "feature", "side"]);
-    assert_keys(input_schema_for::<MarkParams>(), &["as", "at", "feature"]);
+    assert_keys(input_schema_for::<MarkParams>(), &["as", "at", "feature", "to"]);
     assert_keys(
         input_schema_for::<ReplaceParams>(),
         &["body", "body_name", "body_names", "degree", "face", "name", "order", "orders", "participants", "spans"],
@@ -111,6 +111,7 @@ fn an_edit_reply_names_its_side_of_the_sheet_only_when_it_has_one() {
             closed: Vec::new(),
             round_star: Vec::new(),
             side,
+            refitted: None,
         })
         .unwrap()
     };

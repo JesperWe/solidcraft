@@ -89,8 +89,8 @@ fn a_split_and_a_merge_keep_a_flat_sheet_one_face() {
 /// (1, 1) make a row along s. Lengthwise, one row of lines at t = 1.5 from s = 0 to 2: 3 points on
 /// the cage and one hidden in the frame band at s = −1, 7 lines along s by 8 along t. Crosswise,
 /// columns at s = 0.5 and 1.5 from t = 1 to 2: 4 points, 9 by 7. `both` is the split in four (5
-/// points). A 2 × 2 block makes no one row, refused with the tip, and an unknown cut is refused;
-/// neither changes the design. With side t0 attached, merging the two middle squares (1, 1) and
+/// points). A 2 × 2 block of equal squares runs along s (a tie): lengthwise, rows at t = 0.5 and 1.5
+/// of 4 points each, 7 by 9 lines. An unknown cut is refused and changes nothing. With side t0 attached, merging the two middle squares (1, 1) and
 /// (2, 1), whose line at s = 2 runs on through the side's band and which the side's rule would put
 /// back, is refused with the kernel's tip in the reply, not kept as a change that changes nothing.
 #[test]
@@ -103,10 +103,11 @@ fn a_split_in_two_follows_its_row_and_a_merge_the_rule_undoes_is_refused() {
         assert_eq!((&r["points"], &r["lines"]), (&json!(points), &json!(lines)), "{cut}: {r}");
         run(&mut s, "edit.undo", json!({}));
     }
-    let before = s.doc.clone();
     let block = json!({"feature": "Sheet", "squares": [[0.5, 0.5], [1.5, 0.5], [0.5, 1.5], [1.5, 1.5]], "cut": "lengthwise"});
-    let error = s.execute("surface.tspline.split", &block).map_or_else(|e| e.to_string(), |r| format!("split: {r}"));
-    assert!(error.contains("no one row") && error.contains("Tip: select one row"), "{error}");
+    let r = run(&mut s, "surface.tspline.split", block);
+    assert_eq!((&r["points"], &r["lines"]), (&json!(49 + 8), &json!([7, 9])), "{r}");
+    run(&mut s, "edit.undo", json!({}));
+    let before = s.doc.clone();
     assert!(s.execute("surface.tspline.split", &json!({"feature": "Sheet", "squares": [[1.5, 1.5]], "cut": "diagonal"})).is_err());
     assert_eq!(s.doc, before, "a refused split changes nothing");
 
@@ -949,7 +950,8 @@ fn an_edge_of_a_chain_takes_its_own_order_and_the_side_eases_between() {
 /// lay it out again. A block's top face replaced (F3) stays closed at its volume, fitted to rounding, the
 /// old face gone and the saved form read back as written. Two openings picked together are
 /// refused; each refusal
-/// leaves the design as it was. Touch (g0), as solidcore's own pocket case, so the lid starts flat
+/// leaves the design as it was. How a fill and a replacement meet their edges changes after
+/// creation, the shaping kept where its points stay free. Touch (g0), as solidcore's own pocket case, so the lid starts flat
 /// at the block's top.
 #[test]
 fn a_fill_lids_a_pocket_keeps_its_offsets_through_a_split_and_refuses_two_openings() {
@@ -1172,6 +1174,102 @@ fn a_fill_lids_a_pocket_keeps_its_offsets_through_a_split_and_refuses_two_openin
     assert_eq!(saved["sewn"]["face"]["name"], json!(top), "{saved}");
     assert!(saved["start"].get("rim").is_none() && saved["start"].get("order").is_none(), "as the old face, no rim: {saved}");
     assert_eq!(serde_json::from_value::<solidcraft_doc::FeatureKind>(saved).unwrap(), kind, "the saved form reads back as written");
+
+    // Its continuity after creation: as the old face did until every edge is given Touch, then as
+    // the old face again, the saved form back as it was. One edge alone can't follow the old face
+    // once the rest no longer do.
+    let met = |s: &mut Session, name: &str| run(s, "surface.tspline.net", json!({"feature": name}))["fill_continuity"].clone();
+    let replaced = s.doc.clone();
+    assert_eq!(met(&mut s, "New top"), json!({"of": "face", "order": "as_face"}));
+    run(&mut s, "surface.tspline.edge_order", json!({"feature": "New top", "order": "g0"}));
+    assert_eq!(met(&mut s, "New top"), json!({"of": "face", "order": "g0"}));
+    let design = s.doc.clone();
+    let e = s.execute("surface.tspline.edge_order", &json!({"feature": "New top", "edge": [320, 0, 20], "order": "as_face"}));
+    assert!(e.as_ref().is_err_and(|e| e.to_string().contains("Tip: set all sides")), "{e:?}");
+    assert_eq!(s.doc, design, "a refused change changes nothing");
+    run(&mut s, "surface.tspline.edge_order", json!({"feature": "New top", "order": "as_face"}));
+    let orders = |s: &Session, name: &str| {
+        let kind = serde_json::to_value(s.doc.features.iter().find(|x| x.name == name).map(|x| &x.kind)).unwrap();
+        (kind["start"]["order"].clone(), kind["start"]["rim"]["order"].clone(), kind["start"]["rim"]["edge_orders"].as_array().map_or(0, Vec::len))
+    };
+    assert_eq!(orders(&s, "New top").0, Value::Null, "as the old face again");
+    for _ in 0..2 {
+        run(&mut s, "edit.undo", json!({}));
+    }
+    assert_eq!(s.doc.features, replaced.features, "one Undo step each");
+
+    // A fill's continuity after creation. An open square tube, 20 × 20 × 10, its top rim filled at
+    // Tangent with 4 spans: one chart whose 3 × 3 middle points are free. Its sides read as attached
+    // and are never attached or detached by hand. The middle point and one beside a corner moved up
+    // by 1, then Curvature all round: it holds the first inner row too, so the point at the corner is
+    // refitted (the reply says one) and the middle one, the only point free at Curvature, stays. Back
+    // at Tangent the middle one still stands there. One Undo step each.
+    run(&mut s, "sketch.create", json!({"plane": "XY", "name": "Square"}));
+    run(&mut s, "sketch.rectangle.two_point", json!({"p0": [500, 0], "p1": [520, 20]}));
+    run(&mut s, "sketch.finish", json!({}));
+    run(&mut s, "surface.extrude", json!({"sketch": "Square", "distance": "10 mm", "name": "Tube", "body_name": "Tube"}));
+    let rim = json!([[510, 0, 10], [520, 10, 10], [510, 20, 10], [500, 10, 10]]);
+    run(&mut s, "surface.tspline.fill", json!({"edges": rim, "order": "g1", "spans": 4, "name": "Cap"}));
+    let cap = |s: &mut Session| run(s, "surface.tspline.net", json!({"feature": "Cap"}));
+    // The cap's free points, those nearest the axis first.
+    let free_at = |n: &Value| -> Vec<[f64; 3]> {
+        let hidden: Vec<u64> = n["frame"].as_array().into_iter().flatten().filter_map(Value::as_u64).collect();
+        let mut out: Vec<[f64; 3]> =
+            flags(n).iter().enumerate().filter(|(k, held)| !**held && !hidden.contains(&(*k as u64))).map(|(k, _)| at(n, k)).collect();
+        out.sort_by(|a, b| (a[0] - 510.0).hypot(a[1] - 10.0).total_cmp(&(b[0] - 510.0).hypot(b[1] - 10.0)));
+        out
+    };
+    let n = cap(&mut s);
+    assert_eq!(n["attached"].as_array().map(|a| a.iter().filter(|x| x["order"] == json!("g1")).count()), Some(4), "{}", n["attached"]);
+    assert_eq!(n["chain_edges"].as_array().map(|a| a.iter().filter(|x| x["own"] == json!(false)).count()), Some(4), "{}", n["chain_edges"]);
+    let design = s.doc.clone();
+    for (id, p) in [
+        ("surface.tspline.detach", json!({"feature": "Cap", "side": "s0"})),
+        ("surface.tspline.attach", json!({"feature": "Cap", "side": "s0", "order": "g2"})),
+        ("surface.tspline.edge_order", json!({"feature": "Cap", "order": "as_face"})),
+        ("surface.tspline.edge_order", json!({"feature": "Cap", "edge": [500, 0, 5], "order": "g2"})),
+    ] {
+        let e = s.execute(id, &p);
+        assert!(e.as_ref().is_err_and(|e| e.to_string().contains("Tip: ")), "{id} {p}: {e:?}");
+    }
+    assert_eq!(s.doc, design, "a refused change changes nothing");
+    let free = free_at(&n);
+    assert_eq!(free.len(), 9, "{free:?}");
+    run(&mut s, "surface.tspline.move_points", json!({"feature": "Cap", "points": [free[0], free[8]], "by": [0, 0, 1]}));
+    let raised = [free[0][0], free[0][1], free[0][2] + 1.0];
+    let shaped = s.doc.clone();
+    for (order, refitted, free) in [("g2", 1, 1), ("g1", 0, 9)] {
+        let before = s.doc.clone();
+        let steps = s.undo.len();
+        let r = run(&mut s, "surface.tspline.edge_order", json!({"feature": "Cap", "order": order}));
+        assert_eq!(r["refitted"], json!(refitted), "{order}: {r}");
+        assert_eq!(s.undo.len(), steps + 1, "{order}: one Undo step");
+        assert_eq!(orders(&s, "Cap"), (Value::Null, json!(order), 0));
+        let now = free_at(&cap(&mut s));
+        assert_eq!(now.len(), free, "{order}: {now:?}");
+        assert!((0..3).all(|i| (now[0][i] - raised[i]).abs() < 1e-9), "{order}: the middle point stays at {raised:?}: {now:?}");
+        run(&mut s, "edit.undo", json!({}));
+        assert_eq!(s.doc.features, before.features, "{order}: undone");
+        run(&mut s, "edit.redo", json!({}));
+    }
+    for _ in 0..2 {
+        run(&mut s, "edit.undo", json!({}));
+    }
+    assert_eq!(s.doc.features, shaped.features, "undone to the shaped fill");
+    // On 2 spans Curvature would hold every point: refused with the tip to split, nothing changed.
+    run(&mut s, "surface.tspline.fill", json!({"edges": [[510, 0, 0], [520, 10, 0], [510, 20, 0], [500, 10, 0]], "order": "g1", "name": "Base"}));
+    let design = s.doc.clone();
+    let e = s.execute("surface.tspline.edge_order", &json!({"feature": "Base", "order": "g2"}));
+    assert!(e.as_ref().is_err_and(|e| e.to_string().contains("Tip: split all its squares")), "{e:?}");
+    assert_eq!(s.doc, design, "a refused change changes nothing");
+    run(&mut s, "edit.undo", json!({}));
+    // One edge, then its side, take their own order and give it back; the rest keep the rim's.
+    run(&mut s, "surface.tspline.edge_order", json!({"feature": "Cap", "edge": [510, 0, 10], "order": "g0"}));
+    assert_eq!(orders(&s, "Cap"), (Value::Null, json!("g1"), 1));
+    let own = cap(&mut s)["chain_edges"].as_array().into_iter().flatten().find(|x| x["own"] == json!(true)).cloned().unwrap_or(Value::Null);
+    assert_eq!(own["order"], json!("g0"), "{own}");
+    run(&mut s, "surface.tspline.edge_order", json!({"feature": "Cap", "side": own["side"], "order": "g1"}));
+    assert_eq!(orders(&s, "Cap"), (Value::Null, json!("g1"), 0), "the edge's own order is taken away");
 
     // Marks on the rim (design §9.1's `corners`): a square pocket's four corners marked straight
     // leave a rim with no corner, so the layout is an O-grid, joined over the pocket as before

@@ -991,6 +991,26 @@ impl FillPlan {
     /// # Errors
     /// `Invalid` for a count of `at` other than the loop points'; [`TSpline::from_charts`]'.
     pub fn cage(&self, at: &[Vec3]) -> SplineResult<TSpline> {
+        let first = TSpline::from_charts(
+            [self.degree; 2],
+            &self.charts,
+            &self.joins,
+            vec![HPoint::weighted(Vec3::ZERO, 1.0); self.points],
+        )?;
+        self.seat(&first, at)
+    }
+
+    /// `cage`, a cage of this plan's charts and spans whose T-mesh edits may have split or merged,
+    /// with its points placed as [`FillPlan::cage`] places the plan's own (each at its chart's
+    /// bilinear map, weight 1), so that a start solved on it depends on the loop and the T-mesh
+    /// alone, never on where its points were: on the plan's own T-mesh, that very cage.
+    ///
+    /// # Errors
+    /// As [`FillPlan::cage`]; `Invalid` for a cage of other charts.
+    pub fn seat(&self, cage: &TSpline, at: &[Vec3]) -> SplineResult<TSpline> {
+        if cage.chart_count() != self.charts.len() {
+            return invalid("a cage whose charts are not the plan's");
+        }
         let layout = &self.layout;
         if at.len() != layout.boundary.len() || at.iter().any(|p| !p.is_finite()) {
             return invalid(format!(
@@ -1031,16 +1051,9 @@ impl FillPlan {
             };
             place.insert(Point::Inner(k), centroid + (mean - centroid) * 0.5);
         }
-        let degree = [self.degree; 2];
-        let first = TSpline::from_charts(
-            degree,
-            &self.charts,
-            &self.joins,
-            vec![HPoint::weighted(Vec3::ZERO, 1.0); self.points],
-        )?;
-        let mut home: Vec<Option<(usize, usize)>> = vec![None; self.points];
+        let mut home: Vec<Option<(usize, usize)>> = vec![None; cage.points().len()];
         for c in 0..self.charts.len() {
-            for (v, g) in first
+            for (v, g) in cage
                 .chart_points(c)
                 .unwrap_or_default()
                 .into_iter()
@@ -1059,7 +1072,7 @@ impl FillPlan {
             };
             let (Some(q), Some((s, t))) = (
                 layout.regions.get(c),
-                first.chart_mesh(c).and_then(|m| m.vertex_param(v)),
+                cage.chart_mesh(c).and_then(|m| m.vertex_param(v)),
             ) else {
                 return invalid("a chart with no region: a defect of the plan");
             };
@@ -1076,6 +1089,6 @@ impl FillPlan {
                 + corner(3) * ((1.0 - u) * w);
             ctrl.push(HPoint::weighted(p, 1.0));
         }
-        TSpline::from_charts(degree, &self.charts, &self.joins, ctrl)
+        TSpline::from_charts(cage.degree(), &cage.chart_defs(), cage.joins(), ctrl)
     }
 }
