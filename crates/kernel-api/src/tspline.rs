@@ -323,6 +323,10 @@ pub struct TSeam {
     /// it is past the sheet's tolerance (`exact` is then false); 0 within it, and on a side with no
     /// join.
     pub join_mismatch: f64,
+    /// At how many lines of the grid the sheet's points beside the side lie back over the faces it is
+    /// attached to, and at how many it was read: there the sheet leaves the faces as its order asks and
+    /// turns back sharply, so it folds or nearly does. `[0, _]` where it leaves them everywhere.
+    pub turned_back: [usize; 2],
     /// The side's thin band as built: its width and tightest radius, and its inner edge. `None` for
     /// a Spread side, one at Touch, and one whose thin band does not fit the grid (built Spread).
     pub band: Option<TBandSeam>,

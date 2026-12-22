@@ -1512,11 +1512,25 @@ pub enum Chain<'a> {
     Curves(Vec<kt::TCurve>),
 }
 
+/// The note for a side whose own cage points lie back over the faces it is attached to
+/// (`turned_back`): the sheet still meets the faces at its order, so only this tells of the fold.
+/// None where the sheet leaves them all along the side.
+fn back_note(s: &kt::TSeam) -> Option<String> {
+    let [back, read] = s.turned_back;
+    (back > 0).then(|| {
+        format!(
+            "the sheet folds back or bends sharply beside {}: at {back} of {read} grid lines its points beside the edge lie over the faces it is attached to. \
+             Tip: move the points of the first rows beside that side away from those faces, past the edge, or attach the side with Touch",
+            side_name(s.chart, Side::from_kernel(s.side))
+        )
+    })
+}
+
 /// The note for the attached sides that the kernel met only as measured (`seams` not exact): each
 /// side's worst angle between the normals across its chain, in degrees, and its worst gap; and,
 /// where the side runs across a join of two charts whose strips differed there past the sheet's
-/// tolerance before they were made one, by how much (`join_mismatch`). None when every side is met
-/// exactly.
+/// tolerance before they were made one, by how much (`join_mismatch`); then each side's
+/// [`back_note`]. None when every side is met exactly and leaves its faces.
 pub fn seam_note(seams: &[kt::TSeam]) -> Option<String> {
     let parts: Vec<String> = seams
         .iter()
@@ -1533,6 +1547,7 @@ pub fn seam_note(seams: &[kt::TSeam]) -> Option<String> {
             }
             note
         })
+        .chain(seams.iter().filter_map(back_note))
         .collect();
     (!parts.is_empty()).then(|| parts.join("; "))
 }
@@ -2706,6 +2721,7 @@ mod tests {
             angle: 0.01,
             curvature: 0.0,
             join_mismatch: 0.0,
+            turned_back: [0, 5],
             ease_angle: 0.0,
             ease_curvature: 0.0,
             band: None,
@@ -2717,6 +2733,8 @@ mod tests {
         let parted = seam_note(&[kt::TSeam { join_mismatch: 2e-4, ..seam(1) }]).unwrap_or_default();
         assert!(parted.contains("0.0002 mm where its charts' strips meet"), "{parted}");
         assert_eq!(seam_note(&[kt::TSeam { exact: true, ..seam(1) }]), None, "an exact seam has no note");
+        let back = seam_note(&[kt::TSeam { exact: true, turned_back: [2, 5], ..seam(1) }]).unwrap_or_default();
+        assert!(back.contains("beside side t1 of chart 1") && back.contains("at 2 of 5 grid lines"), "{back}");
         // A saved thin band the build had no room for (a seam with no band) is told with the way out;
         // a side with none asked for has nothing to say.
         let exact = [kt::TSeam { exact: true, ..seam(1) }];

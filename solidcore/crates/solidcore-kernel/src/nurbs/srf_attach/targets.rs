@@ -238,6 +238,16 @@
 //! a cut (No lean at a joint of the curve) and runs from cut to cut. A side that reads only its vertices (a
 //! plain attachment) keeps every cut as a vertex.
 //!
+//! **A free row that points back.** The free row says where the sheet goes from the side. Where it
+//! lies on the neighbour's side of the edge, `(R - E) · (E' × n) < 0` past its rounding with `R` the
+//! row's own point at the place, the sheet's points lie over the faces it is attached to, while G1
+//! makes it leave them the other way: it must turn by more than a right angle within its first
+//! cells, and where the row lies flat on the neighbour it doubles back on itself. The rows still hold
+//! G1 and G2 (the row is reflected or turned onto the leaving side), so nothing is refused;
+//! [`SidePlan::turned_back`] counts the grid's lines where it is so, and the caller says it. A sign,
+//! with no size in it: a scaled copy reads the same. It is one cause of a fold, not a proof that there
+//! is none: a row beyond the edge by less than the pull can fold in a spot too.
+//!
 //! **The bookkeeping knots.** Each derivative row `T_1`, `T_2` is formed piecewise, so it holds
 //! the stretches' cuts and the products' knots at full multiplicity where it may be smoother.
 //! Each is passed through [`without_smooth_joints`] with the rounding bound of its computation
@@ -1648,6 +1658,41 @@ impl SidePlan {
             .and_then(|&o| self.orders.get(o))
             .copied()
             .ok_or_else(|| invalid("a stretch without its piece's order"))
+    }
+
+    /// At how many of the places read the free row points back over the neighbour, and how many were
+    /// read (module notes, A free row that points back): the lines of the grid (`lines`,
+    /// increasing) inside a stretch of an order above G0, and the breaks that are no vertices.
+    /// `row` gives the free row's own point at a place, not its vector from the sheet's side, which
+    /// a side not fitted to its edge yet has elsewhere; one it cannot give is not counted.
+    ///
+    /// # Errors
+    /// `InvalidInput` for a stretch without its rows, or one whose curve and cross direction are
+    /// parallel at such a place.
+    pub fn turned_back(
+        &self,
+        lines: &[f64],
+        row: &mut dyn FnMut(f64) -> Option<Vec3>,
+    ) -> Result<[usize; 2]> {
+        let (mut back, mut read) = (0, 0);
+        for (i, rows) in self.rows.iter().enumerate() {
+            if self.stretch_order(i)? == 0 {
+                continue;
+            }
+            let (lo, hi) = rows.bounds();
+            let start = self.through.get(i).copied().unwrap_or(false).then_some(lo);
+            let inside = lines.iter().copied().filter(|&u| lo < u && u < hi);
+            for u in start.into_iter().chain(inside) {
+                let Some(p) = row(u) else { continue };
+                let f = Frame::of(&rows.at(u)?)?;
+                read += 1;
+                let size = l1(p) + l1(f.p);
+                if (p - f.p).dot(f.leave()) < -(gamma(D3_OPS) * size * l1(f.t) * l1(f.n)) {
+                    back += 1;
+                }
+            }
+        }
+        Ok([back, read])
     }
 
     /// The plan with its pull following the free row all along the side (module notes, The pull

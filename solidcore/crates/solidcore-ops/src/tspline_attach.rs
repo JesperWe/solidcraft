@@ -417,6 +417,13 @@ pub struct SideSeam {
     pub ease_angle: f64,
     /// The largest normal-curvature jump measured inside the eases, as `ease_angle`.
     pub ease_curvature: f64,
+    /// At how many lines of the grid the sheet's own points beside the side lie back over the faces
+    /// it is attached to, and how many were read (the kernel's `SidePlan::turned_back`): there the
+    /// sheet leaves the faces as its order asks and must turn back sharply, so it folds or nearly
+    /// does. `[0, _]` where it leaves them everywhere; `[0, 0]` at G0, and for Fill and Replace: their
+    /// rows are their own start's, which crosses an opening square to its faces or a little past it, and
+    /// their pull follows it.
+    pub turned_back: [usize; 2],
     /// The side's thin band as built; `None` for a Spread side, a side at G0 and one whose thin
     /// band does not fit the grid.
     pub band: Option<BandSeam>,
@@ -732,11 +739,14 @@ fn attached(
     // 4. the targets: each side planned, each corner of two attached sides solved from both
     // plans, then each side's rows, their curves made one point where pieces meet
     let mut plans = Vec::new();
+    let mut turned_back = Vec::new();
     for i in 0..work.len() {
         cancelled()?;
-        let plan = plan_of(&ruled, &work, i, pull, cancel);
+        let made = plan_of(&ruled, &work, i, pull, cancel);
         let w = work.get(i).ok_or(Error::Argument)?;
-        plans.push(plan.map_err(|e| explained_err(w, e))?);
+        let (plan, back) = made.map_err(|e| explained_err(w, e))?;
+        plans.push(plan);
+        turned_back.push(back);
     }
     let corners = solve_corners(&work, &plans, cancel)?;
     let mut targets = Vec::new();
@@ -788,12 +798,19 @@ fn attached(
     // 7. the seams, the bands and the flips
     let mut seams = Vec::new();
     let mut flips = Vec::new();
-    for (((((_, tie), w), on), t), m) in ties.iter().zip(&work).zip(&along).zip(&targets).zip(&made)
+    for ((((((_, tie), w), on), t), m), back) in ties
+        .iter()
+        .zip(&work)
+        .zip(&along)
+        .zip(&targets)
+        .zip(&made)
+        .zip(turned_back)
     {
         cancelled()?;
         let (mut seam, mut f) = measure_side(tie, w, t, &faces, &nets, &in_corner, on, &m.eases)
             .map_err(|e| explained_err(w, e))?;
         seam.join_mismatch = m.join_mismatch;
+        seam.turned_back = back;
         seam.band = band_seam(&ruled, &fitted, w, &nets, &charts)?;
         seams.push(seam);
         flips.append(&mut f);
@@ -2967,7 +2984,7 @@ fn plan_of(
     i: usize,
     pull: Pull,
     cancel: Option<&CancelToken>,
-) -> Result<SidePlan> {
+) -> Result<(SidePlan, [usize; 2])> {
     let w = work.get(i).ok_or(Error::Argument)?;
     let lines = ts.run_lines(&w.run);
     let grid: Vec<f64> = w.lines.iter().map(|l| l.at).collect();
@@ -3054,13 +3071,11 @@ fn plan_of(
         (false, true) => side_plan_orders(&input, &orders, cancel),
     };
     let mut plan = planned.map_err(|e| side_error(w, e))?;
-    if pull == Pull::AtVertices || w.order == 0 {
-        return Ok(plan);
+    if w.order == 0 {
+        return Ok((plan, [0, 0]));
     }
-    // the free row all along the side, at each place that of the piece there; the cage's own
-    // refusal is kept past the kernel's call
-    let mut refusal: Option<Error> = None;
-    let mut row = |u: f64| {
+    // the order whose free row is read at a place of the side: that of the piece there
+    let order_at = |u: f64| {
         let at = orders
             .iter()
             .zip(w.breaks.windows(2))
@@ -3068,7 +3083,23 @@ fn plan_of(
             .map(|(&o, _)| o)
             .max()
             .unwrap_or(w.order);
-        ts.free_direction_on(w.run.chart, w.side, free_order(w.band, at.max(1)), u)
+        free_order(w.band, at.max(1))
+    };
+    if pull == Pull::AtVertices {
+        // what cannot be read there tells nothing, and never refuses a sheet that builds
+        let back = plan
+            .turned_back(&grid, &mut |u| {
+                ts.free_point_on(w.run.chart, w.side, order_at(u), u)
+                    .ok()
+                    .map(Vec3::from)
+            })
+            .unwrap_or([0, 0]);
+        return Ok((plan, back));
+    }
+    // the free row all along the side; the cage's own refusal is kept past the kernel's call
+    let mut refusal: Option<Error> = None;
+    let mut row = |u: f64| {
+        ts.free_direction_on(w.run.chart, w.side, order_at(u), u)
             .map(Vec3::from)
             .map_err(|e| {
                 refusal = Some(cage(&e));
@@ -3080,7 +3111,7 @@ fn plan_of(
         return Err(e);
     }
     followed.map_err(|e| side_error(w, e))?;
-    Ok(plan)
+    Ok((plan, [0, 0]))
 }
 
 /// Step 4's corners: each sheet corner of two attached sides solved from the plan of the side
@@ -3969,6 +4000,7 @@ fn measure_side(
             curvature: 0.0,
             corners,
             join_mismatch: 0.0,
+            turned_back: [0, 0],
             ease_angle: 0.0,
             ease_curvature: 0.0,
             band: None,
@@ -4124,6 +4156,7 @@ fn measure_curves(
             curvature: 0.0,
             corners,
             join_mismatch: 0.0,
+            turned_back: [0, 0],
             ease_angle: 0.0,
             ease_curvature: 0.0,
             band: None,

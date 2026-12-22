@@ -3784,6 +3784,78 @@ fn a_place_beside_a_grid_line_is_on_it_at_every_size() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+/// A sheet whose own points beside an attached side lie over the face it is attached to: the
+/// pentagon's side attached to a plate's edge that lies `over` cage rows inside the polygon. The
+/// row the order reads (the first inner one at G1, the second at G2) then lies over the plate where
+/// `over` passes it: the sheet meets the plate exactly at its order and doubles back on itself, its
+/// normal turned over, and the seam tells it at every line of the grid. Where the row lies beyond the
+/// edge the seam says nothing, and with half a row of room the sheet lies one way up. (A row beyond the
+/// edge by less than the pull can still fold in a spot, 1.2 rows over at G2: the seam does not tell
+/// that.) Three sizes, alike.
+#[test]
+fn a_sheet_that_starts_over_its_neighbour_is_told() {
+    crate::test_corpus::rig_fixes();
+    for size in [0.1, 1.0, 50.0] {
+        let ts = TSpline::polygon_cage(5, [20.0 * size; 2], 6, 3).unwrap();
+        let [a, b] = [1, 2].map(|c| ts.eval_in(c, 6.0, 6.0).unwrap());
+        // the distance from the side to its first inner row at the side's middle, a sixth of the way to
+        // the sheet's; towards a corner the rows close in with the next side's middle, which lies
+        // sin 36° sin 72° / cos 36° = 0.69 as far from the side
+        let row = -a.y / 6.0;
+        for (order, over, back) in [
+            (1, 0.0, false),
+            (1, 0.5, false),
+            (1, 1.5, true),
+            (2, 0.5, false),
+            (2, 2.5, true),
+        ] {
+            let y = a.y + over * row;
+            let plate = make_box(
+                [a.x, y - 10.0 * size, -size],
+                [b.x - a.x, 10.0 * size, size],
+            )
+            .unwrap()
+            .to_record()
+            .unwrap()
+            .0;
+            let (e, runs) = edge_between(&plate, [a.x, y, 0.0], [b.x, y, 0.0]);
+            let top = face_where(&plate, |p| p[2].abs() < 1e-9 * size);
+            let tie = Tie {
+                side: Side::T1,
+                order,
+                target: &plate,
+                chain: vec![(e, runs)],
+                pins: vec![(e, top)],
+            };
+            let name = format!("size {size}, G{order}, {over} rows over");
+            let out = spread_on(&ts, &[(1, tie)]).unwrap();
+            let seam = &out.seams[0];
+            assert!(seam.exact && seam.gap < 1e-9 * size, "{name}: {seam:?}");
+            let [told, read] = seam.turned_back;
+            assert!(read >= 10, "{name}: read at {read} lines");
+            assert_eq!(told, if back { read } else { 0 }, "{name}");
+            let mut ways = [0usize; 2];
+            for f in &out.faces {
+                let [[u0, u1], [v0, v1]] = f.rect;
+                for i in 1..12 {
+                    for j in 1..12 {
+                        let [s, t] = [f64::from(i) / 12.0, f64::from(j) / 12.0];
+                        let at = [u0 + (u1 - u0) * s, v0 + (v1 - v0) * t];
+                        let (_, su, sv) = f.surface.derivs(at).unwrap();
+                        let up = Vec3::from(su).cross(Vec3::from(sv)).z > 0.0;
+                        ways[usize::from(up)] += 1;
+                    }
+                }
+            }
+            assert_eq!(
+                ways.contains(&0),
+                !back,
+                "{name}: {ways:?} of its points each way up"
+            );
+        }
+    }
+}
+
 /// The edges of `body` (in the body's edge order, as the check numbers them) whose B-spline curve
 /// has a span narrower than 1e-5 in its parameter, or whose interval ends within 1e-5 short of an
 /// interior knot (a sliver of curve kept past it): each with its index, degree, interval, every

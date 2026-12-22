@@ -393,6 +393,13 @@ impl TSpline {
         if self.atlas.is_some() {
             return self.free_direction_on(0, side, order, u);
         }
+        let [_, _, d] = self.free_row(side, order, u)?;
+        Ok([d.x, d.y, d.z])
+    }
+
+    /// The free row's point at `u` on a T-spline of one chart, the side's point there, and the one
+    /// less the other over the rows' knot distance ([`TSpline::free_direction`]).
+    pub(super) fn free_row(&self, side: Side, order: usize, u: f64) -> SplineResult<[Vec3; 3]> {
         if !(1..=2).contains(&order) {
             return invalid(format!("G{order} has no free row (G1 and G2 have)"));
         }
@@ -427,8 +434,7 @@ impl TSpline {
         if !(gap > 0.0) {
             return invalid(format!("the free row of side {side:?} lies on the side"));
         }
-        let d = (on_row - edge) / gap;
-        Ok([d.x, d.y, d.z])
+        Ok([on_row, edge, (on_row - edge) / gap])
     }
 
     /// The stations a side is fitted at, increasing along it, in its own knot values: the

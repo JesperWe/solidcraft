@@ -328,6 +328,7 @@ fn seam(m: SideSeam) -> TSeam {
         angle: m.angle,
         curvature: m.curvature,
         join_mismatch: if parted { m.join_mismatch } else { 0.0 },
+        turned_back: m.turned_back,
         ease_angle: m.ease_angle,
         ease_curvature: m.ease_curvature,
         band: m.band.map(|b| TBandSeam {

@@ -1219,9 +1219,34 @@ impl TSpline {
         order: usize,
         u: f64,
     ) -> SplineResult<[f64; 3]> {
+        let [_, _, d] = self.free_row_on(chart, side, order, u)?;
+        Ok([d.x, d.y, d.z])
+    }
+
+    /// The point of the free row [`TSpline::free_direction_on`] reads at `u`: where the sheet's own
+    /// points beside the side lie, whatever the side is attached to.
+    pub fn free_point_on(
+        &self,
+        chart: usize,
+        side: Side,
+        order: usize,
+        u: f64,
+    ) -> SplineResult<[f64; 3]> {
+        let [p, _, _] = self.free_row_on(chart, side, order, u)?;
+        Ok([p.x, p.y, p.z])
+    }
+
+    /// [`TSpline::free_row`] along a run.
+    fn free_row_on(
+        &self,
+        chart: usize,
+        side: Side,
+        order: usize,
+        u: f64,
+    ) -> SplineResult<[Vec3; 3]> {
         let Some(atlas) = self.atlas.as_deref() else {
             plain_sides(&[(chart, side, order)])?;
-            return self.free_direction(side, order, u);
+            return self.free_row(side, order, u);
         };
         if !(1..=2).contains(&order) {
             return invalid(format!("G{order} has no free row (G1 and G2 have)"));
@@ -1270,8 +1295,7 @@ impl TSpline {
         if !(gap > 0.0) {
             return invalid(format!("the free row of {} lies on the side", name()));
         }
-        let d = (on_row - edge) / gap;
-        Ok([d.x, d.y, d.z])
+        Ok([on_row, edge, (on_row - edge) / gap])
     }
 
     /// The sheet's point on a run at its parameter `u`: on the part that holds it, at the chart's
