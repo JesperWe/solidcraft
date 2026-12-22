@@ -646,10 +646,19 @@ pub fn attached_sheet_banded(
 
     // 2. the chains, the sides' orientation and split points, the corners. The chains meet the
     // grid the faces are cut from: the ruled cage's lines and the thin bands'
+    let banded = |on: &TSpline| -> Result<TSpline> {
+        on.banded_on(&sides, &run_bands)
+            .map_err(|e| cage(&e))?
+            .ok_or_else(|| {
+                Error::Internal(format!(
+                    "{OP}: a thin band no longer fits the grid it was checked on"
+                ))
+            })
+    };
     let grid = if run_bands.is_empty() {
         ruled.clone()
     } else {
-        ruled.banded_on(&sides, &run_bands).map_err(|e| cage(&e))?
+        banded(&ruled)?
     };
     let mut work = Vec::new();
     for (i, ((_, tie), &(chart, side, _))) in ties.iter().zip(&sides).enumerate() {
@@ -717,14 +726,7 @@ pub fn attached_sheet_banded(
     let (fitted, targets) = if run_bands.is_empty() {
         (saved.clone(), targets)
     } else {
-        let banded = saved
-            .banded_on(&sides, &run_bands)
-            .map_err(|e| cage(&e))?
-            .ok_or_else(|| {
-                Error::Internal(format!(
-                    "{OP}: a thin band no longer fits the grid it was checked on"
-                ))
-            })?;
+        let banded = banded(&saved)?;
         let mut on_faces = Vec::with_capacity(targets.len());
         for (i, t) in targets.into_iter().enumerate() {
             let w = work.get(i).ok_or(Error::Argument)?;
