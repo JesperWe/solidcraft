@@ -253,9 +253,8 @@ fn the_jet_across_a_high_side_turns_the_first_derivative() {
 /// curve (`β = 0`) and nothing is faded; at the free start the lean stays. Likewise at a smooth
 /// vertex of the chain (module notes, No lean at a smooth vertex): a line running on into a quarter
 /// circle, tangent there, its curvature jumping from 0 to 1. With the lean kept, `β E'` changed
-/// `T_1`'s slope there by `β ΔE''`, which a thin band bent to absorb (the long stadium window: a
-/// radius of 0.002 mm); now both pieces' `T_1` have no component along the curve at the vertex,
-/// nothing is faded, and the lean stays at the free ends.
+/// `T_1`'s slope there by `β ΔE''`; both pieces' `T_1` have no component along the curve at the
+/// vertex, nothing is faded, and the lean stays at the free ends.
 #[test]
 fn a_joint_inside_a_piece_has_no_lean() {
     let pts = [
@@ -347,6 +346,66 @@ fn a_joint_inside_a_piece_has_no_lean() {
             c0.x.abs() > 0.1 * c0.length(),
             "G{order}: the lean at the start {c0:?}"
         );
+    }
+}
+
+/// The pull at a smooth vertex (module notes): a line along x cut in two on the plane z = 0, the
+/// neighbour on its `-y` side, the free row `D` leaning along the line and standing at any angle to
+/// the plane. `T_1` there is `(0, |x × D|, 0)`: the part of `D` square to the line, turned about it
+/// into the plane on the leaving side, its component along the line dropped. A row along the line
+/// has no such part and is refused by its own reason.
+#[test]
+fn a_free_row_turns_about_the_edge_at_a_smooth_vertex() {
+    let v = Vec3::ZERO;
+    let (a, b) = (
+        line(Vec3::new(-1.0, 0.0, 0.0), v),
+        line(v, Vec3::new(2.0, 0.0, 0.0)),
+    );
+    let (fa, fb) = (
+        plane(&a, Vec3::Z, Sense::Natural, 2).unwrap(),
+        plane(&b, Vec3::Z, Sense::Natural, 2).unwrap(),
+    );
+    let pieces = [piece(&fa, [0.0, 1.0]), piece(&fb, [1.0, 2.0])];
+    let made = |d: Vec3, order: usize| {
+        let vertices = [vertex(Vec3::Y), vertex(d), vertex(Vec3::Y)];
+        side_targets(
+            &SideInput {
+                pieces: &pieces,
+                order,
+                vertices: &vertices,
+                corners: [false, false],
+                lines: &[],
+            },
+            None,
+        )
+    };
+    let leaves = cross(&made(Vec3::Y, 1).unwrap().pieces[0], 0.0).y.signum();
+    for order in [1, 2] {
+        for d in [
+            Vec3::new(0.0, 1.0, 0.0),
+            Vec3::new(0.7, 1.0, 0.0),
+            Vec3::new(0.7, 0.1, 3.0),
+            Vec3::new(0.7, 0.0, 3.0),
+            Vec3::new(-0.7, -0.1, 3.0),
+            Vec3::new(0.0, -1.0, 0.0),
+        ] {
+            let t = made(d, order).unwrap();
+            assert!(!t.faded, "G{order}, {d:?}: one plane");
+            let want = Vec3::new(0.0, leaves * d.y.hypot(d.z), 0.0);
+            for p in &t.pieces {
+                let c = cross(p, 1.0);
+                assert!(
+                    (c - want).length() <= 1e-12 * want.length(),
+                    "G{order}, {d:?}: {c:?}, not {want:?}"
+                );
+            }
+        }
+        for d in [Vec3::X, Vec3::new(-3.0, 0.0, 0.0)] {
+            match made(d, order) {
+                Err(SolidError::InvalidInput { reason, .. }) => assert_eq!(reason, ROW_ALONG),
+                other => panic!("G{order}, {d:?}: {other:?}"),
+            }
+        }
     }
 }
 

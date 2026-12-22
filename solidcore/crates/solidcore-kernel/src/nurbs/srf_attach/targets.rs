@@ -149,17 +149,37 @@
 //! no kink's bisector given): a line running on into an arc, a curve cut in two. The curve is G1
 //! there but its second derivative jumps (and the pieces' parameter speeds may), so with the lean
 //! kept `β E^h'` would make `T_1` change slope at the vertex by `β ΔE^h''`, and `β^2 E^h''` jump
-//! `T_2`: the strip's rows behind its own, a C2 cage, cannot follow that, and a thin band (the
-//! `strip` notes) bends to absorb it within its first span (the long stadium window, a line into
-//! an arc on a cylinder: a radius of 0.002 mm at Tangent, 0.8 mm without the lean). So such a
-//! vertex is solved as a joint: `β = γ = 0` with zero slopes, the free row's component along the
-//! curve dropped by projection (its part along `N_u` kept at its own length, so `α` is what it was
-//! with the lean: turning the whole free row across instead lengthened it by `1/cos` of the lean,
-//! about a fifth on the stadium's line-arc vertices at G2, and a fill's start solved from those
-//! rows bulged 2.7 mm), the direction leaving across both pieces as it is. Its value is still each
-//! piece's own, and a residual between the two pieces' fields (two faces with different tangent
-//! planes) is faded as at any vertex. The lean is a choice of parametrization (G1 holds either
-//! way); every side takes the same rule, so a thin band changes no target.
+//! `T_2`, which the strip's rows behind its own, a C2 cage, cannot follow. So such a vertex is
+//! solved as a joint: `β = γ = 0` with zero slopes. Its value is still each piece's own, and a
+//! residual between the two pieces' fields (two faces with different tangent planes) is faded as at
+//! any vertex. The lean is a choice of parametrization (G1 holds either way); every side takes the
+//! same rule, so a thin band changes no target.
+//!
+//! **The pull at a smooth vertex: a turn about the edge.** What the free row `D` keeps there is its
+//! part square to the curve, turned about the curve's tangent into the neighbour's tangent plane.
+//! A turn about `E'` changes neither the component along `E'` (then dropped, the lean) nor the
+//! length of the part square to it, `|E' × D| / |E'|`. With the lean 0 the pull is `-α N_u`, whose
+//! part square to the curve is `α |E' × N_u| / |E'| = α |n| / |E'|`, so
+//!
+//! ```text
+//! α = |E' × D| / |n|,   n = E' × N_u.
+//! ```
+//!
+//! No constant and no branch: `α` is continuous in `D`, the same for both pieces of one tangent
+//! line up to their own `N_u`, and for a free row already in the plane it is `D`'s own `N_u`
+//! coefficient. It must not be the coefficient of `D`'s *projection* on the plane: that also loses
+//! the part along the normal, so a sheet standing at an angle `φ` to the neighbour kept only `cos φ`
+//! of its pull there and all of it at every other vertex. A filled stadium window in a cylinder,
+//! whose start crosses the opening nearly square to the wall, had a pull of 0.35 there against 8.9
+//! at its split points, and the sheet doubled back on itself 0.04 mm from the rim; a sheet standing
+//! square to the neighbour had none, and its seam was not G1 at all. The cases with no turn to
+//! read off:
+//! - `D` square to the neighbour's plane: the turn is a right angle either way round, and the way
+//!   is the one that leaves (`α > 0`), as at every vertex; its length is all of `D`.
+//! - `D` pointing back over the neighbour: turned the longer way, onto the leaving side, at its own
+//!   length (elsewhere such a row is reflected across the curve).
+//! - `D` along the curve, to rounding: nothing is square to it, so there is no pull. Refused
+//!   ([`ROW_ALONG`]), which the caller turns into a message naming the side.
 //!
 //! **The bookkeeping knots.** Each derivative row `T_1`, `T_2` is formed piecewise, so it holds
 //! the stretches' cuts and the products' knots at full multiplicity where it may be smoother.
@@ -237,6 +257,9 @@ pub(super) const D3_OPS: usize = 32;
 pub(super) const RESIDUAL1_OPS: usize = 48;
 /// The same for a `T_2` residual: the base's products and sums and the mean add 16.
 pub(super) const RESIDUAL2_OPS: usize = 64;
+/// The rounded operations behind `E' × D` at a smooth vertex: `E'` carries 8, `D` 4, a component
+/// of the product 3.
+const ACROSS_OPS: usize = 16;
 
 /// The refusal of a wrap at the side's start: the sheet would wrap around the outside of the convex
 /// corner there. The caller compares a refusal's reason with it and names the corner.
@@ -245,6 +268,12 @@ pub const WRAP_START: &str = "the sheet would wrap around the outside of the con
 /// The refusal of a wrap at the side's end ([`WRAP_START`]).
 pub const WRAP_END: &str = "the sheet would wrap around the outside of the convex corner at the \
      end of the side: attach one of the two sides with Touch (G0), or fill the corner";
+/// The refusal of a free row that runs along the edge where two curves of the chain meet smoothly
+/// (module notes, The pull at a smooth vertex). The caller compares a refusal's reason with it and
+/// names the side.
+pub const ROW_ALONG: &str =
+    "the sheet's points beside the side run along the edge where two of its \
+     edges meet smoothly, so the sheet has no direction away from it there";
 
 fn invalid(reason: &'static str) -> SolidError {
     SolidError::invalid_input(OP, reason)
@@ -542,6 +571,17 @@ impl Frame {
         }
     }
 
+    /// The free row `d` turned about the curve into the tangent plane, on the leaving side, without
+    /// its component along the curve: `-α N_u`, `α = |E' × d| / |n|` (module notes, The pull at a
+    /// smooth vertex). Refused where `d` runs along the curve, to rounding.
+    fn turned(&self, d: Vec3) -> Result<Vec3> {
+        let across = self.t.cross(d).length();
+        if !(across > gamma(ACROSS_OPS) * l1(self.t) * l1(d)) {
+            return Err(invalid(ROW_ALONG));
+        }
+        Ok(self.nu * -(across / self.nn.sqrt()))
+    }
+
     /// `D_free` projected onto the tangent plane, reflected across the curve if it points into
     /// the neighbour, the leave direction if nothing of it leaves.
     pub(super) fn own_direction(&self, d: Vec3) -> Vec3 {
@@ -640,8 +680,8 @@ pub(super) fn l4(c: CPoint) -> f64 {
 
 /// The end values of the pieces before (`ends[0]`) and after (`ends[1]`) one vertex that is not
 /// a corner of two attached sides (those are [`super::corner::corner_solve`]'s). At a stretch
-/// cut (`cut`) the lean is 0: `β = γ = 0`, the free row's component along the curve dropped
-/// (module notes).
+/// cut (`cut`) the lean is 0: `β = γ = 0`, the free row's component along the curve dropped, and at
+/// a smooth vertex too, its free row turned about the curve (module notes).
 pub(super) fn solve_vertex(
     ends: [Option<&End>; 2],
     vertex: &Vertex,
@@ -664,18 +704,18 @@ pub(super) fn solve_vertex(
         ends[1].map(Frame::of).transpose()?,
     ];
     // a vertex the chain runs on through smoothly takes no lean, as a joint inside a curve
-    // (module notes, No lean at a smooth vertex)
-    let joint = cut;
-    let cut = cut || (vertex.bisect.is_none() && smooth(&frames));
-    // each piece's own direction, into the cone of both where two meet; at a smooth vertex the
-    // free row's part across, kept at its own length where it has one (`keep`)
+    // (module notes, No lean at a smooth vertex), and its free row is turned about the curve
+    let turn = !cut && vertex.bisect.is_none() && smooth(&frames);
+    let cut = cut || turn;
+    // each piece's own direction, into the cone of both where two meet
     let mut dirs = [None, None];
-    let mut keep = [false, false];
-    for ((d, k), f) in dirs.iter_mut().zip(keep.iter_mut()).zip(&frames) {
-        *d = f.as_ref().map(|f| {
+    for (d, f) in dirs.iter_mut().zip(&frames) {
+        let Some(f) = f else { continue };
+        *d = Some(if turn {
+            f.turned(vertex.d_free)?
+        } else {
             let own = f.own_direction(vertex.bisect.unwrap_or(vertex.d_free));
             if cut {
-                *k = !joint && f.split(own).0 != 0.0;
                 f.without_lean(own)
             } else {
                 own
@@ -689,15 +729,15 @@ pub(super) fn solve_vertex(
     {
         dirs = [Some(into_cone(fl, fr, dl)?), Some(into_cone(fr, fl, dr)?)];
     }
-    // the candidates `(w D, 0)`
+    // the candidates `(w D, 0)`: a turned free row at its own length, any other at the free row's
     let mut own = [None, None];
-    for (((o, d), f), k) in own.iter_mut().zip(dirs).zip(&frames).zip(keep) {
+    for ((o, d), f) in own.iter_mut().zip(dirs).zip(&frames) {
         if let (Some(d), Some(f)) = (d, f) {
             let dl = d.length();
             if !(dl > 0.0 && dl.is_finite()) {
                 return Err(invalid("no direction leaves the edge at a vertex"));
             }
-            let d = if k { d } else { d * (len / dl) };
+            let d = if turn { d } else { d * (len / dl) };
             *o = Some((d, dir4(d * f.w)));
         }
     }

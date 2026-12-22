@@ -646,6 +646,105 @@ fn a_side_of_touch_then_curvature_eases_at_the_vertex_and_holds_each_order() {
     }
 }
 
+/// A sheet attached along a line running on smoothly into an arc, its free row at an angle `φ` to
+/// the wall beside them, at Tangent and Curvature. At the smooth vertex the sheet leaves with its
+/// free row's part square to the edge turned into the wall's plane, so its pull there is that
+/// part's length, `|ê × D|` (`ê` the edge's direction, `D` the cage's free row, both read here), at
+/// every `φ`: along the wall, steep to it, square to it, and leaning back over it. It was the row's
+/// projection, `cos φ` of it: 0.17 of 2 at 85°, and nothing at 90°, where the seam was 90° off.
+/// With `D` one row spacing (2) long, less only what the arc's bending draws the row in by (under a
+/// tenth here: the row turns by 15/40 rad over three columns), the pull is above 1.8 throughout.
+#[test]
+fn a_steep_sheet_keeps_its_pull_where_a_line_runs_on_into_an_arc() {
+    crate::test_corpus::rig_fixes();
+    let (len, radius) = (15.0, 40.0);
+    let wall = extrude(
+        &[
+            Profile::Line {
+                start: [-len, 0.0, 0.0],
+                end: [0.0, 0.0, 0.0],
+            },
+            Profile::Arc {
+                center: [0.0, radius, 0.0],
+                axis: [0.0, 0.0, 1.0],
+                reference: [0.0, -1.0, 0.0],
+                radius,
+                start: 0.0,
+                end: len / radius,
+            },
+        ],
+        [0.0, 0.0, 1.0],
+        10.0,
+        0.0,
+        DraftCorner::Round,
+        false,
+    )
+    .unwrap();
+    let rec = wall.to_record().unwrap().0;
+    let (sin, cos) = det::sin_cos(len / radius);
+    let vertex = [0.0, 0.0, 10.0];
+    let chain = vec![
+        edge_between(&rec, [-len, 0.0, 10.0], vertex),
+        edge_between(&rec, vertex, [radius * sin, radius * (1.0 - cos), 10.0]),
+    ];
+    let flat = TSpline::flat_cage([2.0 * len, 6.0], [5, 3], 3).unwrap();
+    let low = flat
+        .points()
+        .iter()
+        .fold([f64::INFINITY; 2], |a, p| [a[0].min(p.x), a[1].min(p.y)]);
+    for order in [1, 2] {
+        for phi in [0.0f64, 45.0, 85.0, 90.0, 95.0] {
+            let (rise, off) = (det::cos(phi.to_radians()), det::sin(phi.to_radians()));
+            let points: Vec<solidcore_record::Vec3> = flat
+                .points()
+                .iter()
+                .map(|p| {
+                    // the frame's columns run one spacing past the chain's ends, on its own lines
+                    let (s, t) = (p.x - low[0] - len, p.y - low[1]);
+                    let (sa, ca) = det::sin_cos(s.max(0.0) / radius);
+                    let at = [s.min(0.0) + radius * sa, radius * (1.0 - ca)];
+                    let d = off * t;
+                    solidcore_record::Vec3::new(at[0] - sa * d, at[1] + ca * d, 10.0 + rise * t)
+                })
+                .collect();
+            let cage =
+                TSpline::new(flat.mesh().clone(), flat.degree(), &points, &flat.weights()).unwrap();
+            let tie = Tie {
+                side: Side::T0,
+                order,
+                target: &rec,
+                chain: chain.clone(),
+                pins: Vec::new(),
+            };
+            let out = attached_sheet(&cage, &[tie]).unwrap();
+            let angle = out.seams[0].angle;
+            assert!(
+                angle <= angle_floor(),
+                "G{order} at {phi}°: the seam is {}° off",
+                angle.to_degrees()
+            );
+            // two edges of one length on a side of 5 spans: the vertex is at 2.5
+            let d = Vec3::from(cage.free_direction_on(0, Side::T0, order, 2.5).unwrap());
+            let want = Vec3::X.cross(d).length();
+            assert!(want > 1.8, "G{order} at {phi}°: a free row of {want}");
+            let mut found = 0;
+            for f in along_t0(&out) {
+                if !(f.rect[0][0]..=f.rect[0][1]).contains(&2.5) {
+                    continue;
+                }
+                let (_, _, across) = f.surface.derivs([2.5, 0.0]).unwrap();
+                let pull = Vec3::from(across);
+                assert!(
+                    (pull - Vec3::Z * want).length() <= 1e-9 * want,
+                    "G{order} at {phi}°: the pull is {pull:?}, the free row's part is {want} long"
+                );
+                found += 1;
+            }
+            assert!(found > 0, "no strip holds the vertex");
+        }
+    }
+}
+
 /// The block `[0, 20] x [0, 20] x [0, 10]` less the quadrant `[10, 20] x [10, 20]`: an L whose
 /// notch has a reflex corner at `(10, 10, 10)` on the top.
 fn notched() -> Brep {
@@ -1619,8 +1718,14 @@ fn tube_window(profile: &[Profile]) -> (Body, Vec<(usize, bool)>) {
 /// sides are Spread, so what they change reaches past the first cell, and every face is measured
 /// whole; the stations are the report's with each step cut in four, so along a face they are among
 /// these, and across a strip one cell deep they lie as close as the report's did across a
-/// half-cell band's strip. While Fill gave its G1 sides thin bands, the sheet creased beside the
-/// line-arc vertices: 0.027 mm at the report's stations.
+/// half-cell band's strip.
+///
+/// The sheet once bent to 0.0017 mm here, 8 mm past two of the line-arc vertices: the pull at a
+/// smooth vertex was the free row's projection on the tube's tangent plane, and the start crosses
+/// the window nearly square to that plane, so 0.35 was left of a row 9.6 long and the sheet doubled
+/// back 0.04 mm from the rim. It is the row turned about the edge now, at its own length (kernel
+/// `targets` notes, The pull at a smooth vertex). Neither the curvature's jump nor the band's width
+/// made the fold: a thin band only squeezed it.
 #[test]
 fn a_filled_stadium_bends_no_tighter_than_a_tenth_of_a_millimetre() {
     use crate::tspline_fill::{filled_sheet, FillRim};

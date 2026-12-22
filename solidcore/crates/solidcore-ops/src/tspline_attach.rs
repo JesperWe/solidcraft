@@ -224,7 +224,7 @@ use solidcore::nurbs::srf_attach::strip::{
 };
 use solidcore::nurbs::srf_attach::targets::{
     curve_knots, jet_across, joints, meet_at_vertices, regrouped, side_plan, side_plan_orders,
-    side_rows, Piece as TargetPiece, SideInput, SidePlan, SideTargets, Vertex, WRAP_END,
+    side_rows, Piece as TargetPiece, SideInput, SidePlan, SideTargets, Vertex, ROW_ALONG, WRAP_END,
     WRAP_START,
 };
 use solidcore::nurbs::srf_attach::{CrossField, FieldKind, PieceTargets};
@@ -1097,6 +1097,16 @@ fn side_refusal(side: Side, cause: Cause) -> Error {
     })
 }
 
+/// The refusal of a side whose free row runs along the edge at a smooth vertex ([`ROW_ALONG`]).
+fn row_along(side: Side) -> &'static str {
+    match side {
+        Side::S0 => "side S0: where two of its edges meet smoothly, the sheet's points beside the side run along the edge instead of away from it. Tip: move those points off the edge, into the sheet",
+        Side::S1 => "side S1: where two of its edges meet smoothly, the sheet's points beside the side run along the edge instead of away from it. Tip: move those points off the edge, into the sheet",
+        Side::T0 => "side T0: where two of its edges meet smoothly, the sheet's points beside the side run along the edge instead of away from it. Tip: move those points off the edge, into the sheet",
+        Side::T1 => "side T1: where two of its edges meet smoothly, the sheet's points beside the side run along the edge instead of away from it. Tip: move those points off the edge, into the sheet",
+    }
+}
+
 /// A side's chain of curves that is no open chain ([`ChainBreak`]), in owned words naming the
 /// curves by their places in [`CurveTie::curves`] (and the chart, on a sheet of several).
 fn chain_break(side: Side, chart: Option<usize>, b: &ChainBreak) -> Error {
@@ -1180,6 +1190,9 @@ fn side_error_in(w: &SideWork, e: SolidError) -> Error {
         }
         SolidError::InvalidInput { reason, .. } if *reason == WEIGHT_BOUND => {
             Some(side_refusal(w.side, Cause::Weights))
+        }
+        SolidError::InvalidInput { reason, .. } if *reason == ROW_ALONG => {
+            Some(refused(row_along(w.side)))
         }
         _ => None,
     };
