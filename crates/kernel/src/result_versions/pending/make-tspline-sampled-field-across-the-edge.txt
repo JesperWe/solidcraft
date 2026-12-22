@@ -1,0 +1,1 @@
+make: T-spline sides attached at Tangent or Curvature to a face whose direction across the edge is sampled (a curved face that is neither ruled nor a surface of revolution along the edge) measure that direction square to the edge on the face, not in the face's own parameters, so a fill of a round opening in a cone no longer folds at its rim; sides on such faces change slightly
