@@ -222,6 +222,22 @@
 //! `1 / cos φ` times as hard at the cut as at the lines and vertices about it, and the change was
 //! made up over the way to the next of them, which may be as little as [`SETTLE`] of a cell.
 //!
+//! *What a vertex brings runs on through the cuts too.* At a vertex two fields meet that agree only
+//! as well as they were read (a sampled field beside an exact one), so `δ` there is not 0 and `T_1`
+//! and `T_2` may have residuals. Taken to 0 at the next cut, they changed over the curve's first
+//! piece, and a change `d` over a length `h` bends the row by about `d / h²`: the finer the curve's
+//! pieces, so the larger the part, the tighter. A stadium window's fill bent to a radius of 12, and
+//! its copy eight times as large to 0.2 of the same measure, beside the vertices of the rim. So a
+//! cut where both sides read one field, at G2 `N_uu` too, is passed by the run it lies in
+//! ([`SidePlan::joined`]) as a break that is not a vertex is: `δ`, `ρ` and `κ` are one cubic Hermite
+//! function each over the run, and its end vertices' residuals are faded over their own fade
+//! lengths, one cage span, whatever pieces lie there. `ρ` and `κ` move no point of `T_1` and `T_2`,
+//! but the strip behind them: where a rational neighbour (a tube's own net) meets a sampled one,
+//! `T_2` has a weight at the vertex, and `κ` taken to 0 over the first piece bent the strip's inside
+//! and left its edge as it was. Only what multiplies the curve's derivatives, `β` and `γ`, is 0 at
+//! a cut (No lean at a joint of the curve) and runs from cut to cut. A side that reads only its vertices (a
+//! plain attachment) keeps every cut as a vertex.
+//!
 //! **The bookkeeping knots.** Each derivative row `T_1`, `T_2` is formed piecewise, so it holds
 //! the stretches' cuts and the products' knots at full multiplicity where it may be smoother.
 //! Each is passed through [`without_smooth_joints`] with the rounding bound of its computation
@@ -1595,6 +1611,9 @@ pub struct SidePlan {
     pub(super) corners: [bool; 2],
     /// Whether a real fade happened at a vertex inside the side.
     pub(super) faded: bool,
+    /// Per vertex, whether the side's runs pass it: a break that is not a vertex, and where the side
+    /// follows its free row a cut whose two sides are one field (module notes, Cuts).
+    pub(super) joined: Vec<bool>,
     /// Per vertex, whether it is a cut inside a piece ([`stretches`]).
     pub(super) cuts: Vec<bool>,
     /// Where the side follows its free row ([`SidePlan::follow`]): each reach of stretches
@@ -1754,11 +1773,17 @@ impl SidePlan {
             }
             pulls.push((first, end, pull_through(places, *ends)?));
         }
-        // the cuts inside a reach take its value and slope
+        // the cuts inside a reach take its value and slope, as vertices; those of one field to the
+        // side's order are then passed by their run (`run_values`)
         for (first, end, c) in &pulls {
             for k in (first + 1)..*end {
                 if !self.cuts.get(k).copied().unwrap_or(false) {
                     continue;
+                }
+                if self.fields_agree(k)? >= self.stretch_order(k)? {
+                    if let Some(slot) = self.joined.get_mut(k) {
+                        *slot = true;
+                    }
                 }
                 let at = self.rows.get(k).ok_or_else(missing)?.bounds().0;
                 let [value, slope] = pull_at(c, at)?;
@@ -1774,14 +1799,20 @@ impl SidePlan {
     /// the rounding of a derivative taken from the curve's coefficients; so one `α` runs through the
     /// cut.
     fn one_field(&self, k: usize) -> Result<bool> {
+        Ok(self.fields_agree(k)? > 0)
+    }
+
+    /// The order to which the two stretches meeting at vertex `k` read one field there: 1 for one
+    /// field as [`SidePlan::one_field`] has it, 2 where their `N_uu` agree too, else 0.
+    fn fields_agree(&self, k: usize) -> Result<usize> {
         let (Some(l), Some(r)) = (
             k.checked_sub(1).and_then(|i| self.rows.get(i)),
             self.rows.get(k),
         ) else {
-            return Ok(false);
+            return Ok(0);
         };
         let (Some(nl), Some(nr)) = (&l.nu, &r.nu) else {
-            return Ok(false);
+            return Ok(0);
         };
         let (a, b) = (l.end(true)?, r.end(false)?);
         let (fa, fb) = (Frame::of(&a)?, Frame::of(&b)?);
@@ -1804,9 +1835,15 @@ impl SidePlan {
             2,
         );
         let bound = gamma(ops) * (1.0 + part(l, &a, &fa) + part(r, &b, &fb));
-        let one_cross = l4(lin4(1.0, a.nu, -1.0, b.nu)) <= bound * (l4(a.nu) + l4(b.nu));
+        let near =
+            |x: CPoint, y: CPoint, bound: f64| l4(lin4(1.0, x, -1.0, y)) <= bound * (l4(x) + l4(y));
         let one_way = fa.t.dot(fb.t) > 0.0 && l1(fa.t.cross(fb.t)) <= bound * l1(fa.t) * l1(fb.t);
-        Ok(one_cross && one_way)
+        if !(one_way && near(a.nu, b.nu, bound)) {
+            return Ok(0);
+        }
+        // `N_uu` holds the tangent twice where `N_u` holds it once (a sphere's field)
+        let second = l.nuu.is_some() && r.nuu.is_some() && near(a.nuu, b.nuu, 2.0 * bound);
+        Ok(if second { 2 } else { 1 })
     }
 
     /// The values at the cut `k` solved again with the free row `d` gives for each side's frame,
@@ -2053,6 +2090,7 @@ fn plan_with(
         faded,
         cuts,
         pulls: Vec::new(),
+        joined: through.clone(),
         through,
         wrap: None,
     };
@@ -2117,7 +2155,7 @@ fn breaks_through(
 /// stretch and one past its last, those of more than one stretch only.
 fn runs(plan: &SidePlan) -> Vec<(usize, usize)> {
     let count = plan.rows.len();
-    let through = |k: usize| plan.through.get(k).copied().unwrap_or(false);
+    let through = |k: usize| plan.joined.get(k).copied().unwrap_or(false);
     let mut out = Vec::new();
     let mut first = 0;
     for k in 1..=count {
@@ -2131,6 +2169,23 @@ fn runs(plan: &SidePlan) -> Vec<(usize, usize)> {
     out
 }
 
+/// `β` and `γ` at `x`, each its value and first two derivatives: the cubic Hermite functions
+/// between the places of `held` (increasing) on the two sides of `x`, or 0 at a cut held there.
+fn held_at(held: &[(f64, EndValues)], x: f64) -> [[f64; 3]; 2] {
+    for w in held.windows(2) {
+        let [(lo, a), (hi, b)] = w else { continue };
+        if *lo < x && x < *hi {
+            let f =
+                |v0: f64, s0: f64, v1: f64, s1: f64| hermite3_at(*lo, *hi, [v0, s0], [v1, s1], x);
+            return [
+                f(a.beta, a.slopes[0], b.beta, b.slopes[0]),
+                f(a.gamma, a.slopes[2], b.gamma, b.slopes[2]),
+            ];
+        }
+    }
+    [[0.0; 3]; 2]
+}
+
 /// The values at every break that is not a vertex of `plan` from its run's functions (module
 /// notes, Breaks that are not vertices): `α, β, ρ, γ, δ, κ` the cubic Hermite functions over the
 /// run from the values at its two ends (a vertex's, or at a corner the corner stretch's own as at
@@ -2139,7 +2194,8 @@ fn runs(plan: &SidePlan) -> Vec<(usize, usize)> {
 /// of the two stretches' (one curve, so they differ by rounding); no residual. A stretch inside a
 /// run then has the run's own functions (a cubic's Hermite on a sub-interval with its values and
 /// slopes is the cubic), and a corner stretch meets the run `C1` at its far end. Called again
-/// when a closed run's anchor takes its values ([`super::loops`]).
+/// when a closed run's anchor takes its values ([`super::loops`]), and when the side follows its
+/// free row, whose runs pass cuts too: there `β` and `γ` run from cut to cut (module notes, Cuts).
 ///
 /// Refused: a stretch without its rows.
 pub(super) fn run_values(plan: &mut SidePlan) -> Result<()> {
@@ -2165,6 +2221,16 @@ pub(super) fn run_values(plan: &mut SidePlan) -> Result<()> {
         let hi = plan.rows.get(last).ok_or_else(missing)?.bounds().1;
         let f =
             |x: f64, v0: f64, s0: f64, v1: f64, s1: f64| hermite3_at(lo, hi, [v0, s0], [v1, s1], x);
+        // where `β` and `γ` are held: the run's ends, and the cuts it passes, where they are 0
+        // (module notes, Cuts)
+        let mut held: Vec<(f64, EndValues)> = vec![(lo, a)];
+        for k in (first + 1)..end {
+            if plan.cuts.get(k).copied().unwrap_or(false) {
+                let x = plan.rows.get(k).ok_or_else(missing)?.bounds().0;
+                held.push((x, EndValues::default()));
+            }
+        }
+        held.push((hi, b));
         for k in (first + 1)..end {
             let left = plan.rows.get(k - 1).ok_or_else(missing)?.end(true)?;
             let right = plan.rows.get(k).ok_or_else(missing)?.end(false)?;
@@ -2178,11 +2244,10 @@ pub(super) fn run_values(plan: &mut SidePlan) -> Result<()> {
                     [v, s]
                 }
             };
-            let be = f(x, a.beta, a.slopes[0], b.beta, b.slopes[0]);
-            let rh = f(x, a.rho, a.slopes[1], b.rho, b.slopes[1]);
-            let ga = f(x, a.gamma, a.slopes[2], b.gamma, b.slopes[2]);
             let de = f(x, a.delta, a.slopes[3], b.delta, b.slopes[3]);
+            let rh = f(x, a.rho, a.slopes[1], b.rho, b.slopes[1]);
             let ka = f(x, a.kappa, a.slopes[4], b.kappa, b.slopes[4]);
+            let [be, ga] = held_at(&held, x);
             let t1 = |e: &End| span(e, -al[0], be[0], rh[0]);
             let t2 = |e: &End| {
                 lin4(
@@ -2240,7 +2305,7 @@ pub fn side_rows(
     if last == 0 && corners[0].is_some() && corners[1].is_some() {
         return Err(invalid("a side whose two corners share one stretch"));
     }
-    let through = |k: usize| plan.through.get(k).copied().unwrap_or(false);
+    let through = |k: usize| plan.joined.get(k).copied().unwrap_or(false);
     let runs = runs(plan);
     let mut parts = Vec::new();
     let mut bounds = Vec::new();

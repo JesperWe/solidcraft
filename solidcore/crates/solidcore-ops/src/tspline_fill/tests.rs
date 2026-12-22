@@ -38,6 +38,7 @@ use crate::sweep::{extrude, Curve as Profile, DraftCorner};
 use crate::tspline_sheet::sheet_record;
 use solidcore::math::{det, Vec3};
 use solidcore::nurbs::math::CPoint;
+use solidcore::nurbs::srf_attach::strip::{least_radius, surface_from_nurbs};
 use solidcore_nurbs::layout::{quad_layout, Family, Point};
 use solidcore_nurbs::tspline::attach::Side;
 use solidcore_nurbs::tspline::start::Role;
@@ -1242,6 +1243,192 @@ fn a_long_slot_in_a_tube_fills_without_folding() {
                 assert!(
                     sides.contains(&0),
                     "size {k}, G{order}: face {n} turns over ({sides:?} of its points each way)"
+                );
+            }
+        }
+    }
+}
+
+/// The profile `profile` of a bar across x, `k` times as large.
+fn scaled_profile(profile: &[Profile], k: f64) -> Vec<Profile> {
+    let by = |p: [f64; 3]| p.map(|x| x * k);
+    profile
+        .iter()
+        .map(|c| match c {
+            Profile::Line { start, end } => Profile::Line {
+                start: by(*start),
+                end: by(*end),
+            },
+            Profile::Arc {
+                center,
+                axis,
+                reference,
+                radius,
+                start,
+                end,
+            } => Profile::Arc {
+                center: by(*center),
+                axis: *axis,
+                reference: *reference,
+                radius: radius * k,
+                start: *start,
+                end: *end,
+            },
+            _ => panic!("a profile of lines and arcs"),
+        })
+        .collect()
+}
+
+/// The window a bar of the profile `profile` across x cuts in a tube of radius 25 about z, `height`
+/// high, the whole `k` times as large.
+fn window_in_tube(profile: &[Profile], height: f64, k: f64) -> (Body, Vec<(usize, bool)>) {
+    let bar = extrude(
+        &scaled_profile(profile, k),
+        [1.0, 0.0, 0.0],
+        80.0 * k,
+        0.0,
+        DraftCorner::Round,
+        true,
+    )
+    .unwrap();
+    window_sheet(
+        make_cylinder([0.0; 3], 25.0 * k, height * k).unwrap(),
+        bar,
+        &|s: &Surface| {
+            matches!(s, Surface::Cylinder { frame, .. }
+                if frame.x_axis[2].abs() < 1e-9 && frame.y_axis[2].abs() < 1e-9)
+        },
+        &|p: [f64; 3]| p[1] > 0.0 && p[2] > k && p[2] < (height - 1.0) * k,
+    )
+}
+
+/// The stadium of the long window of [`curved_windows`]: half circles of radius 25 about y = 30 at
+/// z = 60 and z = 160.
+fn stadium() -> Vec<Profile> {
+    vec![
+        arc_about_x([-40.0, 30.0, 160.0], 25.0, -PI / 2.0, PI / 2.0),
+        Profile::Line {
+            start: [-40.0, 5.0, 160.0],
+            end: [-40.0, 5.0, 60.0],
+        },
+        arc_about_x([-40.0, 30.0, 60.0], 25.0, PI / 2.0, 1.5 * PI),
+        Profile::Line {
+            start: [-40.0, 55.0, 60.0],
+            end: [-40.0, 55.0, 160.0],
+        },
+    ]
+}
+
+/// A fill of a [`window_in_tube`] `k` times as large, measured and brought back to the size 1: its
+/// tightest bend (`strip::least_radius` over every face), and its highest and lowest points from
+/// the tube's face.
+fn bend_and_heights(made: &Filled, k: f64) -> [f64; 3] {
+    let (mut bend, mut high, mut low) = (f64::INFINITY, f64::NEG_INFINITY, f64::INFINITY);
+    for f in &made.sheet.faces {
+        let net = surface_from_nurbs(&f.surface).unwrap();
+        if let Some(r) = least_radius(&net, f.rect, [33, 17]).unwrap() {
+            bend = bend.min(r / k);
+        }
+        let [[a0, a1], [b0, b1]] = f.rect;
+        let [[du0, du1], [dv0, dv1]] = f.surface.domain();
+        let [u0, u1, v0, v1] = [a0.max(du0), a1.min(du1), b0.max(dv0), b1.min(dv1)];
+        for i in 0..=12 {
+            for j in 0..=12 {
+                let (p, _, _) = f.surface.derivs([at(u0, u1, i), at(v0, v1, j)]).unwrap();
+                let h = p.x.hypot(p.y) / k - 25.0;
+                (high, low) = (high.max(h), low.min(h));
+            }
+        }
+    }
+    [bend, high, low]
+}
+
+/// A rectangle 50 high and 100 long, its two corners at y = 5 rounded to a radius of 3.
+fn rounded_rectangle() -> Vec<Profile> {
+    let line = |a: [f64; 2], b: [f64; 2]| Profile::Line {
+        start: [-40.0, a[0], a[1]],
+        end: [-40.0, b[0], b[1]],
+    };
+    vec![
+        arc_about_x([-40.0, 8.0, 157.0], 3.0, 0.0, PI / 2.0),
+        line([5.0, 157.0], [5.0, 63.0]),
+        arc_about_x([-40.0, 8.0, 63.0], 3.0, PI / 2.0, PI),
+        line([8.0, 60.0], [55.0, 60.0]),
+        line([55.0, 60.0], [55.0, 160.0]),
+        line([55.0, 160.0], [8.0, 160.0]),
+    ]
+}
+
+/// How far the second derivative of a traced rim may lie from the true rim's, at the size 1: `32 τ /
+/// h²`, `h` its shortest cubic piece ([`a_fill_of_a_scaled_part_is_the_scaled_fill`]).
+fn rim_bend_error(sheet: &Body, chain: &[(usize, bool)], k: f64) -> f64 {
+    let rec = sheet.to_record().unwrap().0;
+    let mut shortest = f64::INFINITY;
+    for &(e, _) in chain {
+        let (c, _) = edge_curve(&rec, &rec.edges[e]).unwrap();
+        for w in c.knots().windows(2) {
+            if c.degree() == 3 && w[1] > w[0] {
+                shortest = shortest.min((w[1] - w[0]) / k);
+            }
+        }
+    }
+    32.0 * sheet.tolerance().unwrap() / k / (shortest * shortest)
+}
+
+/// A part and its scaled copy get the same fill: the [`stadium`] window in a tube at Curvature at 3
+/// and 6 spans, and the [`rounded_rectangle`]'s at 6, as drawn and eight times as large, each
+/// measured back at the size 1.
+///
+/// The rim is traced to a tolerance `τ` that does not scale, so the copies' rims are cut into other
+/// pieces (cubics through points of the rim with its tangents there, by arc length). That gives the
+/// two bounds:
+/// - **Bend.** Such a cubic over a length `h` of a curve whose fourth derivative is at most `M`
+///   strays from it by at most `h⁴ M / 384`, which the trace keeps within `τ`, and its second
+///   derivative from the curve's by at most `h² M / 12`, so by at most `32 τ / h²`. The edge's
+///   second derivative enters the sheet's curvature once and everything else the sheet is made of is
+///   smoother, so the largest curvatures of the two fills differ by no more than the two rims'
+///   `32 τ / h²`, `h` each rim's shortest piece: under 0.1 in all here.
+/// - **Height.** A joint beside a line of the grid meets the side on it, moved by at most
+///   `chain::SETTLE`, a 64th of a span, and the sheet with it along itself: by no more than a 64th of
+///   the window's depth below the tube's top, 20, in height.
+///
+/// Before, what the rim's vertices bring was taken to 0 over the rim's first piece, shorter in the
+/// larger part: the stadium bent to 0.19 where the part as drawn bent to 12 at 3 spans, and to 1.4
+/// against 10 at 6 (curvatures 5 and 0.6 apart), the rectangle to 0.04 against 1.7. And the
+/// pull was read anew at each joint on a line: at 6 spans the stadium's lowest point was 0.75 below
+/// the tube in one and 1.22 in the other.
+#[test]
+fn a_fill_of_a_scaled_part_is_the_scaled_fill() {
+    crate::test_corpus::rig_fixes();
+    for (name, profile, spans) in [
+        ("stadium", stadium(), &[3, 6][..]),
+        ("rounded rectangle", rounded_rectangle(), &[6][..]),
+    ] {
+        let sizes = [1.0, 8.0].map(|k| (k, window_in_tube(&profile, 220.0, k)));
+        let error: f64 = sizes
+            .iter()
+            .map(|(k, (sheet, chain))| rim_bend_error(sheet, chain, *k))
+            .sum();
+        for &spans in spans {
+            let [drawn, large] = sizes.each_ref().map(|(k, (sheet, chain))| {
+                let made = filled_sheet(&FillRim {
+                    order: 2,
+                    spans,
+                    ..rim(sheet, chain)
+                })
+                .unwrap();
+                bend_and_heights(&made, *k)
+            });
+            assert!(
+                (1.0 / drawn[0] - 1.0 / large[0]).abs() <= error,
+                "{name}, {spans} spans: bends to {} as drawn, {} eight times as large (curvatures within {error})",
+                drawn[0],
+                large[0]
+            );
+            for (a, b) in drawn.iter().zip(&large).skip(1) {
+                assert!(
+                    (a - b).abs() <= 20.0 * chain::SETTLE,
+                    "{name}, {spans} spans: {a} from the tube as drawn, {b} eight times as large"
                 );
             }
         }

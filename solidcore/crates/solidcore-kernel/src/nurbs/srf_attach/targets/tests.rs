@@ -538,6 +538,77 @@ fn a_followed_pull_does_not_see_the_curves_speed_at_a_joint() {
     }
 }
 
+/// What a vertex brings does not see the joints of the curve beside it (module notes, Cuts): two
+/// lines along x meeting at the origin, their neighbours' planes a tenth of a radian apart, so the
+/// vertex has a residual in `T_1`, and at G2 a `δ` and a residual in `T_2`, all to be brought to 0.
+/// The second line is one cubic, or the same cubic with a joint (a knot held three times, which
+/// changes no point) a length `h` past the vertex. The side following its free row, `T_1` and `T_2`
+/// are the line's without the joint at every place. The bound is rounding's: a stretch's rows are
+/// differences over `h`, so `1e-12 / h`. Brought to 0 at the joint, they were 0 there already.
+#[test]
+fn what_a_vertex_brings_runs_on_through_a_joint() {
+    let v = Vec3::ZERO;
+    let a = line(Vec3::new(-1.0, 0.0, 0.0), v);
+    let whole = line(v, Vec3::X);
+    let jointed = |h: f64| {
+        let at = [0.0, h / 3.0, 2.0 * h / 3.0, h];
+        let rest = [1.0, 2.0, 3.0].map(|i| h + (1.0 - h) * i / 3.0);
+        let pts = at
+            .iter()
+            .chain(&rest)
+            .map(|&x| CPoint::from_point(Vec3::X * x))
+            .collect();
+        Curve::new(
+            pts,
+            3,
+            vec![0.0, 0.0, 0.0, 0.0, h, h, h, 1.0, 1.0, 1.0, 1.0],
+        )
+        .unwrap()
+    };
+    let lines = [0.5, 1.0, 1.5];
+    let rows = |b: &Curve, order: usize| {
+        let tilted = Vec3::new(0.0, 0.1f64.sin(), 0.1f64.cos());
+        let fa = plane(&a, tilted, Sense::Natural, 2).unwrap();
+        let fb = plane(b, Vec3::Z, Sense::Natural, 2).unwrap();
+        let pieces = [piece(&fa, [0.0, 1.0]), piece(&fb, [1.0, 2.0])];
+        let free = Vec3::new(0.3, 1.0, 0.5);
+        // no lean at the free ends, which a cut would stop
+        let square = Vec3::new(0.0, 1.0, 0.5);
+        let side = SideInput {
+            pieces: &pieces,
+            order,
+            vertices: &[vertex(square), vertex(free), vertex(square)],
+            corners: [false, false],
+            lines: &lines,
+        };
+        let mut plan = side_plan(&side, None).unwrap();
+        plan.follow(&lines, &mut |_| Ok(free)).unwrap();
+        side_rows(&plan, [None, None], None).unwrap().pieces[1].clone()
+    };
+    for order in [1, 2] {
+        let plain = rows(&whole, order);
+        let at = |t: &PieceTargets, u: f64| euclidean_jet(&t.rows, u).unwrap();
+        let near = (at(&plain, 1.0)[1] - at(&plain, 1.05)[1]).length();
+        assert!(near > 1e-3, "G{order}: the vertex brings something, {near}");
+        for h in [0.1, 1e-3] {
+            let made = rows(&jointed(h), order);
+            for i in 0..=80 {
+                for u in [1.0 + f64::from(i) / 80.0, 1.0 + h * f64::from(i) / 20.0] {
+                    let (x, y) = (at(&made, u.min(2.0)), at(&plain, u.min(2.0)));
+                    for j in 0..=order {
+                        assert!(
+                            (x[j] - y[j]).length() <= 1e-12 / h,
+                            "G{order}, h = {h}, u = {u}: row {j} {:?}, not {:?}",
+                            x[j],
+                            y[j]
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// The value and first two derivatives along `u` of a target row's coordinates (a row of a
 /// non-rational side is a vector spline: its fourth coordinate is 1 for `T_0`, 0 above), read as a
 /// polynomial curve, from the side the point lies on.
