@@ -238,6 +238,16 @@
 //! a cut (No lean at a joint of the curve) and runs from cut to cut. A side that reads only its vertices (a
 //! plain attachment) keeps every cut as a vertex.
 //!
+//! **A row's knot on a line.** A smooth knot of a piece's curve or field reaches the side by the
+//! piece's affine map, so where it is a line of the grid in exact arithmetic it comes out a rounding
+//! beside it. A fade ends on the line itself ([`fade_ends`]), and the sum of the two then held both
+//! values: more copies together than its degree allows once the strip's degree is reached, which the
+//! face check reads as one knot of too high multiplicity (a rim curve of equal pieces beside a side
+//! of as many spans: 1 with 7 copies and 1.0000000000000009 with 8 at degree 9, and the sheet could
+//! not be stitched). So such a knot is put on the line as the rows are read
+//! ([`Rows::onto_lines`]), within the counted rounding of the map: [`KNOT_REACH`] of the values it
+//! joins, the curve's own ends taken at the map's slope. The curve moves by that rounding only.
+//!
 //! **A free row that points back.** The free row says where the sheet goes from the side. Where it
 //! lies on the neighbour's side of the edge, `(R - E) · (E' × n) < 0` past its rounding with `R` the
 //! row's own point at the place, the sheet's points lie over the faces it is attached to, while G1
@@ -310,6 +320,7 @@ use super::corner::{CornerEnd, CornerHold};
 use super::field::{
     combo, deriv, dir4, ffmul, fmul, join, knots_of_multiplicity, lin4, map_pts, ops, scaled, xyz,
 };
+use super::strip::{onto_knots, KNOT_REACH};
 use super::{CrossField, FieldKind, PieceTargets, MAX_ORDER};
 use crate::nurbs::crv_reduce::without_smooth_joints;
 
@@ -556,6 +567,22 @@ impl Rows {
             nuu: pick(self.nuu.as_ref())?,
             nus: pick(self.nus.as_ref())?,
         })
+    }
+
+    /// The rows of `piece` with each inner knot that is one of the side's `lines` in exact arithmetic
+    /// put on it (module notes, A row's knot on a line).
+    fn onto_lines(mut self, piece: &Piece<'_>, lines: &[f64]) -> Self {
+        let ([s0, s1], [u0, u1]) = (piece.range, piece.side_range);
+        let slope = (u1 - u0) / (s1 - s0);
+        let reach = KNOT_REACH * (u0.abs() + u1.abs() + slope * (s0.abs() + s1.abs()));
+        for c in [&mut self.e, &mut self.e1].into_iter().chain(
+            [&mut self.e2, &mut self.nu, &mut self.nuu, &mut self.nus]
+                .into_iter()
+                .flatten(),
+        ) {
+            onto_knots(c, lines, reach);
+        }
+        self
     }
 
     /// The interval the rows are on.
@@ -2054,7 +2081,7 @@ fn plan_with(
     let mut last_w: Option<f64> = None;
     for (i, piece) in pieces.iter().enumerate() {
         poll(cancel)?;
-        let r = Rows::of(piece, order_of(i)?)?;
+        let r = Rows::of(piece, order_of(i)?)?.onto_lines(piece, side.lines);
         let w0 = r.end(false)?.e.w;
         let k = match last_w {
             None => 1.0,

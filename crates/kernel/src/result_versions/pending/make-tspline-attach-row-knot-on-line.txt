@@ -1,0 +1,1 @@
+make: a T-spline side attached to an edge whose own knots fall on the lines of the cage no longer keeps two knots a rounding apart there, one the edge's and one the fade's: such a sheet at Curvature failed the check on knot multiplicity and could not be stitched; other sheets move by rounding at most

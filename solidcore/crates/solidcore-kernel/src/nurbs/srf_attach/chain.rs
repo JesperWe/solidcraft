@@ -98,6 +98,8 @@ use crate::nurbs::crv_geom::ToleranceKind;
 use crate::nurbs::geom::Interval;
 use crate::nurbs::math::{CPoint, NOW, NOZ};
 
+use super::strip::KNOT_REACH;
+
 const OP: &str = "nurbs::srf_attach::chain";
 
 /// The most arcs of a quarter turn [`conic_nurbs`] makes: two whole turns. No edge turns
@@ -272,11 +274,24 @@ pub fn onto_knot(c: &Curve, s: f64, tol: f64) -> Result<f64> {
 }
 
 /// The interval `range` of `c` with each end moved onto the knot of `c` it is one point with
-/// within `tol` ([`onto_knot`]). Both ends stay as they are where moving them would leave nothing
-/// between them: a curve as short as the tolerance.
+/// within `tol` ([`onto_knot`]). An end past the curve's own by the rounding that brought it there
+/// ([`KNOT_REACH`]: an edge's end read through its pcurve) is the curve's end. Both ends stay as they
+/// are where moving them would leave nothing between them: a curve as short as the tolerance.
 ///
 /// Refused: [`onto_knot`]'s refusals.
 pub fn settled_range(c: &Curve, [a, b]: [f64; 2], tol: f64) -> Result<[f64; 2]> {
+    let (lo, hi) = c.param_bounds();
+    let reach = KNOT_REACH * (lo.abs() + hi.abs());
+    let inside = |s: f64| {
+        if s < lo && lo - s <= reach {
+            lo
+        } else if s > hi && s - hi <= reach {
+            hi
+        } else {
+            s
+        }
+    };
+    let [a, b] = [inside(a), inside(b)];
     let (x, y) = (onto_knot(c, a, tol)?, onto_knot(c, b, tol)?);
     Ok(if x < y { [x, y] } else { [a, b] })
 }

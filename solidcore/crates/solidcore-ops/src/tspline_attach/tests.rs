@@ -3784,6 +3784,88 @@ fn a_place_beside_a_grid_line_is_on_it_at_every_size() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+/// A side of a sheet of several charts beside an edge drawn in as many equal pieces as it has spans:
+/// every knot of the edge is a line of the grid in exact arithmetic and reaches it a rounding beside
+/// it, through the map from the edge's own parameter. At Curvature, where the fades end on the lines
+/// one span from the side's ends and its middle, the sheet held both values, more copies of one knot
+/// than its degree allows, and could not be stitched. Five spans a chart to ten, over four intervals of
+/// the edge's parameter: no two knots of a face lie within rounding of each other, the seam holds, and
+/// the sheet passes the body check.
+#[test]
+fn an_edge_of_as_many_pieces_as_the_side_has_spans_gives_a_valid_sheet() {
+    crate::test_corpus::rig_fixes();
+    let mut wrong = Vec::new();
+    for spans in 5..=10 {
+        let (ts, chart, a, b) = bottom_side(5, spans);
+        let pieces = 2 * spans;
+        for [t0, t1] in [[0.0, 1.0], [0.3, 1.7], [0.0, 7.3], [-0.41, 0.23]] {
+            let at = |i: usize| t0 + (t1 - t0) * i as f64 / pieces as f64;
+            let mut knots = vec![t0; 3];
+            knots.extend((0..=pieces).map(at));
+            knots.extend([t1; 3]);
+            if let Some(k) = knots.get_mut(pieces + 3) {
+                *k = t1;
+            }
+            // the edge bows out of the polygon by a twentieth of its length
+            let points = (0..pieces + 3)
+                .map(|i| {
+                    let g = knots[i + 1..i + 4].iter().sum::<f64>() / 3.0;
+                    let x = (g - t0) / (t1 - t0);
+                    let y = a[1] - 0.2 * (b[0] - a[0]) * x * (1.0 - x);
+                    [a[0] + (b[0] - a[0]) * x, y, 0.0, 1.0]
+                })
+                .collect();
+            let (s, c) = det::sin_cos(0.3);
+            let wall = extrude(
+                &[Profile::Nurbs {
+                    degree: 3,
+                    points,
+                    knots,
+                }],
+                [0.0, -c, -s],
+                5.0,
+                0.0,
+                DraftCorner::Round,
+                false,
+            )
+            .unwrap();
+            let rec = wall.to_record().unwrap().0;
+            let (e, runs) = edge_between(&rec, a, b);
+            for order in [1, 2] {
+                let tie = Tie {
+                    side: Side::T1,
+                    order,
+                    target: &rec,
+                    chain: vec![(e, runs)],
+                    pins: Vec::new(),
+                };
+                let name = format!("{spans} spans, [{t0}, {t1}], G{order}");
+                let out = spread_on(&ts, &[(chart, tie)]).unwrap();
+                let seam = &out.seams[0];
+                assert!(seam.gap < 1e-9, "{name}: gap {}", seam.gap);
+                assert!(seam.angle < 1e-6, "{name}: angle {}", seam.angle);
+                for f in &out.faces {
+                    let net = face_net(f);
+                    for k in [net.u_knots(), net.v_knots()] {
+                        wrong.extend(
+                            k.windows(2)
+                                .filter(|w| w[0] < w[1] && w[1] - w[0] < 1e-9)
+                                .map(|w| format!("{name}: knots {} and {}", w[0], w[1])),
+                        );
+                    }
+                }
+                let sheet = crate::tspline_sheet::sheet_record(&out.faces, 1e-5).unwrap();
+                let body = Body::from_record(&sheet, false).unwrap().0;
+                let check = body.check(crate::check::CheckLevel::All).unwrap();
+                if !check.is_valid() {
+                    wrong.push(format!("{name}: {check}"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 /// A sheet whose own points beside an attached side lie over the face it is attached to: the
 /// pentagon's side attached to a plate's edge that lies `over` cage rows inside the polygon. The
 /// row the order reads (the first inner one at G1, the second at G2) then lies over the plate where

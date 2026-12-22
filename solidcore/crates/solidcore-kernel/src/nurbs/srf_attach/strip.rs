@@ -758,10 +758,10 @@ type Fitted = (Surface, Vec<Curve>, Option<CurveFunction>, Vec<Curve>);
 /// affine maps that bring it there.
 pub const KNOT_REACH: f64 = 16.0 * f64::EPSILON;
 
-/// Each inner knot of `c` within `reach` of a knot of `face` (and not equal to it) moved onto the
-/// nearest such knot, unless the target would then hold that value more than its degree times
-/// (module notes, Knots that are one).
-fn onto_face_knots(c: &mut Curve, face: &[f64], reach: f64) {
+/// Each inner knot of `c` within `reach` of a value of `face`, a face's knots or a side's lines (and
+/// not equal to it), moved onto the nearest such value, unless the target would then hold it more
+/// than its degree times (module notes, Knots that are one).
+pub(super) fn onto_knots(c: &mut Curve, face: &[f64], reach: f64) {
     let p = c.degree();
     let before: Vec<f64> = c.knots().to_vec();
     let Some(end) = before.len().checked_sub(p + 1) else {
@@ -824,7 +824,7 @@ fn fit(
     // a target's knot that is the face's in exact arithmetic, the face's (module notes)
     let reach = KNOT_REACH * (r.ul.abs() + r.ur.abs());
     for c in &mut curves {
-        onto_face_knots(c, face.u_knots(), reach);
+        onto_knots(c, face.u_knots(), reach);
     }
     // the face in the edge's homogeneous scale (module notes)
     let scale = curves.first().map(edge_scale).transpose()?.flatten();
