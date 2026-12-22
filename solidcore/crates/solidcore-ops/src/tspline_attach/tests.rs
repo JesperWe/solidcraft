@@ -36,8 +36,7 @@ use std::f64::consts::PI;
 use std::fmt::Write as _;
 
 /// [`attached_sheet_on`] with every side Spread: a test about something other than the band, which
-/// measures the cage's own strips (their rectangles, their columns), pins the cage's reach (module
-/// notes, Thin bands: a thin band is the default).
+/// measures the cage's own strips (their rectangles, their columns), pins the cage's reach.
 fn spread_on(ts: &TSpline, ties: &[(usize, Tie<'_>)]) -> Result<AttachedSheet> {
     let tied: Vec<(usize, Tied<'_>)> = ties
         .iter()
@@ -680,7 +679,7 @@ fn notched() -> Brep {
 /// its edge along y, both continuing the top face: the corner the two sides share is
 /// compatible (one plane on both sides), so at G1 and at G2 both seams are exact, every corner
 /// face holds both orders to rounding, and each side reports the corner held fully. So with each
-/// side spread, both thin (at the least and at the default band) and one of each (thin band
+/// side spread, both thin (at the least and at the most band) and one of each (thin band
 /// design, B2): the corner's targets are planned on the saved cage, so the corner face is the
 /// band's (its far sides at the band's first line, `f / (k + 1)` of the cell, 1 here), no face is
 /// thinner than the least band's first span, and the corner holds as without the band. The saved
@@ -688,8 +687,7 @@ fn notched() -> Brep {
 /// is free at G2, as at G1); the band's inner edge, where the sheet is the flat saved cage's (B1),
 /// lies `f` cells of 2.5 mm from the side, and the flat band reports no radius below 10⁶ mm (the
 /// faces lie in z = 10 to 10⁻⁹ over spans of 0.25 mm and more, so their second derivatives' normal
-/// parts are at most about 10⁻⁸). With no band given, a side takes [`Band::by_order`]: thin at G1,
-/// spread at G2.
+/// parts are at most about 10⁻⁸). With no band given, a side is spread at every order.
 #[test]
 fn a_compatible_corner_holds_both_sides_orders_up_to_and_at_the_corner() {
     crate::test_corpus::rig_fixes();
@@ -703,7 +701,7 @@ fn a_compatible_corner_holds_both_sides_orders_up_to_and_at_the_corner() {
         .map(|p| solidcore_record::Vec3::new(10.0 + p.x, 10.0 + p.y, 10.0))
         .collect();
     let cage = TSpline::new(flat.mesh().clone(), flat.degree(), &points, &flat.weights()).unwrap();
-    let thin = Band::Thin(BAND_DEFAULT);
+    let thin = Band::Thin(BAND_MOST);
     let least = Band::Thin(BAND_LEAST);
     for order in [1, 2] {
         let tie = |side: Side, chain: Vec<(usize, bool)>| Tie {
@@ -804,14 +802,9 @@ fn a_compatible_corner_holds_both_sides_orders_up_to_and_at_the_corner() {
             let (gap, _) = shared_sides(&out);
             assert!(gap < 1e-9, "{case}: faces part by {gap}");
         }
-        let by_order = attached_sheet(&cage, &ties).unwrap();
-        for seam in &by_order.seams {
-            assert_eq!(
-                seam.band.is_some(),
-                order == 1,
-                "G{order} by order: {seam:?}"
-            );
-        }
+        let unasked = attached_sheet(&cage, &ties).unwrap();
+        assert!(unasked.seams.iter().all(|s| s.band.is_none()), "G{order}");
+        assert_eq!(unasked.cage, spread(&cage, &ties).unwrap().cage, "G{order}");
     }
 }
 
@@ -1386,19 +1379,20 @@ fn two_polygon_sides_hold_a_compatible_corner_at_their_vertex() {
 
 /// S13: G2 to the box's top edge on triangles and pentagons with the star point 2 and 3 squares
 /// from the side: the attach is exact (the enclosed residual of step 1: exact field, no fade, the
-/// seam at rounding), with the thin band (the rule splits the star point's rings on the saved cage
-/// so the band's lines pass outside them) and spread. Spread, at 2 squares kite `k − 1`'s strip and
+/// seam at rounding), spread, and with a thin band asked for: beside this star point the band does
+/// not fit the grid, so the side is built spread; on the sheet with that star point's rings split,
+/// as the refusal's tip says to do first, it fits. Spread, at 2 squares kite `k − 1`'s strip and
 /// its star square share the edge
 /// `t = 1`, `s ∈ [0, 1]`, a 3a edge (both its ends of valence 4): the strip keeps its inner rows,
 /// so across it the strip and Fan and Peters' face agree in value and in their first and second
 /// derivatives, to rounding (the star face's parameters are `9 s` and `9 t`, so its derivatives
 /// across scale by 9 and 81).
 ///
-/// And the rule made for a thin band beside four star points: Fill's O-grid of 3 spans in a
+/// And thin bands beside four star points: Fill's O-grid of 3 spans in a
 /// window cut in a tube (a stadium, two straight sides and two half circles, and a lens of two
 /// arcs; the windows of `tspline_fill`'s curved-faces test), its sides at G1 with half-cell bands.
-/// Each band's lines come within three ring squares of a star point, so all four rings are split
-/// on the saved cage, one split each (D8). Each chart split its own squares, so a point on a join
+/// Each band's lines come within three ring squares of a star point, so none fits until all four
+/// rings are split, one split each (D8). Each chart split its own squares, so a point on a join
 /// was placed twice, by each chart's split rule, and could part by a rounding, which the atlas
 /// refused ("chart 4 gives point …, which a join shares with a chart before it"); each such point
 /// is now the lowest chart's (`cage` notes, `share_joined`).
@@ -1417,15 +1411,20 @@ fn g2_next_to_a_star_point_is_exact_and_c2_onto_the_star_faces() {
                 chain: vec![(e, runs)],
                 pins: Vec::new(),
             };
-            // a thin band at Curvature (a side's choice: its default is spread) and spread
             let tied = [(chart, Tied::Edges(tie.clone()))];
-            let thin =
-                attached_sheet_banded(&ts, &tied, &[], &[], &[Band::Thin(BAND_DEFAULT)]).unwrap();
+            let thin_on = |ts: &TSpline| {
+                attached_sheet_banded(ts, &tied, &[], &[], &[Band::Thin(BAND_MOST)]).unwrap()
+            };
+            let out = spread_on(&ts, &[(chart, tie.clone())]).unwrap();
+            let unfit = thin_on(&ts);
+            assert_eq!(unfit.seams, out.seams, "n {n}, {spans} spans: built spread");
+            assert_eq!(unfit.cage, out.cage, "n {n}, {spans} spans: built spread");
+            let (round, _) = ts.split_squares_report(&[(0, [0.5, 0.5])]).unwrap();
+            let thin = thin_on(&round);
             assert!(
                 thin.seams[0].band.is_some(),
-                "n {n}, {spans} spans: no band"
+                "n {n}, {spans} spans: no band on the rounded star"
             );
-            let out = spread_on(&ts, &[(chart, tie)]).unwrap();
             for (out, band) in [(&thin, "thin"), (&out, "spread")] {
                 let seam = &out.seams[0];
                 assert!(seam.exact, "n {n}, {spans} spans, {band}: {seam:?}");
@@ -1487,7 +1486,7 @@ fn g2_next_to_a_star_point_is_exact_and_c2_onto_the_star_faces() {
         }
     }
 
-    // the rule for G1 bands on an O-grid of 3 spans round curved windows
+    // G1 bands on an O-grid of 3 spans round curved windows
     let about_x = |center: [f64; 3], radius: f64, a: f64, b: f64| Profile::Arc {
         center,
         axis: [1.0, 0.0, 0.0],
@@ -1541,18 +1540,27 @@ fn g2_next_to_a_star_point_is_exact_and_c2_onto_the_star_faces() {
             .collect();
         let bands: Vec<RunBand> = sides
             .iter()
-            .map(|&(c, s, k)| (c, s, k, BAND_DEFAULT))
+            .map(|&(c, s, k)| (c, s, k, BAND_MOST))
             .collect();
-        let (ruled, report) = filled
-            .cage
-            .attach_rule_banded(&sides, &bands)
-            .unwrap_or_else(|e| panic!("the rule for the bands: {e}"));
-        assert_eq!(
-            report.round_star.len(),
-            4,
-            "one ring split round each star point"
-        );
-        ruled.banded_on(&sides, &bands).unwrap();
+        assert_eq!(filled.cage.bands_fitting(&sides, &bands).unwrap(), []);
+        // each star point rounded by a square beside it, until none keeps its rings of unit squares
+        let mut round = filled.cage.clone();
+        let mut splits = 0;
+        while let Some(star) = round.star_points().iter().find(|s| s.spacing == 1.0) {
+            let squares = round.cage_squares().unwrap();
+            let beside = squares
+                .iter()
+                .find(|q| q.outline.contains(&star.point))
+                .unwrap();
+            let (next, report) = round
+                .split_squares_report(&[(beside.chart, beside.at)])
+                .unwrap_or_else(|e| panic!("the ring split: {e}"));
+            splits += report.round_star.len();
+            round = next;
+        }
+        assert_eq!(splits, 4, "one ring split round each star point");
+        let (ruled, _) = round.attach_rule_report(&sides).unwrap();
+        assert_eq!(ruled.bands_fitting(&sides, &bands).unwrap(), bands);
     }
 }
 
@@ -2220,6 +2228,228 @@ fn a_side_follows_picked_curves_at_touch_beside_a_tangent_edge_side() {
         matches!(refused, Error::Refused { reason, .. } if reason.contains("side T0") && reason.contains("no faces beside")),
         "Tangent to curves: {refused:?}"
     );
+}
+
+// ---- attaching keeps the user's grid and the sheet's smoothness -------------------------------
+
+/// The cubic `n`-gon start of `spans` spans a kite in a circle of radius `r`, its middle lifted by
+/// `0.3 r` as a bump that ends at the middles of the sides.
+fn lifted_polygon(n: usize, spans: usize, r: f64) -> TSpline {
+    let flat = TSpline::polygon_cage(n, [2.0 * r; 2], spans, 3).unwrap();
+    let reach = r * det::cos(PI / n as f64);
+    let points: Vec<solidcore_record::Vec3> = flat
+        .points()
+        .iter()
+        .map(|p| {
+            let rest = (1.0 - (p.x * p.x + p.y * p.y) / (reach * reach)).max(0.0);
+            solidcore_record::Vec3::new(p.x, p.y, 0.3 * r * rest * rest)
+        })
+        .collect();
+    let ctrl = solidcore_nurbs::tspline::weighted_points(&points, &flat.weights()).unwrap();
+    TSpline::from_charts(flat.degree(), &flat.chart_defs(), flat.joins(), ctrl).unwrap()
+}
+
+/// The sheet running outwards from the straight side `a` to `b` of a polygon round the origin: a
+/// level plane, or the half cylinder whose half circle stands on the side; with its edge from `a`
+/// to `b`.
+fn neighbour_beside(a: [f64; 3], b: [f64; 3], round: bool) -> (Brep, usize, bool) {
+    let mid: [f64; 3] = std::array::from_fn(|k| 0.5 * (a[k] + b[k]));
+    let away = mid[0].hypot(mid[1]);
+    let out = [mid[0] / away, mid[1] / away, 0.0];
+    let radius = 0.5 * (b[0] - a[0]).hypot(b[1] - a[1]);
+    let profile = if round {
+        Profile::Arc {
+            center: mid,
+            axis: out,
+            reference: std::array::from_fn(|k| (a[k] - mid[k]) / radius),
+            radius,
+            start: 0.0,
+            end: PI,
+        }
+    } else {
+        Profile::Line { start: a, end: b }
+    };
+    let rec = extrude(&[profile], out, radius, 0.0, DraftCorner::Round, false)
+        .unwrap()
+        .to_record()
+        .unwrap()
+        .0;
+    let (e, runs) = edge_between(&rec, a, b);
+    (rec, e, runs)
+}
+
+/// The sheet's exact unit normal at `(s, t)` of chart `c`.
+fn unit_normal(ts: &TSpline, c: usize, s: f64, t: f64) -> Vec3 {
+    ts.normal_in(c, s, t)
+        .unwrap()
+        .unwrap_or_else(|| panic!("no normal at ({s}, {t}) of chart {c}"))
+        .into()
+}
+
+/// The sheet's exact unit normals along lines across each of its charts, from the star point's
+/// corner over `[0, to]` each way: seven lines each way and the diagonal, 24 steps a line.
+fn normals_across(ts: &TSpline, to: f64) -> Vec<Vec<Vec3>> {
+    let mut out = Vec::new();
+    for c in 0..ts.chart_count() {
+        for line in 0..15 {
+            let fixed = to * (f64::from(line % 7) + 0.5) / 7.0;
+            out.push(
+                (0..=24)
+                    .map(|i| {
+                        let x = to * f64::from(i) / 24.0;
+                        let (s, t) = match line / 7 {
+                            0 => (x, fixed),
+                            1 => (fixed, x),
+                            _ => (x, x),
+                        };
+                        unit_normal(ts, c, s, t)
+                    })
+                    .collect(),
+            );
+        }
+    }
+    out
+}
+
+/// The angle between two unit vectors.
+fn angle_between(a: Vec3, b: Vec3) -> f64 {
+    a.cross(b).length().atan2(a.dot(b))
+}
+
+/// How far the normal turns along each of `lines`, summed over its steps.
+fn turning(lines: &[Vec<Vec3>]) -> Vec<f64> {
+    lines
+        .iter()
+        .map(|l| l.windows(2).map(|w| angle_between(w[0], w[1])).sum())
+        .collect()
+}
+
+/// Attaching a sheet with a star point (a polygon start of 3 to 8 sides, 2 to 4 spans and two
+/// sizes, its middle lifted; 4 sides the regular corner) keeps the user's grid and the sheet's
+/// shape, at Touch, Tangent and Curvature beside each other, to level planes on every side and to
+/// half cylinders on every other side:
+/// - the cage keeps its points and lines, no star point's rings are split, and every free point
+///   stays where it was;
+/// - with no band asked for, the normal turns along lines across the whole sheet no more than with
+///   every side asked Spread;
+/// - the middle, the squares round the star point, does not get worse. A cubic row's function
+///   reaches 2 squares in from it, and the deepest row an attachment sets is the edge at Touch and
+///   Tangent and the first inner row at Curvature. So where the star point stands more than 2 (at
+///   Curvature 3) squares from the sides the middle's normals are as they were, to rounding.
+///   Nearer, the change's slope along a line through a square of the middle is, to first order, a
+///   quadratic with at most one extremum, so it varies there by at most twice its largest value;
+///   and the change should die down from the sides inwards, so that value is at most the turn the
+///   attachment made at the sheet's sides. Hence a line there turns at most twice that turn more.
+#[test]
+fn attaching_keeps_a_star_sheets_grid_and_smoothness() {
+    crate::test_corpus::rig_fixes();
+    let mut wrong = Vec::new();
+    for n in 3..=8usize {
+        for spans in 2..=4usize {
+            for (r, round) in [(10.0, false), (10.0, true), (35.0, false), (35.0, true)] {
+                let case = format!("{n} sides, {spans} spans, radius {r}, round {round}");
+                let ts = lifted_polygon(n, spans, r);
+                let far = spans as f64;
+                let corner = |c: usize| {
+                    let p = ts.eval_in(c % n, far, far).unwrap();
+                    [p.x, p.y, p.z]
+                };
+                // chart c's T1 names the side from its far corner to the next chart's
+                let named: Vec<usize> = if round {
+                    (0..n - 1).step_by(2).collect()
+                } else {
+                    (0..n).collect()
+                };
+                let beside: Vec<(Brep, usize, bool)> = named
+                    .iter()
+                    .map(|&c| neighbour_beside(corner(c), corner(c + 1), round))
+                    .collect();
+                let ties: Vec<(usize, Tie<'_>)> = named
+                    .iter()
+                    .zip(&beside)
+                    .enumerate()
+                    .map(|(i, (&c, (rec, e, runs)))| {
+                        let tie = Tie {
+                            side: Side::T1,
+                            order: [1, 2, 0][i % 3],
+                            target: rec,
+                            chain: vec![(*e, *runs)],
+                            pins: Vec::new(),
+                        };
+                        (c, tie)
+                    })
+                    .collect();
+                let out = match (attached_sheet_on(&ts, &ties), spread_on(&ts, &ties)) {
+                    (Ok(out), Ok(spread)) => {
+                        let whole = |s: &AttachedSheet| -> f64 {
+                            turning(&normals_across(&s.banded, far)).iter().sum()
+                        };
+                        let (got, want) = (whole(&out), whole(&spread));
+                        if got > want * (1.0 + 1e-9) {
+                            wrong.push(format!("{case}: the normal turns {got}, spread {want}"));
+                        }
+                        out
+                    }
+                    (a, b) => {
+                        wrong.push(format!("{case}: {:?} {:?}", a.err(), b.err()));
+                        continue;
+                    }
+                };
+                let (before, after) = (ts.points(), out.cage.points());
+                if after.len() != before.len() || out.cage.cage_lines() != ts.cage_lines() {
+                    wrong.push(format!(
+                        "{case}: {} points became {}",
+                        before.len(),
+                        after.len()
+                    ));
+                } else if (0..after.len()).any(|k| !out.locked[k] && after[k] != before[k]) {
+                    wrong.push(format!("{case}: a free point moved"));
+                }
+                let sides: Vec<(usize, Side, usize)> =
+                    ties.iter().map(|(c, t)| (*c, t.side, t.order)).collect();
+                let (_, report) = ts.attach_rule_report(&sides).unwrap();
+                if !report.round_star.is_empty() {
+                    wrong.push(format!("{case}: rings split at {:?}", report.round_star));
+                }
+
+                // the middle
+                let (was, is) = (normals_across(&ts, 1.0), normals_across(&out.banded, 1.0));
+                let turned = was
+                    .iter()
+                    .flatten()
+                    .zip(is.iter().flatten())
+                    .map(|(a, b)| angle_between(*a, *b))
+                    .fold(0.0, f64::max);
+                let reach = if sides.iter().any(|s| s.2 == 2) { 3 } else { 2 };
+                if spans > reach && turned > 1e-9 {
+                    wrong.push(format!("{case}: the middle's normals turned by {turned}"));
+                }
+                let at_side = |s: &TSpline| -> Vec<Vec3> {
+                    (0..n)
+                        .flat_map(|c| (0..=24).map(move |i| (c, far * f64::from(i) / 24.0)))
+                        .flat_map(|(c, x)| [(c, x, far), (c, far, x)])
+                        .map(|(c, a, b)| unit_normal(s, c, a, b))
+                        .collect()
+                };
+                let brought = at_side(&ts)
+                    .iter()
+                    .zip(at_side(&out.banded))
+                    .map(|(a, b)| angle_between(*a, b))
+                    .fold(0.0, f64::max);
+                let over = turning(&was)
+                    .iter()
+                    .zip(turning(&is))
+                    .map(|(a, b)| b - a)
+                    .fold(f64::MIN, f64::max);
+                if over > 2.0 * brought + 1e-9 {
+                    wrong.push(format!(
+                        "{case}: a line in the middle turns {over} more, the sides {brought}"
+                    ));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 // ---- the halves of a pipe split along its length (owner's report, 2026-12-20) -----------------
@@ -3020,8 +3250,7 @@ fn a_sheet_with_a_corner_beside_a_pipe_arc_at_curvature_thickens() {
         fine = false;
         lines.push("  no top half".to_string());
     }
-    // B3, a thin band of half the first cell on both sides (pinned: at Curvature the default is
-    // spread, and this is the band at Curvature that bends tightly): each reports its width and, from exact
+    // B3, a thin band of half the first cell on both sides (at Curvature it bends tightly): each reports its width and, from exact
     // derivatives at stations, its tightest radius, and no floor refuses a tight one (the owner's
     // decision); the side at Curvature beside the arc bends, so a radius is reported. Every face the
     // attachment raised (its degrees above the cage's bicubic: the strips and the corner face, all
@@ -3033,7 +3262,9 @@ fn a_sheet_with_a_corner_beside_a_pipe_arc_at_curvature_thickens() {
         .iter()
         .map(|(c, t)| (*c, Tied::Edges(t.clone())))
         .collect();
-    let thin = attached_sheet_banded(&ts, &tied, &[], &[], &[Band::Thin(BAND_DEFAULT); 2])
+    // the bands fit beside this star point once its rings are split
+    let (round, _) = ts.split_squares_report(&[(0, [0.5, 0.5])]).unwrap();
+    let thin = attached_sheet_banded(&round, &tied, &[], &[], &[Band::Thin(BAND_MOST); 2])
         .unwrap_or_else(|e| panic!("the sheet with thin bands does not build: {e}"));
     let mut least = f64::INFINITY;
     for seam in &thin.seams {
@@ -3046,8 +3277,7 @@ fn a_sheet_with_a_corner_beside_a_pipe_arc_at_curvature_thickens() {
             "  side {:?}: {} of the first cell, {:?} mm wide, tightest radius {:?}",
             seam.side, band.fraction, band.width, band.radius
         ));
-        fine &=
-            band.fraction == BAND_DEFAULT && 0.0 < band.width[0] && band.width[0] <= band.width[1];
+        fine &= band.fraction == BAND_MOST && 0.0 < band.width[0] && band.width[0] <= band.width[1];
         if let Some(r) = band.radius {
             least = least.min(r);
         }

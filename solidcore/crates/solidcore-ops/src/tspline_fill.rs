@@ -62,22 +62,18 @@
 //!    raised for corners there, smooth kinks' `λ` taken to the column's speed,
 //!    `FillPlan::seated`), and the cage made there.
 //!    **A thin band clear of the star points** (thin continuity band design B5, §2.4): a side
-//!    attached at Tangent takes a thin band (step 7), whose lines the attachment's rule keeps
-//!    outside every star point's rings by splitting the rings it would cross, on the saved cage
-//!    (D8). Fill lays its star points far enough in that none is: they stand `n` squares from
-//!    the loop and the lines lie within the band's first square, so `n ≥ 4` keeps them more than
-//!    three squares away. Measured on the curved windows' O-grids at G1: at 3 spans the rule split
-//!    all four stars' rings (64 points became 193), and on three windows that split was refused
-//!    by the atlas (a point a join shares came out a rounding apart in two charts); at 4 spans
-//!    none, every fill built, the cage 105 points.
+//!    attached at Tangent takes a thin band (step 7), whose lines must pass outside every star
+//!    point's rings to fit the grid. Fill lays its star points far enough in that they do: they
+//!    stand `n` squares from the loop and the lines lie within the band's first square, so `n ≥ 4`
+//!    keeps them more than
+//!    three squares away.
 //!    **On a cage given back** ([`fill_on`], [`fill_start_on`], [`fill_ruled_on`]) the layout is
 //!    made at the spans that cage was laid out with ([`laid_spans`]), never the rim's orders'
 //!    choice again: the raise depends on the orders, and the stops and split points are places on
 //!    the cage, so an edge's order changed later must not lay the ties out for another grid. A
 //!    cage with star points laid out below [`BAND_CLEAR_SPANS`] (a Curvature fill's, 3 spans)
-//!    whose side is then asked G1 takes that side Spread, not thin ([`FillSide::band`]): the thin
-//!    band's rule would split every star point's rings, tripling the cage and losing the user's
-//!    shaping there.
+//!    whose side is then asked G1 takes that side Spread, not thin ([`FillSide::band`]): a thin
+//!    band does not fit beside its star points.
 //! 5. **The ties**: per run of a loop, its chain (its loop's edges from the run's start vertex,
 //!    in loop order; the attachment pairs the side's way round itself, a hole's closed run too),
 //!    its stops by chain vertex
@@ -92,10 +88,10 @@
 //!    inner point at `e + λ b`, `b` the kernel's bisector, at a split point inside an edge the
 //!    in-plane normal of the edge's tangent there) and `start_solve`.
 //! 7. **Pass 2 and the sheet** ([`filled_sheet`]): every attachment a fill makes takes each side's
-//!    band by its order (`Band::by_order`, thin continuity band design Q7: Tangent thin, half its
+//!    band by its order ([`band_of`]: Tangent thin, half its
 //!    first cell; Curvature Spread; no per-side choice yet; Spread too on a given cage whose star
-//!    points stand too near, step 4), the attach rule a given cage is checked
-//!    against with those bands ([`FillStart::run_bands`]); the cage saved and its offsets measured
+//!    points stand too near, step 4, or whose grid as edited has no room for the band); the cage
+//!    saved and its offsets measured
 //!    on are the attachment's saved cage (`AttachedSheet::cage`, no band lines). Where some edge
 //!    asks G1 or G2, the attachment
 //!    (`attached_sheet_ordered`) locks and fits its rows from pass 1's free rows, the start is
@@ -193,7 +189,6 @@ use crate::tspline_attach::{
     attached_sheet_banded, edge_curve, AttachedSheet, Band, EdgeOrders, Tie, TieLayout, Tied,
 };
 use crate::{Error, Result};
-use solidcore_nurbs::tspline::attach::RunBand;
 use solidcore_nurbs::tspline::SplitReport;
 
 mod join;
@@ -211,9 +206,11 @@ const KIND: &str = "tspline_fill";
 /// The least spans of a layout with a star point where a side gets a thin band (module notes,
 /// step 4): its lines lie within the band's first square (a fraction of it up to
 /// `BAND_MOST = 1/2`), every star point stands `n` squares from the loop (the layout's (Z) room),
-/// and the attachment's rule splits a star point's rings for a band line within three squares of
-/// it, so `n − 1/2 > 3`: `n ≥ 4`.
+/// and a band line within three squares of a star point does not fit the grid, so `n − 1/2 > 3`:
+/// `n ≥ 4`.
 const BAND_CLEAR_SPANS: usize = 4;
+/// The fraction of the first cell a fill's thin band takes ([`band_of`]).
+const FILL_BAND: f64 = 0.5;
 /// Fill's largest fan (design §3.1, R16): 8 corners round one star point, more cut in two.
 const LARGEST_FAN: usize = 8;
 
@@ -271,7 +268,7 @@ pub struct FillSide {
     pub layout: TieLayout,
     /// The pins on its edges.
     pub pins: Vec<(usize, usize)>,
-    /// The band it attaches with: its order's ([`Band::by_order`]), or Spread on a given cage whose
+    /// The band it attaches with: its order's ([`band_of`]), or Spread on a given cage whose
     /// star points stand too near the loop for a thin one (module notes, step 4).
     pub band: Band,
 }
@@ -301,14 +298,6 @@ impl FillStart {
     #[must_use]
     pub fn layout(&self) -> &Layout {
         &self.plan.layout
-    }
-
-    /// The thin bands the sides attach with ([`FillSide::band`]), for the
-    /// attach rule a rebased cage is closed under (`TSpline::attach_rule_banded`), as the
-    /// attachment closes it.
-    #[must_use]
-    pub fn run_bands(&self) -> Vec<RunBand> {
-        run_bands(&self.sides)
     }
 }
 
@@ -649,8 +638,8 @@ pub fn fill_start_on(rim: &FillRim<'_>, cage: &TSpline) -> Result<(TSpline, Vec<
 }
 
 /// `cage`, a cage of the rim's layout as an edit left it (its T-mesh split or merged, or the rim's
-/// orders changed since), closed under its sides' attach rule at the rim's orders, with their
-/// bands, as the attachment closes it: what [`fill_start_on`] takes. The surface is kept, but as
+/// orders changed since), closed under its sides' attach rule at the rim's orders,
+/// as the attachment closes it: what [`fill_start_on`] takes. The surface is kept, but as
 /// the report says (the closure's lines, a star point's rings split).
 ///
 /// # Errors
@@ -740,28 +729,23 @@ fn ties_of<'a>(record: &'a Brep, sides: &[FillSide]) -> Vec<(usize, Tied<'a>)> {
         .collect()
 }
 
-/// The thin bands `sides` attach with ([`FillSide::band`]; module notes, step 7), a Thin one as the
-/// attachment's rule and lines take it.
-fn run_bands(sides: &[FillSide]) -> Vec<RunBand> {
-    sides
-        .iter()
-        .filter_map(|s| match s.band {
-            Band::Thin(f) if s.order > 0 => Some((s.chart, s.side, s.order, f)),
-            _ => None,
-        })
-        .collect()
+/// The band a fill's side takes at `order`: at G1 a thin one, else the cage's own reach.
+fn band_of(order: usize) -> Band {
+    if order == 1 {
+        Band::Thin(FILL_BAND)
+    } else {
+        Band::Spread
+    }
 }
 
-/// The attach rule `cage` keeps for `sides` as the attachment makes it: at their orders, with
-/// their thin bands (`attach_rule_banded`, which splits any star point's rings a band's lines
-/// would cross; none on Fill's own layouts as they are laid out, step 4).
+/// The attach rule `cage` keeps for `sides` as the attachment makes it: at their orders.
 fn rule_of(
     cage: &TSpline,
     sides: &[FillSide],
 ) -> std::result::Result<(TSpline, SplitReport), SplineError> {
     let ordered: Vec<(usize, Side, usize)> =
         sides.iter().map(|s| (s.chart, s.side, s.order)).collect();
-    cage.attach_rule_banded(&ordered, &run_bands(sides))
+    cage.attach_rule_report(&ordered)
 }
 
 /// A rim laid out (module notes, steps 1–5): the record, the plan, the plan's cage (before its
@@ -1136,7 +1120,7 @@ fn laid_out_on(rim: &FillRim<'_>, face: Option<u32>, given: Option<&TSpline>) ->
     // a thin band's lines stay clear of every star point's rings (module notes, step 4)
     let thin = order_of
         .iter()
-        .any(|&o| o > 0 && matches!(Band::by_order(o), Band::Thin(_)));
+        .any(|&o| matches!(band_of(o), Band::Thin(_)));
     let stars = layout.inner.iter().any(|&v| v != 4);
     let spans = match given.and_then(laid_spans) {
         Some(n) => n,
@@ -1232,7 +1216,7 @@ fn laid_out_on(rim: &FillRim<'_>, face: Option<u32>, given: Option<&TSpline>) ->
             band: if near_stars {
                 Band::Spread
             } else {
-                Band::by_order(top)
+                band_of(top)
             },
         });
     }
@@ -1352,7 +1336,7 @@ fn start_sides(sides: &[FillSide]) -> Vec<FillSide> {
                 band: if order == s.order {
                     s.band
                 } else {
-                    Band::by_order(order)
+                    band_of(order)
                 },
                 ..s.clone()
             }

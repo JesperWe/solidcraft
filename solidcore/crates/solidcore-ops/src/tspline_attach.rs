@@ -163,15 +163,14 @@
 //! **Thin bands** ([`attached_sheet_banded`], [`Band`]; thin continuity band design, milestones
 //! B1 to B3). A Tangent or Curvature side may keep its change of tangent and curvature within a
 //! thin band, a fraction of the first cell from the side (`solidcore_nurbs::tspline::attach`, Thin
-//! bands). With none given, a side takes [`Band::by_order`]: at Tangent a thin band of half the
-//! first cell, at Curvature [`Band::Spread`], the cage's own reach (a thin band at Curvature bends
-//! tightly: beside a pipe's arc, to a 0.2 mm radius), decided for a side with an order per edge by
-//! its highest; a side at Touch has none. The band's lines are derived at each build and
-//! never saved. Steps 1 to 4 run on the saved cage as before (the rule made for the bands, so it
-//! splits any star point's rings their lines would cross, `attach_rule_banded`), so every target is
-//! the one the side has without the band: its free row (a thin side's first inner row at G1 and G2
-//! alike: at G2 it is the tangent's handle, not a locked row), its fades, its eases and its corner
-//! faces are the saved cage's. Step 5 fits the saved cage with each thin side at G0 (the sheet
+//! bands) where it is asked for; every other side is [`Band::Spread`], the cage's own reach, and a
+//! side at Touch has none. The band's lines are derived at each build and never saved, and no star
+//! point's rings are ever split for them. A band whose lines would need that does not fit the
+//! grid: its side is built Spread and reports no band ([`SideSeam::band`]), so an edit that takes a
+//! band's room away still gives a sheet. Steps 1 to 4 run on the saved cage as before, so every
+//! target is the one the side has without the band: its free row (a thin side's first inner row at
+//! G1 and G2 alike: at G2 it is the tangent's handle, not a locked row), its fades, its eases and
+//! its corner faces are the saved cage's. Step 5 fits the saved cage with each thin side at G0 (the sheet
 //! follows a moving edge), which is the cage [`AttachedSheet::cage`] gives back to be saved; then
 //! the band's lines are added (`banded_on`, the surface unchanged) and every side fitted at its
 //! orders on that cage ([`AttachedSheet::banded`]), each side's targets regrouped onto the banded
@@ -229,7 +228,7 @@ use solidcore_nurbs::tspline::attach::{
     ChartPieces, Piece as CagePiece, PieceOrder, RunBand, RunFit, RunFitPieces, RunPart, RunPieces,
     SheetRun, Side, Stop,
 };
-pub use solidcore_nurbs::tspline::attach::{BAND_DEFAULT, BAND_LEAST, BAND_MOST};
+pub use solidcore_nurbs::tspline::attach::{BAND_LEAST, BAND_MOST};
 use solidcore_nurbs::tspline::sheet::{SideCut, Unkeyed};
 use solidcore_nurbs::tspline::{SplineError, TSpline};
 use solidcore_record::brep::{
@@ -348,24 +347,9 @@ pub enum Band {
     /// The cage's own reach: about two cells in from the side at G1, three at G2.
     Spread,
     /// A thin band of this fraction of the first cell, from [`BAND_LEAST`] to [`BAND_MOST`]:
-    /// outside it the sheet is the saved cage's shape.
+    /// outside it the sheet is the saved cage's shape. Built Spread where it does not fit the grid
+    /// (`TSpline::banded_on`).
     Thin(f64),
-}
-
-impl Band {
-    /// The band a side takes when none is given, by its order (the owner's decision, 2026-12-21,
-    /// after a thin band at Curvature beside a pipe's arc bent to a 0.2 mm radius): at Tangent
-    /// (G1) thin, half the first cell; at Curvature (G2) Spread, the cage's own reach (thin stays a
-    /// per-side choice); at Touch (G0) none applies. A side with an order per edge is decided by its
-    /// tie's order, the highest of its edges'.
-    #[must_use]
-    pub fn by_order(order: usize) -> Band {
-        if order == 1 {
-            Band::Thin(BAND_DEFAULT)
-        } else {
-            Band::Spread
-        }
-    }
 }
 
 /// A side's thin band as built ([`SideSeam::band`]; module notes, Thin bands): what the reply and
@@ -422,7 +406,8 @@ pub struct SideSeam {
     pub ease_angle: f64,
     /// The largest normal-curvature jump measured inside the eases, as `ease_angle`.
     pub ease_curvature: f64,
-    /// The side's thin band as built; `None` for a Spread side and a side at G0.
+    /// The side's thin band as built; `None` for a Spread side, a side at G0 and one whose thin
+    /// band does not fit the grid.
     pub band: Option<BandSeam>,
 }
 
@@ -585,8 +570,8 @@ pub type EdgeOrders = Vec<(usize, usize)>;
 /// [`attached_sheet_tied`] with an order per edge (`orders` one [`EdgeOrders`] per tie, or none;
 /// module notes, Per-edge orders): a side may be tangent along some edges of its chain and only
 /// touching along others. A tie whose links all take one order (every tie, with no `orders`) is
-/// built exactly as [`attached_sheet_tied`] builds it. Each side takes [`Band::by_order`]: a thin
-/// band at Tangent, Spread at Curvature ([`attached_sheet_banded`] chooses per tie).
+/// built exactly as [`attached_sheet_tied`] builds it. Every side is Spread
+/// ([`attached_sheet_banded`] chooses per tie).
 ///
 /// # Errors
 /// As [`attached_sheet_tied`], and: [`Error::Argument`] for an order list count other than the
@@ -601,9 +586,8 @@ pub fn attached_sheet_ordered(
     attached_sheet_banded(ts, ties, layouts, orders, &[])
 }
 
-/// [`attached_sheet_ordered`] with each tie's [`Band`] (`bands` one per tie, or none: each tie
-/// then takes [`Band::by_order`] of its order, the highest of its edges'; module notes, Thin
-/// bands). A tie
+/// [`attached_sheet_ordered`] with each tie's [`Band`] (`bands` one per tie, or none: every tie is
+/// then Spread; module notes, Thin bands). A tie
 /// whose sides are all Spread (every tie at G0 among them) is built as before, call for call.
 ///
 /// # Errors
@@ -632,23 +616,22 @@ pub fn attached_sheet_banded(
     // each side's thin band: a Thin side above G0
     let mut thin: Vec<Option<f64>> = Vec::with_capacity(sides.len());
     for (i, &(_, _, order)) in sides.iter().enumerate() {
-        let given = bands.get(i).copied();
-        thin.push(match given.unwrap_or_else(|| Band::by_order(order)) {
+        thin.push(match bands.get(i).copied().unwrap_or(Band::Spread) {
             Band::Spread => None,
             Band::Thin(f) if (BAND_LEAST..=BAND_MOST).contains(&f) => (order > 0).then_some(f),
             Band::Thin(_) => return Err(Error::Argument),
         });
     }
-    let run_bands: Vec<RunBand> = sides
+
+    // 1. the cage (the saved one: a thin band's lines are added after its fit, step 5), and the
+    // bands that fit its grid (which that fit leaves as it is)
+    let (ruled, _) = ts.attach_rule_report(&sides).map_err(|e| cage(&e))?;
+    let asked: Vec<RunBand> = sides
         .iter()
         .zip(&thin)
         .filter_map(|(&(c, s, k), f)| f.map(|f| (c, s, k, f)))
         .collect();
-
-    // 1. the cage (the saved one: a thin band's lines are added after its fit, step 5)
-    let (ruled, _) = ts
-        .attach_rule_banded(&sides, &run_bands)
-        .map_err(|e| cage(&e))?;
+    let run_bands = ruled.bands_fitting(&sides, &asked).map_err(|e| cage(&e))?;
 
     // 2. the chains, the sides' orientation and split points, the corners
     let mut work = Vec::new();
@@ -662,7 +645,10 @@ pub fn attached_sheet_banded(
             layouts.get(i),
             orders.get(i).map(Vec::as_slice),
         )?;
-        w.band = thin.get(i).copied().flatten();
+        w.band = run_bands
+            .iter()
+            .find(|&&(c, s, ..)| (c, s) == (chart, side))
+            .map(|&(.., f)| f);
         work.push(w);
     }
     check_corners(ties, &work)?;
@@ -712,7 +698,14 @@ pub fn attached_sheet_banded(
     let (fitted, targets) = if run_bands.is_empty() {
         (saved.clone(), targets)
     } else {
-        let banded = saved.banded_on(&sides, &run_bands).map_err(|e| cage(&e))?;
+        let banded = saved
+            .banded_on(&sides, &run_bands)
+            .map_err(|e| cage(&e))?
+            .ok_or_else(|| {
+                Error::Internal(format!(
+                    "{OP}: a thin band no longer fits the grid it was checked on"
+                ))
+            })?;
         let mut on_faces = Vec::with_capacity(targets.len());
         for (i, t) in targets.into_iter().enumerate() {
             let w = work.get(i).ok_or(Error::Argument)?;

@@ -692,26 +692,7 @@ impl TSpline {
         &self,
         sides: &[(usize, Side, usize)],
     ) -> SplineResult<(TSpline, SplitReport)> {
-        self.attach_rule_banded(sides, &[])
-    }
-
-    /// [`TSpline::attach_rule_report`] for a sheet whose `bands` will be added at each build
-    /// (the `attach` module notes, Thin bands): once the runs keep the band rule, where a band's
-    /// lines would cross a star point's rings, those rings are split here, on the cage that is
-    /// saved (D8, reported in `round_star` with the others), and the rule's rounds go on, so the
-    /// lines [`TSpline::banded_on`] adds pass outside every ring. With no band, the same call.
-    /// A T-spline of one chart has no star point.
-    ///
-    /// # Errors
-    /// [`TSpline::attach_rule_report`]'s, and a band's fraction outside [`super::BAND_LEAST`] to
-    /// [`super::BAND_MOST`] or its order above G2.
-    pub fn attach_rule_banded(
-        &self,
-        sides: &[(usize, Side, usize)],
-        bands: &[RunBand],
-    ) -> SplineResult<(TSpline, SplitReport)> {
         if self.atlas.is_none() {
-            self.band_cuts(bands)?;
             let (ts, closed) = self.attach_rule_closed(&plain_sides(sides)?)?;
             return Ok((
                 ts,
@@ -744,19 +725,6 @@ impl TSpline {
             let mut cuts = base.run_cuts(&runs)?;
             if cuts.is_empty() {
                 cuts = base.spacing_cuts_on(&runs)?;
-            }
-            if cuts.is_empty() && !bands.is_empty() {
-                // the band's lines, derived at each build, clear the star points' rings: any
-                // ring split they need is made here, on the saved cage (module notes of `attach`)
-                let lines = base.band_cuts(bands)?;
-                if !lines.is_empty() {
-                    let (cleared, more) = base.rings_cleared(&lines, &mut work)?;
-                    if !more.is_empty() {
-                        refs.extend(more);
-                        base = cleared;
-                        continue;
-                    }
-                }
             }
             if cuts.is_empty() {
                 let atlas = base.atlas.as_deref().ok_or_else(lost)?;
@@ -1357,35 +1325,58 @@ impl TSpline {
     /// surface, refined so that next to each banded run `k + 1` complete lines lie at
     /// `j f / (k + 1)` of its first cell. `sides` are the attached sides as the rule was made for
     /// (`(chart, side, order)`, the banded ones among them); this cage keeps the rule for them
-    /// ([`TSpline::attach_rule_banded`] with the same bands), and so does the result. A G0 band
-    /// adds no line; with none, this cage as it is.
+    /// ([`TSpline::attach_rule_report`]), and so does the result. A G0 band adds no line; with none,
+    /// this cage as it is. `None` where the bands do not fit this grid: their lines would split a
+    /// star point's rings, take the grid past its size, or be completed along the run only by lines
+    /// of the closure.
     ///
     /// # Errors
-    /// A band's fraction or order as [`TSpline::attach_rule_banded`] refuses them; the
-    /// refinement's refusals; and, as a defect, lines that would split a star point's rings or
-    /// that leave the cage short of the rule's closure (the rule made on these bands clears both).
+    /// A band's fraction outside [`super::BAND_LEAST`] to [`super::BAND_MOST`], its order above G2;
+    /// the refinement's refusals.
     pub fn banded_on(
         &self,
         sides: &[(usize, Side, usize)],
         bands: &[RunBand],
-    ) -> SplineResult<TSpline> {
+    ) -> SplineResult<Option<TSpline>> {
         let cuts = self.band_cuts(bands)?;
         if cuts.is_empty() {
-            return Ok(self.clone());
+            return Ok(Some(self.clone()));
         }
-        let (cut, report) = self.refine_report(&cuts)?;
+        let (cut, report) = match self.refine_report(&cuts) {
+            Err(SplineError::TooLarge(_)) => return Ok(None),
+            refined => refined?,
+        };
         if !report.round_star.is_empty() {
-            return invalid(
-                "a defect: a thin band's lines would split a star point's rings, which the attachment rule clears on the saved cage",
-            );
+            return Ok(None);
         }
         let (out, rule) = cut.attach_rule_report(sides)?;
         if !rule.round_star.is_empty() || !rule.closed.is_empty() {
-            return invalid(
-                "a defect: completing a thin band's lines along its run would edit the sheet",
-            );
+            return Ok(None);
         }
-        Ok(out)
+        Ok(Some(out))
+    }
+
+    /// Which of `bands` fit this grid together ([`TSpline::banded_on`]): all of them where they do,
+    /// else each in turn that fits beside those taken before it.
+    ///
+    /// # Errors
+    /// [`TSpline::banded_on`]'s.
+    pub fn bands_fitting(
+        &self,
+        sides: &[(usize, Side, usize)],
+        bands: &[RunBand],
+    ) -> SplineResult<Vec<RunBand>> {
+        if self.banded_on(sides, bands)?.is_some() {
+            return Ok(bands.to_vec());
+        }
+        let mut fit = Vec::new();
+        for &band in bands {
+            fit.push(band);
+            if self.banded_on(sides, &fit)?.is_none() {
+                fit.pop();
+            }
+        }
+        Ok(fit)
     }
 
     /// A thin band as it lies on `sheet` (the `attach` module notes, Thin bands): this cage is the
@@ -1395,7 +1386,7 @@ impl TSpline {
     /// rectangle in each part's chart.
     ///
     /// # Errors
-    /// The band's refusals as [`TSpline::attach_rule_banded`]'s; a G0 band (it has none); a run
+    /// The band's refusals as [`TSpline::banded_on`]'s; a G0 band (it has none); a run
     /// the two cages do not share; an evaluation's refusal.
     pub fn band_trace_on(&self, sheet: &TSpline, band: RunBand) -> SplineResult<BandTrace> {
         let (chart, side, order, fraction) = band;

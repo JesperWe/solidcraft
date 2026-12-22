@@ -948,7 +948,7 @@ fn a_merge_takes_two_or_more_squares_that_make_a_rectangle() {
     // of the line at s = 2, which the rule puts back, so the merge is refused with its tip, not kept
     // as a no-op. The whole band of squares either side of that line merges.
     let t0 = [(0, Side::T0, 0)];
-    let r = ts.merge_squares_ruled(&[(0, [1.5, 1.5]), (0, [2.5, 1.5])], &t0, &[]);
+    let r = ts.merge_squares_ruled(&[(0, [1.5, 1.5]), (0, [2.5, 1.5])], &t0);
     assert!(
         matches!(&r, Err(SplineError::Invalid(m)) if m.contains("can't be merged on their own") && m.contains("s = 2") && m.contains("Tip:")),
         "{r:?}"
@@ -961,23 +961,12 @@ fn a_merge_takes_two_or_more_squares_that_make_a_rectangle() {
             ]
         })
         .collect();
-    let (m, _) = ts.merge_squares_ruled(&band, &t0, &[]).unwrap();
+    let (m, _) = ts.merge_squares_ruled(&band, &t0).unwrap();
     assert!(m.cage_lines().len() < ts.cage_lines().len());
     let (plain, _) = ts
-        .merge_squares_ruled(&[(0, [1.5, 1.5]), (0, [2.5, 1.5])], &[], &[])
+        .merge_squares_ruled(&[(0, [1.5, 1.5]), (0, [2.5, 1.5])], &[])
         .unwrap();
     assert_eq!(plain.cage_lines().len(), ts.cage_lines().len() - 1);
-    // the rule made for a thin band at Tangent, in the same pass: on a cage of one chart (no star
-    // point) it asks for nothing more, so the same merge and the same refusal
-    let g1 = [(0, Side::T0, 1)];
-    let thin = [(0, Side::T0, 1, attach::BAND_DEFAULT)];
-    let (banded, _) = ts.merge_squares_ruled(&band, &g1, &thin).unwrap();
-    assert_eq!(banded, ts.merge_squares_ruled(&band, &g1, &[]).unwrap().0);
-    let r = ts.merge_squares_ruled(&[(0, [1.5, 1.5]), (0, [2.5, 1.5])], &g1, &thin);
-    assert!(
-        matches!(&r, Err(SplineError::Invalid(m)) if m.contains("s = 2")),
-        "{r:?}"
-    );
 }
 
 /// Split in two (the `cage::split_two` module notes), on a 4 × 4 cage over 100 × 60 (point (s, t)

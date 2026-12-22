@@ -566,8 +566,7 @@ fn sheet_boundary(made: &FillBody, tolerance: f64) -> usize {
 /// `u|x − s| + u(|x| + u|x − s|) ≤ 2u(|x − s| + |x|)`, `u` the unit roundoff. Shaped and edited
 /// at G0 and at G1, where each side has a thin band (thin continuity band design B5): its lines lie
 /// on the cage the sheet is built from (`banded`, more points) and never on the cage saved (the
-/// cage given, point for point), and the edited cage is closed under the rule with those bands
-/// ([`FillStart::run_bands`]), as the attachment closes it.
+/// cage given, point for point).
 #[test]
 fn a_lid_on_a_pocket_rim_fills_the_pocket_solid() {
     crate::test_corpus::rig_fixes();
@@ -711,9 +710,7 @@ fn a_lid_on_a_pocket_rim_fills_the_pocket_solid() {
             .iter()
             .map(|s| (s.chart, s.side, s.order))
             .collect();
-        let (edited, _) = split
-            .attach_rule_banded(&sides, &plain.start.run_bands())
-            .unwrap();
+        let (edited, _) = split.attach_rule_report(&sides).unwrap();
         assert!(
             edited.points().len() > lifted.points().len(),
             "the split added points"
@@ -1155,7 +1152,7 @@ fn fills_of_windows_in_curved_faces_continue_the_faces() {
                 );
                 match (order, &seam.band) {
                     (1, Some(band)) => {
-                        assert_eq!(band.fraction, crate::tspline_attach::BAND_DEFAULT, "{name}");
+                        assert_eq!(band.fraction, FILL_BAND, "{name}");
                         let [least, most] = band.width;
                         assert!(0.0 < least && least <= most, "{name}: {band:?}");
                         assert!(band.radius.is_some_and(|r| r > 0.0), "{name}: {band:?}");
@@ -1302,7 +1299,7 @@ fn handle_window() -> (Body, Vec<(usize, bool)>) {
 /// (the owner's 66 points, all held).
 ///
 /// Unshaped and shaped (every free point moved 2 sideways, along x), each split as the app does
-/// it: the saved cage's squares split, closed under the sides' banded rule, the start solved on
+/// it: the saved cage's squares split, closed under the sides' rule, the start solved on
 /// it and each free point rebuilt as `start + (absolute − start)`, then filled on again. At each
 /// step the free points are the attachment's, and there are some. Each free point comes back
 /// within the two roundings of that sum (`2u(|x − s| + |x|)`, as
@@ -1344,7 +1341,6 @@ fn a_split_of_a_shaped_tangent_fill_keeps_its_free_points_and_shape() {
         .iter()
         .map(|s| (s.chart, s.side, s.order))
         .collect();
-    let bands = made.filled.start.run_bands();
     let (_, roles) = fill_start_on(&r, cage).unwrap();
     let u = f64::EPSILON / 2.0;
     let kept = |x: f64, s: f64, back: f64| (back - x).abs() <= 2.0 * u * ((x - s).abs() + x.abs());
@@ -1366,7 +1362,7 @@ fn a_split_of_a_shaped_tangent_fill_keeps_its_free_points_and_shape() {
     // points the attachment's and kept; the cage as built
     let split = |saved: &TSpline, squares: &[(usize, [f64; 2])], cut: RowCut, what: &str| {
         let (split, _) = saved.split_squares_in_two(squares, cut).unwrap();
-        let (edited, _) = split.attach_rule_banded(&sides, &bands).unwrap();
+        let (edited, _) = split.attach_rule_report(&sides).unwrap();
         assert!(
             edited.points().len() > saved.points().len(),
             "{what}: the split added points"
