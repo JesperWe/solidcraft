@@ -92,7 +92,9 @@
 //! their rows need it), and so does a cut, whose pieces' middles are not the opening's. A round
 //! hole of radius 10 at `n = 3`: `10 / 4.5 = 2.22` (the along speed was 5.24). An equilateral
 //! triangle of side 20 at `n = 2`: its side's middle `10/√3` from the centroid, `λ = 5/√3`
-//! (was 5).
+//! (was 5). In a long opening the way to the middle is mostly along it, and Fill takes `λ` down
+//! further, to the room straight across (`tspline_fill`'s notes, The room across;
+//! [`FillPlan::units_across`]).
 //!
 //! **Spans for the ring rule** (no blending function may read one line of the sheet
 //! twice along its knots, so every closed line round a region needs at least `p + 2` squares
@@ -884,6 +886,15 @@ impl FillPlan {
         Ok((plan, at))
     }
 
+    /// The knot units a smooth kink's column runs from the loop to the loop across, in a layout of
+    /// one loop: twice its way to the opening's middle (module notes, λ across the opening); `None`
+    /// where that rule does not apply ([`Family::regions_to_middle`]).
+    #[must_use]
+    pub fn units_across(&self) -> Option<f64> {
+        let regions = self.layout.family.regions_to_middle()?;
+        Some(2.0 * regions * small(self.spans))
+    }
+
     /// The loop's points at [`FillPlan::boundary_at`], by `place`.
     fn places(
         &self,
@@ -902,7 +913,8 @@ impl FillPlan {
 
     /// Whether kink `k` is smooth (module notes): inside an edge, or on a vertex whose turn is
     /// straight, 180° exactly (the kernel's `rim_turn` snaps a turn within the check's angle).
-    fn smooth(&self, k: &Kink) -> bool {
+    #[must_use]
+    pub fn smooth(&self, k: &Kink) -> bool {
         k.vertex
             .is_none_or(|v| self.layout.vertices.get(v).is_some_and(|x| x.turn == 180.0))
     }

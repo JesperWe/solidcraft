@@ -199,7 +199,7 @@ type Piece2 = Vec<[f64; 4]>;
 
 /// A curve's control point as `[x w, y w, z w, w]` (a polynomial curve's weight 1, a planar
 /// curve's `z` 0).
-fn hom(c: &CPoint) -> [f64; 4] {
+pub(super) fn hom(c: &CPoint) -> [f64; 4] {
     let z = if c.z == NOZ { 0.0 } else { c.z };
     if c.w == NOW {
         [c.x, c.y, z, 1.0]

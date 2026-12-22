@@ -331,6 +331,7 @@ impl<'p> Work<'p> {
             &self.rows,
             &s,
             &t,
+            None,
             (self.fades, &self.plan.places),
             self.order,
             [None, None],

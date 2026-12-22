@@ -1182,6 +1182,72 @@ fn fills_of_windows_in_curved_faces_continue_the_faces() {
     }
 }
 
+/// A slot ten times as long as it is wide in a tube, filled at Tangent and Curvature, never turns
+/// back on itself: its normal stays on the tube's outward side at every sampled point. A bar with
+/// round ends of radius 15 reaching down to y = 20 in a tube of radius 25 leaves a slot 30 wide and
+/// 300 long. Read at the split points alone, the pull there (12) was taken all along sides whose own
+/// first cells are 2 to 5 deep, and the sheet folded in the slot's middle. Two sizes of one slot.
+#[test]
+fn a_long_slot_in_a_tube_fills_without_folding() {
+    crate::test_corpus::rig_fixes();
+    for k in [1.0, 0.1] {
+        let end = |z: f64, a: f64| arc_about_x([-40.0 * k, 35.0 * k, z * k], 15.0 * k, a, a + PI);
+        let side = |y: f64, from: f64, to: f64| Profile::Line {
+            start: [-40.0 * k, y * k, from * k],
+            end: [-40.0 * k, y * k, to * k],
+        };
+        let bar = extrude(
+            &[
+                end(335.0, -PI / 2.0),
+                side(20.0, 335.0, 65.0),
+                end(65.0, PI / 2.0),
+                side(50.0, 65.0, 335.0),
+            ],
+            [1.0, 0.0, 0.0],
+            80.0 * k,
+            0.0,
+            DraftCorner::Round,
+            true,
+        )
+        .unwrap();
+        let (sheet, chain) = window_sheet(
+            make_cylinder([0.0; 3], 25.0 * k, 400.0 * k).unwrap(),
+            bar,
+            &|s: &Surface| {
+                matches!(s, Surface::Cylinder { frame, .. }
+                    if frame.x_axis[2].abs() < 1e-9 && frame.y_axis[2].abs() < 1e-9)
+            },
+            &|p: [f64; 3]| p[1] > 0.0 && p[2] > k && p[2] < 399.0 * k,
+        );
+        for order in [1, 2] {
+            let made = filled_sheet(&FillRim {
+                order,
+                spans: 3,
+                ..rim(&sheet, &chain)
+            })
+            .unwrap();
+            for (n, f) in made.sheet.faces.iter().enumerate() {
+                let [[a0, a1], [b0, b1]] = f.rect;
+                let [[du0, du1], [dv0, dv1]] = f.surface.domain();
+                let [u0, u1, v0, v1] = [a0.max(du0), a1.min(du1), b0.max(dv0), b1.min(dv1)];
+                let mut sides = [0usize; 2];
+                for i in 0..=12 {
+                    for j in 0..=12 {
+                        let (p, su, sv) = f.surface.derivs([at(u0, u1, i), at(v0, v1, j)]).unwrap();
+                        let out = Vec3::new(p.x, p.y, 0.0);
+                        let up = Vec3::from(su).cross(Vec3::from(sv)).dot(out) > 0.0;
+                        sides[usize::from(up)] += 1;
+                    }
+                }
+                assert!(
+                    sides.contains(&0),
+                    "size {k}, G{order}: face {n} turns over ({sides:?} of its points each way)"
+                );
+            }
+        }
+    }
+}
+
 /// A round opening in a cone's side, filled at Tangent and Curvature, never turns back on itself:
 /// its normal stays on the cone's outward side at every sampled point. A cone counts its angle and
 /// its height in different scales, and the rim meets every slope between them. Where the direction

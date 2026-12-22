@@ -60,6 +60,15 @@
 //!    them, the plan seated on them where a column runs across to another loop (its spans
 //!    raised for corners there, smooth kinks' `λ` taken to the column's speed,
 //!    `FillPlan::seated`), and the cage made there.
+//!    **The room across** (`slow_to_the_room`). A smooth kink's `λ` is at most the way to the
+//!    opening's middle over its knot units (`FillPlan::seated`), which in a long opening is mostly
+//!    the way along it: a window 150 × 49 gave its kinks 9 where 4 is the mean speed across, and the
+//!    fill stood 2 off a cylinder of radius 25. So where the edge asks G1 or G2, `λ` is also at
+//!    most the speed of the arc that leaves the neighbour there and lands on the rim straight across
+//!    (the kernel's `speed_across`), over the knot units from rim to rim. That is the pull a sheet
+//!    continuing a round face needs, no constant in it. At G0 nothing turns the sheet, and `λ`
+//!    stays. A round opening's two rooms are one within a few percent, so it barely changes.
+//!    Replace fits its start to the face it replaces and keeps its `λ`.
 //!    **On a cage given back** ([`fill_on`], [`fill_start_on`], [`fill_ruled_on`]) the layout is
 //!    made at the spans that cage was laid out with ([`laid_spans`]), never the rim's orders'
 //!    choice again: the raise depends on the orders, and the stops and split points are places on
@@ -80,7 +89,10 @@
 //! 7. **Pass 2 and the sheet** ([`filled_sheet`]): every attachment a fill or a replacement makes,
 //!    new, rebased or built again, takes every side Spread at every order
 //!    (`tspline_attach::Band::Spread`, what an attachment takes unless a thin band is asked for), and
-//!    no thin band can be asked for: so a fill keeps its shape when it is edited. The cage saved
+//!    no thin band can be asked for: so a fill keeps its shape when it is edited. Each side's pull
+//!    follows the cage's free row all along it (`tspline_attach::attached_sheet_following`): read at
+//!    the split points alone, as a plain attachment reads it, a long side took the split points'
+//!    pull over cells a quarter as deep, and the sheet folded. The cage saved
 //!    and its offsets measured on are the cage the sheet is built from. Where some edge asks G1 or
 //!    G2, the attachment
 //!    (`attached_sheet_ordered`) locks and fits its rows from pass 1's free rows, the start is
@@ -147,7 +159,8 @@ use solidcore::nurbs::srf_attach::loops::kink_bisector;
 use solidcore::query::face_chart::natural_normal;
 use solidcore::query::loop_nesting::{loop_nesting, opening_seams, Nesting, SeamPick};
 use solidcore::query::rim_turn::{
-    along_loop, hole_corner, loop_area, rim_turn, rim_turn_on_face, RimTurn, CORNER_BAND_DEG,
+    along_loop, hole_corner, loop_area, rim_turn, rim_turn_on_face, speed_across, RimTurn,
+    CORNER_BAND_DEG,
 };
 use solidcore::Vec3;
 use solidcore_nurbs::layout::{
@@ -169,7 +182,8 @@ use crate::eval_surface::ExactSurface;
 use crate::pcurve;
 use crate::trim::{edge_cut_lands, Lands as CutLands};
 use crate::tspline_attach::{
-    attached_sheet_ordered, edge_curve, AttachedSheet, EdgeOrders, Tie, TieLayout, Tied,
+    attached_sheet_following, edge_curve, edge_uses, into_face, pcurve_curve, AttachedSheet,
+    EdgeOrders, Tie, TieLayout, Tied,
 };
 use crate::{Error, Result};
 use solidcore_nurbs::tspline::SplitReport;
@@ -1105,7 +1119,15 @@ fn laid_out_on(rim: &FillRim<'_>, face: Option<u32>, given: Option<&TSpline>) ->
             .map_err(|e| SplineError::Invalid(format!("a place on the rim: {e}")))?;
         Ok(p.into())
     };
-    let (plan, places) = plan.seated(&mut place).map_err(|e| cage_err(&e))?;
+    let (mut plan, places) = plan.seated(&mut place).map_err(|e| cage_err(&e))?;
+    // Replace's start is fitted to the face it replaces, not solved from these speeds
+    if face.is_none() {
+        let order = |k: usize| order_of.get(k).copied().unwrap_or(rim.order);
+        let tolerance = body.tolerance()?;
+        slow_to_the_room(
+            &mut plan, &record, &links, &bounds, &rim.pins, &order, tolerance,
+        )?;
+    }
     let cage = plan.cage(&places).map_err(|e| cage_err(&e))?;
     // 5. the ties
     let bisector_at = |pos: LoopPos| -> Result<Vec3> {
@@ -1208,6 +1230,63 @@ fn laid_out_on(rim: &FillRim<'_>, face: Option<u32>, given: Option<&TSpline>) ->
     })
 }
 
+/// Each smooth kink's cross speed `λ` beside an edge asked G1 or G2 taken down to its room straight
+/// across the opening (module notes, step 4): the kernel's `speed_across` from the kink, leaving the
+/// neighbour the sheet continues there, over the knot units from rim to rim
+/// (`FillPlan::units_across`). `order` is each link's; `tolerance` the body's.
+fn slow_to_the_room(
+    plan: &mut FillPlan,
+    record: &Brep,
+    links: &[Link],
+    bounds: &[[usize; 2]],
+    pins: &[(usize, usize)],
+    order: &dyn Fn(usize) -> usize,
+    tolerance: f64,
+) -> Result<()> {
+    let Some(units) = plan.units_across() else {
+        return Ok(());
+    };
+    let curves: Vec<&NurbsCurve> = links.iter().map(|l| &l.curve).collect();
+    let mut speeds = Vec::new();
+    for k in &plan.kinks {
+        cancelled()?;
+        let mut least = k.lambda;
+        // the links at the kink, each with the kink's fraction along it
+        let mut here = vec![(k.at.edge, k.at.at)];
+        if k.at.at == 0.0 {
+            here.push((back(bounds, k.at.edge), 1.0));
+        }
+        for (i, f) in here {
+            if !plan.smooth(k) || order(i) == 0 {
+                continue;
+            }
+            let l = links.get(i).ok_or(Error::Argument)?;
+            let (at, along) = (l.point(l.param(f, true))?, l.tangent(f)?);
+            let edge = record.edges.get(l.edge).ok_or(Error::Argument)?;
+            let pin = pins.iter().find(|p| p.0 == l.edge).map(|p| p.1);
+            // of the edge's faces the sheet continues the one it turns least to leave, whose
+            // speed is the least
+            for (face, used) in edge_uses(record, edge)? {
+                if pin.is_some_and(|p| p != face) {
+                    continue;
+                }
+                let on = record.faces.get(face).ok_or(Error::Argument)?;
+                let pcurve = pcurve_curve(&used.pcurve)?;
+                let into = into_face(on, &pcurve, used.forward, place_param(l, f)?)?;
+                let speed = speed_across(&curves, at, along, -into, tolerance).map_err(status)?;
+                if let Some(s) = speed {
+                    least = least.min(s / units);
+                }
+            }
+        }
+        speeds.push(least);
+    }
+    for (k, s) in plan.kinks.iter_mut().zip(speeds) {
+        k.lambda = s;
+    }
+    Ok(())
+}
+
 /// Pass 1 of the start (module notes, step 6) on `cage`, a cage of `laid`'s layout: the edge rows
 /// at G0 on the rim, then the start's roles and solve.
 fn pass_one(cage: &TSpline, laid: &Laid) -> Result<(TSpline, Vec<Role>)> {
@@ -1251,11 +1330,11 @@ fn pass_one(cage: &TSpline, laid: &Laid) -> Result<(TSpline, Vec<Role>)> {
 }
 
 /// The attachment of `cage` to `record` as a fill makes it (module notes, step 7): each of `sides`
-/// at its order, Spread.
+/// at its order, Spread, its pull following the cage's free row all along it.
 fn side_sheet(cage: &TSpline, record: &Brep, sides: &[FillSide]) -> Result<AttachedSheet> {
     let layouts: Vec<TieLayout> = sides.iter().map(|s| s.layout.clone()).collect();
     let orders: Vec<EdgeOrders> = sides.iter().map(|s| s.orders.clone()).collect();
-    attached_sheet_ordered(cage, &ties_of(record, sides), &layouts, &orders)
+    attached_sheet_following(cage, &ties_of(record, sides), &layouts, &orders)
 }
 
 /// Pass 2 of the start (module notes, step 7) from pass 1's `start`: the attachment at the asked

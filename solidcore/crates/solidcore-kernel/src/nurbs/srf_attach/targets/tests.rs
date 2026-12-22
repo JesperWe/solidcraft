@@ -409,6 +409,77 @@ fn a_free_row_turns_about_the_edge_at_a_smooth_vertex() {
     }
 }
 
+/// The pull between vertices ([`SidePlan::follow`], module notes): a line along x cut in two at
+/// `u = 1` on the plane z = 0, the free row standing square to the plane, `1 + u` long. Following
+/// it, the pull (`|T_1|`) at the vertex is 2 on both sides with one slope, 1, the row's own (the
+/// two sides' secants are equal, so their harmonic mean is theirs), and it never leaves the row's
+/// lengths, 1 to 3. A row that is twice as long at the line `u = 0.5` alone is felt there and not at
+/// the vertices, where the plan that reads only them keeps its cubic. A row along the line at a
+/// line of the grid is refused.
+#[test]
+fn a_followed_pull_takes_the_free_row_all_along_the_side() {
+    let v = Vec3::ZERO;
+    let (a, b) = (
+        line(Vec3::new(-1.0, 0.0, 0.0), v),
+        line(v, Vec3::new(1.0, 0.0, 0.0)),
+    );
+    let (fa, fb) = (
+        plane(&a, Vec3::Z, Sense::Natural, 2).unwrap(),
+        plane(&b, Vec3::Z, Sense::Natural, 2).unwrap(),
+    );
+    let pieces = [piece(&fa, [0.0, 1.0]), piece(&fb, [1.0, 2.0])];
+    let vertices = [
+        vertex(Vec3::Z),
+        vertex(Vec3::Z * 2.0),
+        vertex(Vec3::Z * 3.0),
+    ];
+    let lines = [0.5, 1.0, 1.5];
+    for order in [1, 2] {
+        let side = SideInput {
+            pieces: &pieces,
+            order,
+            vertices: &vertices,
+            corners: [false, false],
+            lines: &lines,
+        };
+        let plain = side_plan(&side, None).unwrap();
+        let made = |row: &dyn Fn(f64) -> Vec3| {
+            let mut plan = plain.clone();
+            plan.follow(&lines, &mut |u| Ok(row(u)))?;
+            side_rows(&plan, [None, None], None)
+        };
+        let even = made(&|u| Vec3::Z * (1.0 + u)).unwrap();
+        for (p, at) in even.pieces.iter().zip([Side::Left, Side::Right]) {
+            let [value, slope, _] = row_jet(&p.rows[1], 1.0, at);
+            assert!((value.length() - 2.0).abs() < 1e-12, "G{order}: {value:?}");
+            assert!((slope.length() - 1.0).abs() < 1e-12, "G{order}: {slope:?}");
+            for i in 0..=40 {
+                let u = p.range[0] + f64::from(i) / 40.0;
+                let pull = cross(p, u).length();
+                assert!((1.0 - 1e-12..=3.0 + 1e-12).contains(&pull), "{pull} at {u}");
+            }
+        }
+        let bumped = made(&|u| Vec3::Z * if u == 0.5 { 3.0 } else { 1.0 + u }).unwrap();
+        let read = side_rows(&plain, [None, None], None).unwrap();
+        let pull = |t: &SideTargets, u: f64| cross(&t.pieces[0], u).length();
+        assert!(pull(&bumped, 0.5) > pull(&even, 0.5) + 0.1, "G{order}");
+        assert!(
+            (pull(&read, 0.5) - 1.5).abs() < 1e-12,
+            "G{order}: the cubic"
+        );
+        for u in [0.0, 1.0] {
+            assert!(
+                (pull(&bumped, u) - pull(&read, u)).abs() < 1e-12,
+                "G{order}"
+            );
+        }
+        match made(&|u| if u == 1.5 { Vec3::X } else { Vec3::Z }) {
+            Err(SolidError::InvalidInput { reason, .. }) => assert_eq!(reason, ROW_ALONG),
+            other => panic!("G{order}: {other:?}"),
+        }
+    }
+}
+
 /// The value and first two derivatives along `u` of a target row's coordinates (a row of a
 /// non-rational side is a vector spline: its fourth coordinate is 1 for `T_0`, 0 above), read as a
 /// polynomial curve, from the side the point lies on.

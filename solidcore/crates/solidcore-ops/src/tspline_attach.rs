@@ -611,6 +611,43 @@ pub fn attached_sheet_banded(
     orders: &[EdgeOrders],
     bands: &[Band],
 ) -> Result<AttachedSheet> {
+    attached(ts, ties, layouts, orders, bands, Pull::AtVertices)
+}
+
+/// [`attached_sheet_ordered`] as Fill and Replace attach their cages: every side's pull follows the
+/// cage's own free row all along it (the kernel's `targets` notes, The pull between vertices), not
+/// only at the chain's vertices.
+///
+/// # Errors
+/// As [`attached_sheet_ordered`], and a free row that runs along the edge at a line of the grid
+/// (naming the side).
+pub(crate) fn attached_sheet_following(
+    ts: &TSpline,
+    ties: &[(usize, Tied<'_>)],
+    layouts: &[TieLayout],
+    orders: &[EdgeOrders],
+) -> Result<AttachedSheet> {
+    attached(ts, ties, layouts, orders, &[], Pull::Along)
+}
+
+/// Where a side reads its cage's free row for its pull.
+#[derive(Clone, Copy, PartialEq)]
+enum Pull {
+    /// At the chain's vertices, the pull a cubic between them.
+    AtVertices,
+    /// All along the side.
+    Along,
+}
+
+/// The attachment ([`attached_sheet_banded`], [`attached_sheet_following`]).
+fn attached(
+    ts: &TSpline,
+    ties: &[(usize, Tied<'_>)],
+    layouts: &[TieLayout],
+    orders: &[EdgeOrders],
+    bands: &[Band],
+    pull: Pull,
+) -> Result<AttachedSheet> {
     let token = crate::cancel::current();
     let cancel = token.as_ref();
     cancelled()?;
@@ -697,7 +734,7 @@ pub fn attached_sheet_banded(
     let mut plans = Vec::new();
     for i in 0..work.len() {
         cancelled()?;
-        let plan = plan_of(&ruled, &work, i, cancel);
+        let plan = plan_of(&ruled, &work, i, pull, cancel);
         let w = work.get(i).ok_or(Error::Argument)?;
         plans.push(plan.map_err(|e| explained_err(w, e))?);
     }
@@ -1097,13 +1134,13 @@ fn side_refusal(side: Side, cause: Cause) -> Error {
     })
 }
 
-/// The refusal of a side whose free row runs along the edge at a smooth vertex ([`ROW_ALONG`]).
+/// The refusal of a side whose free row runs along the edge ([`ROW_ALONG`]).
 fn row_along(side: Side) -> &'static str {
     match side {
-        Side::S0 => "side S0: where two of its edges meet smoothly, the sheet's points beside the side run along the edge instead of away from it. Tip: move those points off the edge, into the sheet",
-        Side::S1 => "side S1: where two of its edges meet smoothly, the sheet's points beside the side run along the edge instead of away from it. Tip: move those points off the edge, into the sheet",
-        Side::T0 => "side T0: where two of its edges meet smoothly, the sheet's points beside the side run along the edge instead of away from it. Tip: move those points off the edge, into the sheet",
-        Side::T1 => "side T1: where two of its edges meet smoothly, the sheet's points beside the side run along the edge instead of away from it. Tip: move those points off the edge, into the sheet",
+        Side::S0 => "side S0: the sheet's points beside the side run along the edge at a place, instead of away from it. Tip: move those points off the edge, into the sheet",
+        Side::S1 => "side S1: the sheet's points beside the side run along the edge at a place, instead of away from it. Tip: move those points off the edge, into the sheet",
+        Side::T0 => "side T0: the sheet's points beside the side run along the edge at a place, instead of away from it. Tip: move those points off the edge, into the sheet",
+        Side::T1 => "side T1: the sheet's points beside the side run along the edge at a place, instead of away from it. Tip: move those points off the edge, into the sheet",
     }
 }
 
@@ -1602,7 +1639,7 @@ fn record_curve(
 }
 
 /// A pcurve as a 2D kernel spline (`x` = u, `y` = v).
-fn pcurve_curve(c: &Curve2) -> Result<NurbsCurve> {
+pub(crate) fn pcurve_curve(c: &Curve2) -> Result<NurbsCurve> {
     let (knots, pts): (&Vec<f64>, Vec<CPoint>) = match c {
         Curve2::Spline { knots, points } => (
             knots,
@@ -1627,7 +1664,10 @@ fn pcurve_curve(c: &Curve2) -> Result<NurbsCurve> {
 }
 
 /// The uses of `edge`: each one's face and oriented edge.
-fn edge_uses<'b>(target: &'b Brep, edge: &Edge) -> Result<Vec<(usize, &'b OrientedEdge)>> {
+pub(crate) fn edge_uses<'b>(
+    target: &'b Brep,
+    edge: &Edge,
+) -> Result<Vec<(usize, &'b OrientedEdge)>> {
     let mut out = Vec::new();
     for u in &edge.uses {
         let face = index(u.face)?;
@@ -2242,7 +2282,7 @@ fn breakpoints(ts: &TSpline, work: &[SideWork], i: usize) -> Result<Vec<f64>> {
 
 /// The direction into `face` across the pcurve `pc` at `t` (its loop running along the edge
 /// when `forward`): the face lies left of its loop in its (u, v).
-fn into_face(face: &Face, pc: &NurbsCurve, forward: bool, t: f64) -> Result<Vec3> {
+pub(crate) fn into_face(face: &Face, pc: &NurbsCurve, forward: bool, t: f64) -> Result<Vec3> {
     let (_, hi) = pc.param_bounds();
     let span = if t >= hi { Span::Right } else { Span::Left };
     let d = pc.derivs(t, span, 1).map_err(status)?;
@@ -2925,6 +2965,7 @@ fn plan_of(
     ts: &TSpline,
     work: &[SideWork],
     i: usize,
+    pull: Pull,
     cancel: Option<&CancelToken>,
 ) -> Result<SidePlan> {
     let w = work.get(i).ok_or(Error::Argument)?;
@@ -3012,7 +3053,34 @@ fn plan_of(
         (true, true) => closed_side_plan_orders(&input, &orders, cancel),
         (false, true) => side_plan_orders(&input, &orders, cancel),
     };
-    planned.map_err(|e| side_error(w, e))
+    let mut plan = planned.map_err(|e| side_error(w, e))?;
+    if pull == Pull::AtVertices || w.order == 0 {
+        return Ok(plan);
+    }
+    // the free row all along the side, at each place that of the piece there; the cage's own
+    // refusal is kept past the kernel's call
+    let mut refusal: Option<Error> = None;
+    let mut row = |u: f64| {
+        let at = orders
+            .iter()
+            .zip(w.breaks.windows(2))
+            .filter(|(_, b)| matches!(b, [lo, hi] if *lo <= u && u <= *hi))
+            .map(|(&o, _)| o)
+            .max()
+            .unwrap_or(w.order);
+        ts.free_direction_on(w.run.chart, w.side, free_order(w.band, at.max(1)), u)
+            .map(Vec3::from)
+            .map_err(|e| {
+                refusal = Some(cage(&e));
+                SolidError::invalid_input(OP, "no free row at a place of the side")
+            })
+    };
+    let followed = plan.follow(&grid, &mut row);
+    if let Some(e) = refusal {
+        return Err(e);
+    }
+    followed.map_err(|e| side_error(w, e))?;
+    Ok(plan)
 }
 
 /// Step 4's corners: each sheet corner of two attached sides solved from the plan of the side
