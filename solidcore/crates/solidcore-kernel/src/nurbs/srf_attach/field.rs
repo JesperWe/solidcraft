@@ -241,8 +241,30 @@ pub fn station(
     let [pp, qq] = c2;
     let (a, b) = (p * r1, q * r1);
     let second = [pp * r1 * r1 + p * r2, qq * r1 * r1 + q * r2];
-    let [d0, d1] = turn([a, b], forward);
-    let [e0, e1] = turn(second, forward);
+    // the turn on the face itself, not in its parameters: `N_u` square to the edge and as long as
+    // `E'`, however the face's two parameters are scaled (a cone's angle and height)
+    let along = [suu * a + suv * b, suv * a + svv * b];
+    let [e, f, g] = [su.dot(su), su.dot(sv), sv.dot(sv)];
+    let [de, df, dg] = [
+        2.0 * su.dot(along[0]),
+        su.dot(along[1]) + sv.dot(along[0]),
+        2.0 * sv.dot(along[1]),
+    ];
+    let area = (e * g - f * f).max(0.0).sqrt();
+    let turned = [e * a + f * b, f * a + g * b];
+    let turned1 = [
+        de * a + df * b + e * second[0] + f * second[1],
+        df * a + dg * b + f * second[0] + g * second[1],
+    ];
+    let ([d0, d1], [e0, e1]) = if area > 0.0 {
+        let area1 = (de * g + e * dg - 2.0 * f * df) / (2.0 * area);
+        // `turn` of `(g-side, e-side)`: `(-(F a + G b), E a + F b) / area`
+        let d = turn([turned[0] / area, turned[1] / area], forward);
+        let q = [0, 1].map(|i| (turned1[i] - turned[i] * area1 / area) / area);
+        (d, turn(q, forward))
+    } else {
+        (turn([a, b], forward), turn(second, forward))
+    };
     Station {
         param,
         n_u: su * d0 + sv * d1,
