@@ -448,7 +448,8 @@ pub enum TRowCut {
 }
 
 /// The spans per region side a Fill takes ([`TFill::spans`]): the kernel may raise them where its
-/// layout needs more (an O-grid or a lens takes 3 for a cubic).
+/// layout needs more (an O-grid or a lens takes 3 for a cubic, and a layout with star points 4 where
+/// an edge asks G1).
 pub const FILL_SPANS: std::ops::RangeInclusive<usize> = 2..=16;
 
 /// An opening to fill ([`TSplines::tspline_fill`]): the closed

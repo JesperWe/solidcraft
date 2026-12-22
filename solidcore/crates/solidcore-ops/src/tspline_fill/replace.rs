@@ -74,8 +74,8 @@ use solidcore_record::Vec3 as PlainVec3;
 
 use super::join::{sewn_replaced, FillBody, RimLoops};
 use super::{
-    banded_sheet, cage_err, cancelled, declined, laid_out_on, partials_on, pass_one, pass_two,
-    place_param, pole_at, rim_jets, rule_of, ruled_on, same_atlas, seated, uv_on, FillRim,
+    cage_err, cancelled, declined, laid_out_on, partials_on, pass_one, pass_two, place_param,
+    pole_at, rim_jets, rule_of, ruled_on, same_atlas, seated, side_sheet, uv_on, FillRim,
     FillStart, Filled, Laid, Link, ON_CAGE,
 };
 use crate::body::Body;
@@ -470,11 +470,11 @@ pub fn replace_on(rf: &ReplaceFace<'_>, cage: Option<&TSpline>) -> Result<Replac
     let (used, sheet) = {
         if let Some(given) = cage {
             same_atlas(&laid.cage, &laid.sides, given)?;
-            let sheet = banded_sheet(given, &laid.record, &laid.sides)?;
+            let sheet = side_sheet(given, &laid.record, &laid.sides)?;
             (given.clone(), sheet)
         } else {
             let (fit, _) = fitted(&laid, (start.clone(), roles.clone()), &psi, &query, rf.face)?;
-            let sheet = banded_sheet(&fit, &laid.record, &laid.sides)?;
+            let sheet = side_sheet(&fit, &laid.record, &laid.sides)?;
             (fit, sheet)
         }
     };

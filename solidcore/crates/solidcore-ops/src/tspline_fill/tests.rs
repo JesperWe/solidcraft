@@ -566,9 +566,8 @@ fn sheet_boundary(made: &FillBody, tolerance: f64) -> usize {
 /// finite start point per cage point, and `start + (absolute − start)` gives each absolute point
 /// back within the two roundings of that sum: with `d = fl(x − s)`, `fl(s + d) − x` is at most
 /// `u|x − s| + u(|x| + u|x − s|) ≤ 2u(|x − s| + |x|)`, `u` the unit roundoff. Shaped and edited
-/// at G0 and at G1, where each side has a thin band: its lines lie
-/// on the cage the sheet is built from (`banded`, more points) and never on the cage saved (the
-/// cage given, point for point).
+/// at G0 and at G1, every side Spread at both: the sheet is built from the cage saved, whose grid
+/// is the cage given's.
 #[test]
 fn a_lid_on_a_pocket_rim_fills_the_pocket_solid() {
     crate::test_corpus::rig_fixes();
@@ -666,8 +665,7 @@ fn a_lid_on_a_pocket_rim_fills_the_pocket_solid() {
         (flat - 32000.0).abs() <= 1e-6 * 32000.0,
         "the G1 lid's box: {flat}"
     );
-    // shaped: a free point lifted, filled on with Join; at G0, and at G1 with each side's thin
-    // band (its lines on the sheet's cage, never on the cage saved or given)
+    // shaped: a free point lifted, filled on with Join, at G0 and at G1, each side Spread
     for order in [0, 1] {
         let shaped = FillRim {
             spans: 4,
@@ -687,17 +685,19 @@ fn a_lid_on_a_pocket_rim_fills_the_pocket_solid() {
         let bumped = fill_on(&shaped, true, Some(&lifted)).unwrap();
         assert!(bumped.closed);
         bumped.body.check_solid().unwrap();
-        let banded = bumped.filled.sheet.seams.iter().all(|s| s.band.is_some());
-        assert_eq!(banded, order == 1, "G{order}: a thin band at Tangent only");
+        let sheet = &bumped.filled.sheet;
+        assert!(
+            sheet.seams.iter().all(|s| s.band.is_none()),
+            "G{order}: a fill's sides are Spread"
+        );
         assert_eq!(
-            bumped.filled.sheet.cage.points().len(),
+            sheet.cage.points().len(),
             lifted.points().len(),
             "G{order}: the cage saved is the one given"
         );
         assert_eq!(
-            bumped.filled.sheet.banded.points().len() > lifted.points().len(),
-            order == 1,
-            "G{order}: the sheet's cage holds the band's lines"
+            sheet.banded, sheet.cage,
+            "G{order}: the sheet is built from the cage saved"
         );
         let bulged = bumped.body.volume(1e-9).unwrap();
         assert!(
@@ -1035,11 +1035,10 @@ fn a_start_reads_the_grid_and_not_the_shape() {
 /// The fill of `chain`'s rim on `sheet` at order `from`, its cage `cage`, shaped (its middle free
 /// point moved 1 along y) and then met at order `to` as the app changes it: the cage closed under
 /// the new orders' rule, the start solved on it, each free point kept, filled on again. The cage
-/// keeps the spans it was laid out with, though a new fill at `to` would take others (G1 at 4 clear
-/// of the star points, G2 at 3): the rule adds no point and splits no star point's rings, each free
+/// keeps the spans it was laid out with, though a new fill at `to` would take others (G1 at 4, G2
+/// at 3): the rule adds no point and splits no star point's rings, each free
 /// point is where it was to the bit (`fill_on` never moves one), and every seam meets the face
-/// within the angle floor. A G2 fill's stars stand too near its rim for a thin band, so taken to G1
-/// it is Spread, as the G1 fill taken to G2 is.
+/// within the angle floor, its side Spread.
 fn changes_order(
     name: &str,
     sheet: &Body,
@@ -1120,12 +1119,9 @@ fn changes_order(
 /// Before the sampled field's stations sat at their knots' Greville abscissae, the first window
 /// at G1 met the cylinder at 13.2° (the field rang near the rim's one vertex).
 ///
-/// **The band**: at G1 every side has a thin band of half its
-/// first cell, reported with a width from the side to its inner edge and a tightest radius, and
-/// the spans are 4 so the stars stand clear of its lines (the module notes, step 4); at G2 the
-/// side is Spread, no band, the spans the ring rule's 3. With the band the windows stand out
-/// within 0.023 of their sagittas, as before it. Each fill is then shaped and met at the other
-/// order ([`changes_order`]).
+/// **The grid and the reach**: the spans are 4 at G1 (`TANGENT_STAR_SPANS`) and the ring rule's 3
+/// at G2, and every side is Spread at both orders (no band reported). Each fill is then shaped and
+/// met at the other order ([`changes_order`]).
 #[test]
 fn fills_of_windows_in_curved_faces_continue_the_faces() {
     crate::test_corpus::rig_fixes();
@@ -1145,7 +1141,7 @@ fn fills_of_windows_in_curved_faces_continue_the_faces() {
             assert_eq!(
                 made.filled.start.plan.spans,
                 if order == 1 { 4 } else { 3 },
-                "{name} G{order}: the stars clear of a thin band, or the ring rule's least"
+                "{name} G{order}: a Tangent fill's least beside star points, or the ring rule's"
             );
             for seam in &made.filled.sheet.seams {
                 assert!(
@@ -1153,16 +1149,7 @@ fn fills_of_windows_in_curved_faces_continue_the_faces() {
                     "{name} G{order}: the fill meets the face at {}°",
                     seam.angle.to_degrees()
                 );
-                match (order, &seam.band) {
-                    (1, Some(band)) => {
-                        assert_eq!(band.fraction, FILL_BAND, "{name}");
-                        let [least, most] = band.width;
-                        assert!(0.0 < least && least <= most, "{name}: {band:?}");
-                        assert!(band.radius.is_some_and(|r| r > 0.0), "{name}: {band:?}");
-                    }
-                    (2, None) => {}
-                    (_, b) => panic!("{name} G{order}: band {b:?}"),
-                }
+                assert!(seam.band.is_none(), "{name} G{order}: band {:?}", seam.band);
             }
             let mut farthest = 0.0f64;
             for f in &made.filled.sheet.faces {
@@ -1362,7 +1349,7 @@ fn cornered_window(r: f64) -> (Body, Vec<(usize, bool)>) {
 
 /// Splits of a shaped Tangent fill keep its free points and its shape: the four-cornered
 /// [`cornered_window`] filled at G1 with Join on at 3 spans, one chart, at two sizes. Each side
-/// attaches thin at G1, so it locks only its frame and edge rows; pass 2's G2 rows
+/// attaches at G1, so it locks only its frame and edge rows; pass 2's G2 rows
 /// (`start_pass_two`) only seed the start, and the start's free points must be the attachment's. A
 /// start that takes the G2 rows' locks (the first inner rows too) holds every column of the cage
 /// once each side has its own first inner column (here at 3 spans): a rebase then finds no free
@@ -1375,8 +1362,14 @@ fn cornered_window(r: f64) -> (Body, Vec<(usize, bool)>) {
 /// step the free points are the attachment's, and there are some. Each free point comes back
 /// within the two roundings of that sum (`2u(|x − s| + |x|)`, as
 /// [`a_lid_on_a_pocket_rim_fills_the_pocket_solid`] derives it). The splits:
-/// - the corner square split lengthwise, after which a build again of the saved cage gives it back
-///   within the same bound (the locked rows a fit of the same free points), and unshaped, the
+/// - the corner square split lengthwise, after which a build again of the saved cage gives it
+///   back: its free points within the same bound, and its held points, which at Tangent are fitted
+///   to pulls read from the free ones, within what that moves them. A free point comes back within
+///   `4u · 7 r` (every coordinate at most `7 r`, the start's too), and the fit passes a move on
+///   multiplied by its own size: cubic interpolation along the side, the frame row's extrapolation
+///   across it and the corners' solves, each a small number, a thousand together at the very most.
+///   So by at most `1000 · 4u · 7 r < 4·10⁻¹² r`; `10⁻⁹ r` is asserted. A row that crept from build
+///   to build, or was read from the held points themselves, moves by far more. And unshaped, the
 ///   fill still continues the face: no sampled point farther from the axis than `r + s/10`, `s =
 ///   4 r / 5` the window's depth below the face's top across its corners, as
 ///   [`fills_of_windows_in_curved_faces_continue_the_faces`] bounds it;
@@ -1517,10 +1510,20 @@ fn splits_keep_a_shaped_fill(radius: f64) {
         );
         let once = again.filled.sheet.cage;
         let (twice, _) = rebuilt(&once);
-        for (a, b) in once.points().iter().zip(twice.filled.sheet.cage.points()) {
+        let (_, once_roles) = fill_start_on(&r, &once).unwrap();
+        for ((a, b), role) in once
+            .points()
+            .iter()
+            .zip(twice.filled.sheet.cage.points())
+            .zip(&once_roles)
+        {
             for (x, z) in [(a.x, b.x), (a.y, b.y), (a.z, b.z)] {
                 assert!(
-                    kept(x, x, z),
+                    if *role == Role::Free {
+                        kept(x, x, z)
+                    } else {
+                        (z - x).abs() <= 1e-9 * radius
+                    },
                     "shaped {shaped}: built again, {a:?} became {b:?}"
                 );
             }

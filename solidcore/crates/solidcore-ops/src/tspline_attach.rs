@@ -194,7 +194,7 @@
 //! `strip::least_radius`). Nothing refuses a tight band (no floor: how tight is too tight depends
 //! on the wall asked for later); the
 //! radius tells how far the sheet may be thickened there. A sheet whose sides are all Spread is
-//! built call for call as before. Fill and Replace keep Spread for now.
+//! built call for call as before. Fill and Replace attach every side Spread, at every order.
 //!
 //! Not upstream. Deviations: none (no upstream counterpart). A rational pcurve is not read as
 //! an iso line (its edge is then classified by its surface kind). A converted conic's spline
