@@ -30,9 +30,13 @@
 //!    the two edges' tangents and the rim's vector area (`rim_turn::loop_area`), a hole's vertices
 //!    too (its turn is the opening's there). Both against Fill's corner band (135°); a hole's
 //!    vertex is also a corner where the hole's own outline turns by less (`rim_turn::hole_corner`:
-//!    a hexagonal island's corners, where the opening turns 240°). A cusp, a slit or a fold (the
-//!    rim passing from one face to another across an edge of the body, where its unfolded angle
-//!    is not measured yet) is refused naming the vertex. A class given for a corner or a
+//!    a hexagonal island's corners, where the opening turns 240°). At a fold (the rim passing from
+//!    one face to another across an edge of the body) the turn is what the faces round the vertex
+//!    leave of a whole turn (`rim_turn::unfolded_turn`), read where they are one fan between the
+//!    rim's two edges (`fan_at`: a sheet, whose rim edges have one face each), and the vertex's
+//!    bisector is the fold's (`rim_turn::fold_bisector`). On a solid the rim's edges have faces on
+//!    both sides of it, two fans, and nothing says which the opening continues: refused. A cusp, a
+//!    slit or such a fold is refused naming the vertex. A class given for a corner or a
 //!    straight point ([`FillRim::marks`], [`FillRim::classes`]) is taken as given, but for a
 //!    corner given where the opening does not turn (θ ≥ 180°: the rim runs on smoothly, or turns
 //!    back into the opening), which is a **turn of the grid** ("the grid turns here":
@@ -140,7 +144,7 @@
 //!
 //! Every step polls the current cancel token ([`crate::cancel`]).
 //!
-//! Not upstream. Deviations: a fold is refused even with a class given (above). Loops the nesting
+//! Not upstream. Deviations: a fold on a solid is refused even with a class given (above). Loops the nesting
 //! cannot place are refused with a tip rather than taken as picked: a wrong layout is worse than a
 //! clear refusal. A loop with one
 //! corner (the corner ring) is refused when it is laid out, with a tip (add
@@ -159,8 +163,8 @@ use solidcore::nurbs::srf_attach::loops::kink_bisector;
 use solidcore::query::face_chart::natural_normal;
 use solidcore::query::loop_nesting::{loop_nesting, opening_seams, Nesting, SeamPick};
 use solidcore::query::rim_turn::{
-    along_loop, hole_corner, loop_area, rim_turn, rim_turn_on_face, speed_across, RimTurn,
-    CORNER_BAND_DEG,
+    along_loop, fold_bisector, hole_corner, loop_area, rim_turn, rim_turn_on_face, speed_across,
+    unfolded_turn, FaceCorner, RimTurn, CORNER_BAND_DEG,
 };
 use solidcore::Vec3;
 use solidcore_nurbs::layout::{
@@ -404,23 +408,8 @@ fn read_loop(record: &Brep, chain: &[(usize, bool)]) -> Result<Vec<Link>> {
     for &(e, along) in chain {
         let edge = record.edges.get(e).ok_or(Error::Argument)?;
         let [v0, v1] = edge.vertices;
-        let (start, end) = if along { (v0, v1) } else { (v1, v0) };
-        ends.push((start, end));
-        let (curve, conic) = edge_curve(record, edge).map_err(|e| match e {
-            Error::Unsupported(_) => declined(
-                "a rim edge lies on a traced intersection curve, which has no exact form to fill to: pick edges with an exact curve".into(),
-            ),
-            other => other,
-        })?;
-        let (a, b) = curve.param_bounds();
-        links.push(Link {
-            edge: e,
-            along,
-            start,
-            curve,
-            conic,
-            range: [a, b],
-        });
+        ends.push(if along { (v0, v1) } else { (v1, v0) });
+        links.push(one_link(record, (e, along))?);
     }
     let k = ends.len();
     for i in 0..k {
@@ -432,6 +421,27 @@ fn read_loop(record: &Brep, chain: &[(usize, bool)]) -> Result<Vec<Link>> {
         }
     }
     Ok(links)
+}
+
+/// Record edge `e` walked along it or not, as a link.
+fn one_link(record: &Brep, (e, along): (usize, bool)) -> Result<Link> {
+    let edge = record.edges.get(e).ok_or(Error::Argument)?;
+    let [v0, v1] = edge.vertices;
+    let (curve, conic) = edge_curve(record, edge).map_err(|e| match e {
+        Error::Unsupported(_) => declined(
+            "a rim edge lies on a traced intersection curve, which has no exact form to fill to: pick edges with an exact curve".into(),
+        ),
+        other => other,
+    })?;
+    let (a, b) = curve.param_bounds();
+    Ok(Link {
+        edge: e,
+        along,
+        start: if along { v0 } else { v1 },
+        curve,
+        conic,
+        range: [a, b],
+    })
 }
 
 /// The record vertex a link starts at, for refusals.
@@ -485,6 +495,119 @@ fn on_face(
         return Ok(None);
     };
     partials_on(record, f, after, start_param(after)).map(Some)
+}
+
+/// A fan of faces round a rim's vertex ([`fan_at`]): each face's corner there, and the normals of the
+/// first and the last, turned so the opening is on the rim's left.
+struct Fan {
+    corners: Vec<FaceCorner>,
+    normals: [Vec3; 2],
+}
+
+/// The faces round the vertex between the rim's links `before` and `after`, from the one's face over
+/// the edges they share to the other's (module notes, step 2). `None` where they are not one fan: a
+/// rim edge with more faces than one, an edge between them with other than two, a face that comes to
+/// the vertex twice, a closed edge there, or a face with no normal at it.
+fn fan_at(record: &Brep, before: &Link, after: &Link) -> Result<Option<Fan>> {
+    let faces_of = |e: usize| -> Vec<u32> {
+        record
+            .edges
+            .get(e)
+            .map(|x| x.uses.iter().map(|u| u.face).collect())
+            .unwrap_or_default()
+    };
+    let (&[first], &[last]) = (
+        faces_of(before.edge).as_slice(),
+        faces_of(after.edge).as_slice(),
+    ) else {
+        return Ok(None);
+    };
+    let at = after.start;
+    let (mut f, mut from) = (first, before.edge);
+    let mut corners: Vec<FaceCorner> = Vec::new();
+    let mut seen = BTreeSet::new();
+    let mut ends: [Option<Vec3>; 2] = [None, None];
+    loop {
+        cancelled()?;
+        if !seen.insert(f) {
+            return Ok(None);
+        }
+        let Some((into, out)) = corner_uses(record, f, at) else {
+            return Ok(None);
+        };
+        let to = if into.0 == from {
+            out.0
+        } else if out.0 == from {
+            into.0
+        } else {
+            return Ok(None);
+        };
+        // an edge with no exact form tells no tangent here
+        let (Ok(l_in), Ok(l_out)) = (one_link(record, into), one_link(record, out)) else {
+            return Ok(None);
+        };
+        let (su, sv) = partials_on(record, f, &l_out, start_param(&l_out))?;
+        let Some(normal) = natural_normal(su, sv) else {
+            return Ok(None);
+        };
+        corners.push(FaceCorner {
+            t_in: l_in.tangent(1.0)?,
+            t_out: l_out.tangent(0.0)?,
+            normal,
+        });
+        // the opening lies across the rim's edge from the face: on the rim's left about the face's
+        // normal where the face's loop runs against the rim there, else about its opposite
+        for (rim, end) in [(before, 0), (after, 1)] {
+            let used = [into, out].into_iter().find(|u| u.0 == rim.edge);
+            if let (Some((_, forward)), Some(slot)) = (used, ends.get_mut(end)) {
+                *slot = Some(if forward == rim.along {
+                    -normal
+                } else {
+                    normal
+                });
+            }
+        }
+        if to == after.edge {
+            break;
+        }
+        let next: Vec<u32> = faces_of(to);
+        let &[a, b] = next.as_slice() else {
+            return Ok(None);
+        };
+        f = if a == f { b } else { a };
+        from = to;
+    }
+    Ok(match ends {
+        [Some(a), Some(b)] if f == last => Some(Fan {
+            corners,
+            normals: [a, b],
+        }),
+        _ => None,
+    })
+}
+
+/// The two uses face `f`'s loops have at vertex `at`, the one coming in and the one going out, each
+/// its edge and whether the loop runs along it; `None` where `f` comes to `at` other than once.
+fn corner_uses(record: &Brep, f: u32, at: u32) -> Option<((usize, bool), (usize, bool))> {
+    let mut found = None;
+    for l in &record.faces.get(f as usize)?.loops {
+        let Loop::Edges { edges } = l else { continue };
+        for (i, u) in edges.iter().enumerate() {
+            let next = edges.get(wrap(i, 1, edges.len()))?;
+            let [v0, v1] = record.edges.get(u.edge as usize)?.vertices;
+            if (if u.forward { v1 } else { v0 }) != at {
+                continue;
+            }
+            if found.is_some() || edges.len() < 2 {
+                return None;
+            }
+            found = Some((
+                (u.edge as usize, u.forward),
+                (next.edge as usize, next.forward),
+            ));
+        }
+    }
+    found
 }
 
 /// The record's parameter where link `l` starts along the loop: an end of its interval.
@@ -928,6 +1051,8 @@ fn laid_out_on(rim: &FillRim<'_>, face: Option<u32>, given: Option<&TSpline>) ->
         Some((*t_end.get(before)?, *t_start.get(k)?))
     };
     let mut vertices = Vec::new();
+    // each vertex where the rim passes over edges of the body, with the opening's bisector there
+    let mut folds: Vec<(usize, Vec3)> = Vec::new();
     for (k, l) in links.iter().enumerate() {
         cancelled()?;
         let (t_in, t_out) = tangents(k).ok_or(Error::Argument)?;
@@ -949,6 +1074,23 @@ fn laid_out_on(rim: &FillRim<'_>, face: Option<u32>, given: Option<&TSpline>) ->
             (None, None) => rim_turn(t_in, t_out, area, CORNER_BAND_DEG),
         }
         .map_err(status)?;
+        let turn = match (turn, face) {
+            (RimTurn::Fold { .. }, None) => match fan_at(&record, before, l)? {
+                Some(fan) => {
+                    let read = unfolded_turn(t_in, t_out, &fan.corners, CORNER_BAND_DEG)
+                        .map_err(status)?;
+                    match (read, fold_bisector(t_in, t_out, fan.normals)) {
+                        (Some(read), Some(b)) => {
+                            folds.push((k, b));
+                            read
+                        }
+                        _ => turn,
+                    }
+                }
+                None => turn,
+            },
+            _ => turn,
+        };
         let given = rim.classes.iter().find(|c| c.0 == k).map(|c| c.1);
         let (class, theta) = match (turn, given) {
             (RimTurn::Pinched { reflex, .. }, _) => {
@@ -969,7 +1111,7 @@ fn laid_out_on(rim: &FillRim<'_>, face: Option<u32>, given: Option<&TSpline>) ->
             }
             (RimTurn::Fold { .. }, _) => {
                 return Err(declined(format!(
-                    "at {at:?} the rim passes from one face of the body to another across an edge of the body, where Fill does not measure its turn yet: split the rim's edges so a corner of the opening lies on one face, or fill the opening in two parts"
+                    "at {at:?} the rim passes from one face of the body to another across an edge of the body, and the faces there do not tell Fill how it turns: fill the opening on a sheet of those faces (copy them with Offset Surface at 0), split the rim's edges so a corner of the opening lies on one face, or fill the opening in two parts"
                 )))
             }
             (RimTurn::Corner { theta }, g) => (g.unwrap_or(Class::Corner), theta),
@@ -1131,6 +1273,9 @@ fn laid_out_on(rim: &FillRim<'_>, face: Option<u32>, given: Option<&TSpline>) ->
     let cage = plan.cage(&places).map_err(|e| cage_err(&e))?;
     // 5. the ties
     let bisector_at = |pos: LoopPos| -> Result<Vec3> {
+        if let (0.0, Some(&(_, b))) = (pos.at, folds.iter().find(|x| x.0 == pos.edge)) {
+            return Ok(b);
+        }
         let l = links.get(pos.edge).ok_or(Error::Argument)?;
         let (t_in, t_out) = if pos.at == 0.0 {
             tangents(pos.edge).ok_or(Error::Argument)?

@@ -46,8 +46,8 @@
 //!   readings are straight, so its class does not depend on the snap;
 //! - **fold**: the corner plane nearly contains `A`, the angle between `A` and that plane below the
 //!   fold band [`FOLD_BAND_DEG`] (`|Â · n̂_c| < sin 30° = 1/2`), or `A = 0`: the rim folds over a
-//!   crease, and `θ` is the unfolded material angle, which this query does not
-//!   measure: refused by the caller, naming the vertex. [`rim_turn_on_face`] never reports one;
+//!   crease, and `θ` is the unfolded angle, which the caller asks [`unfolded_turn`] for where it
+//!   has the faces round the vertex. [`rim_turn_on_face`] never reports one;
 //! - **ordinary**: convex when `A · (t_− × t_+) > 0`, `θ = φ`; reflex otherwise, `θ = 360° − φ`.
 //!   A corner when `θ` is below the caller's corner band ([`CORNER_BAND_DEG`] for Fill), else
 //!   straight; a straight point whose two region corners `θ/2` would lie within [`ANG_TOL_DEG`] of
@@ -70,8 +70,27 @@
 //! each corner's normal, which the fold band alone would read as folds. The fold band decides only
 //! where the two edges share no face: the rim passes from one face of the body to another there.
 //!
-//! Deviations: no upstream counterpart. The unfolded material angle at a fold is not measured
-//! yet: a fold is reported, and Fill refuses it, naming the vertex.
+//! # Over an edge of the body
+//!
+//! [`unfolded_turn`]: at a fold the rim passes from one face to another over an edge of the body, and
+//! the opening's own angle there is what the faces leave of a whole turn: with the faces round the
+//! vertex from the incoming rim edge to the outgoing one, each with its corner `θ_f` in its own
+//! tangent plane, `θ = 360° − Σ θ_f`. It is the turn read on the faces laid flat one after another
+//! round the vertex (their corners keep their angles when they are turned about the edges between
+//! them). Where the faces run on smoothly into each other they share one tangent plane, and it is
+//! [`rim_turn_on_face`]'s turn there; a rim straight across a crease has `180°` whatever the
+//! crease's angle. Within [`ANG_TOL_DEG`] of 180° it is exactly 180°, as a smooth point is. A corner
+//! (`θ` below the band) must be one in space too, `φ` below the band: a corner face whose sides
+//! leave it nearly straight on is flat. No answer where a face's own corner is pinched, or where the
+//! faces leave no angle.
+//!
+//! [`fold_bisector`]: the direction that halves it, into the opening: the bisector of the two
+//! tangents ([`kink_bisector`]) in the plane that lies evenly between the two faces the rim's edges
+//! bound, square to the sum of their unit normals, each turned so the opening is on the rim's left.
+//! On smooth faces that is their tangent plane; for a rim straight across a crease it is the crease's
+//! direction. None where the two faces fold back on each other.
+//!
+//! Deviations: no upstream counterpart.
 
 use crate::error::{Result, SolidError};
 use crate::eval::query::bezier_spans;
@@ -79,7 +98,7 @@ use crate::geom::tol::ANG_TOL_DEG;
 use crate::math::Vec3;
 use crate::nurbs::crv_basic::Curve;
 use crate::nurbs::knots::Side;
-use crate::nurbs::srf_attach::loops::runs_on;
+use crate::nurbs::srf_attach::loops::{kink_bisector, runs_on};
 use crate::query::edge_turn::angle_between_deg;
 use crate::query::loop_nesting::hom;
 use crate::query::tangent_edge::{bernstein_roots, MAX_DEPTH, MAX_SUBDIVISIONS};
@@ -137,8 +156,8 @@ pub enum RimTurn {
         /// The turn.
         theta: f64,
     },
-    /// The rim folds over a crease (module notes): its turn is the unfolded material angle, not
-    /// measured here. `φ` in degrees.
+    /// The rim folds over a crease (module notes): its turn is the unfolded angle
+    /// ([`unfolded_turn`]). `φ` in degrees.
     Fold {
         /// The angle between `−t_−` and `t_+`.
         phi: f64,
@@ -226,6 +245,74 @@ pub fn rim_turn_on_face(
     let n = if side > 0.0 { n } else { -n };
     let flat = |t: Vec3| t - n * t.dot(n);
     rim_turn(flat(t_in), flat(t_out), n, corner_band)
+}
+
+/// One face's corner at a rim vertex: the tangents of the two edges its loop has there, along the
+/// loop, and the unit normal the loop runs round.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FaceCorner {
+    /// The tangent the loop comes in with.
+    pub t_in: Vec3,
+    /// The tangent it goes out with.
+    pub t_out: Vec3,
+    /// The face's normal, the face on the loop's left about it.
+    pub normal: Vec3,
+}
+
+/// The turn of a rim at a vertex where it passes over edges of the body (module notes, Over an edge
+/// of the body): `t_in` and `t_out` the rim's tangents, `faces` the corners of the faces round the
+/// vertex from the incoming rim edge to the outgoing one. `None` where they do not give it.
+///
+/// # Errors
+/// As [`rim_turn`].
+pub fn unfolded_turn(
+    t_in: Vec3,
+    t_out: Vec3,
+    faces: &[FaceCorner],
+    corner_band: f64,
+) -> Result<Option<RimTurn>> {
+    let mut left = 360.0;
+    for f in faces {
+        let flat = |t: Vec3| t - f.normal * t.dot(f.normal);
+        left -= match rim_turn(flat(f.t_in), flat(f.t_out), f.normal, corner_band)? {
+            RimTurn::Corner { theta } | RimTurn::Straight { theta } => theta,
+            RimTurn::Pinched { .. } | RimTurn::Slit { .. } | RimTurn::Fold { .. } => {
+                return Ok(None)
+            }
+        };
+    }
+    if faces.is_empty() || left.is_nan() || left < ANG_TOL_DEG {
+        return Ok(None);
+    }
+    let theta = if (left - 180.0).abs() < ANG_TOL_DEG {
+        180.0
+    } else {
+        left
+    };
+    Ok(Some(
+        if theta < corner_band && angle_between_deg(-t_in, t_out) < corner_band {
+            RimTurn::Corner { theta }
+        } else if theta > 360.0 - 2.0 * ANG_TOL_DEG {
+            RimTurn::Slit { theta }
+        } else {
+            RimTurn::Straight { theta }
+        },
+    ))
+}
+
+/// The bisector of the opening at a vertex where the rim passes over edges of the body (module
+/// notes, Over an edge of the body): `t_in` and `t_out` the rim's tangents, `normals` the unit normals
+/// of the faces its two edges bound, the opening on the rim's left about each. `None` where the two
+/// faces fold back on each other, or leave the tangents no direction between them.
+#[must_use]
+pub fn fold_bisector(t_in: Vec3, t_out: Vec3, normals: [Vec3; 2]) -> Option<Vec3> {
+    let [a, b] = normals;
+    let (l, n) = (a + b).length_and_unit()?;
+    if l.is_nan() || l <= ANG_TOL_DEG.to_radians() {
+        return None;
+    }
+    let flat = |t: Vec3| t - n * t.dot(n);
+    kink_bisector(flat(t_in), flat(t_out), n).ok()
 }
 
 /// Whether a hole's vertex of turn `theta` about the opening (degrees, [`rim_turn`]'s `θ`) is a
@@ -354,6 +441,7 @@ pub fn loop_area(curves: &[(&Curve, bool)]) -> Result<Vec3> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::math::det;
     use crate::nurbs::math::CPoint;
 
     /// The speed across (module notes): a circle of radius 2 as two rational half circles, left
@@ -424,5 +512,65 @@ mod tests {
             rim_turn(x, y, z, CORNER_BAND_DEG).unwrap(),
             RimTurn::Corner { theta: 90.0 }
         );
+    }
+
+    /// A rim over the edge between two faces (module notes, Over an edge of the body). The edge runs
+    /// along x, the rim comes to it on the face `z = 0` at the angle `a` to it and leaves on the face
+    /// turned down by `d` about it at the angle `b`, the opening towards `+x`. Laid flat, the faces
+    /// leave `360° − (180° − a) − (180° − b) = a + b`, whatever `d` is: at 90° each a straight point
+    /// whose bisector is the edge itself. With `d = 0` the bisector halves the angle in the one
+    /// plane.
+    #[test]
+    fn a_rim_over_an_edge_turns_by_what_the_faces_leave() {
+        let (x, up) = (Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0));
+        for d in [0.0f64, 10.0, 90.0, 150.0] {
+            let (s, c) = det::sin_cos(d.to_radians());
+            // across the edge, down the second face; its normal
+            let (down, side) = (Vec3::new(0.0, -c, -s), Vec3::new(0.0, -s, c));
+            for (a, b) in [(90.0f64, 90.0f64), (60.0, 50.0), (110.0, 130.0)] {
+                let (sa, ca) = det::sin_cos(a.to_radians());
+                let (sb, cb) = det::sin_cos(b.to_radians());
+                // the rim's directions away from the vertex, `a` and `b` from `+x`
+                let back = Vec3::new(ca, sa, 0.0);
+                let on = x * cb + down * sb;
+                // each face lies on the edge's `−x` side of the rim: its loop runs against the rim
+                let faces = [
+                    FaceCorner {
+                        t_in: x,
+                        t_out: back,
+                        normal: up,
+                    },
+                    FaceCorner {
+                        t_in: -on,
+                        t_out: -x,
+                        normal: side,
+                    },
+                ];
+                let turn = unfolded_turn(-back, on, &faces, CORNER_BAND_DEG)
+                    .unwrap()
+                    .unwrap();
+                let theta = match turn {
+                    RimTurn::Corner { theta } => {
+                        assert!(theta < CORNER_BAND_DEG);
+                        theta
+                    }
+                    RimTurn::Straight { theta } => theta,
+                    other => panic!("{other:?}"),
+                };
+                assert!(
+                    (theta - (a + b)).abs() < 1e-12,
+                    "{d}°, {a}° + {b}°: {theta}°"
+                );
+                let half = fold_bisector(-back, on, [up, side]).unwrap();
+                if a == 90.0 {
+                    assert!((half - x).length() < 1e-14, "{d}°: {half:?}");
+                }
+                if d == 0.0 {
+                    let to = angle_between_deg(half, back);
+                    assert!((to - 0.5 * (a + b)).abs() < 1e-12, "{to}°");
+                }
+            }
+        }
+        assert!(fold_bisector(x, up, [up, -up]).is_none());
     }
 }

@@ -1249,6 +1249,104 @@ fn a_long_slot_in_a_tube_fills_without_folding() {
     }
 }
 
+/// The two slopes of a roof as one sheet, each falling by `fall` degrees from the ridge along x, with a
+/// window 12 × 12 across the ridge, seen from above, the whole `k` times as large; and the window's rim:
+/// six edges, a corner on each slope at each end and a vertex on the ridge at each side.
+fn roof_window(fall: f64, k: f64) -> (Body, Vec<(usize, bool)>) {
+    let ridge = 40.0 * k;
+    let (s, c) = det::sin_cos(fall.to_radians());
+    let eaves = ridge - 20.0 * k * s / c;
+    let points = [
+        [-20.0 * k, 0.0],
+        [20.0 * k, 0.0],
+        [20.0 * k, eaves],
+        [0.0, ridge],
+        [-20.0 * k, eaves],
+    ];
+    let at = |[y, z]: [f64; 2]| [-20.0 * k, y, z];
+    let profile: Vec<Profile> = (0..5)
+        .map(|i| Profile::Line {
+            start: at(points[i]),
+            end: at(points[(i + 1) % 5]),
+        })
+        .collect();
+    let house = extrude(
+        &profile,
+        [1.0, 0.0, 0.0],
+        40.0 * k,
+        0.0,
+        DraftCorner::Round,
+        true,
+    )
+    .unwrap();
+    let shaft = make_box([-6.0 * k, -6.0 * k, -k], [12.0 * k, 12.0 * k, 60.0 * k]).unwrap();
+    let cut = boolean(house, shaft, BooleanOp::Subtract).unwrap().unwrap();
+    let (rec, order) = cut.to_record().unwrap();
+    let on_rim = |p: [f64; 3]| p[0].abs() < 7.0 * k && p[1].abs() < 7.0 * k && p[2] > k;
+    // the slopes: the faces with a vertex on the window's rim and one at the eaves
+    let slopes: Vec<usize> = (0..rec.faces.len())
+        .filter(|&f| {
+            let at: Vec<[f64; 3]> = face_vertices(&rec, f)
+                .iter()
+                .map(|&v| rec.vertices[v as usize].point)
+                .collect();
+            at.iter().any(|&p| on_rim(p)) && at.iter().any(|p| p[1].abs() > 19.0 * k)
+        })
+        .collect();
+    assert_eq!(slopes.len(), 2);
+    let tolerance = cut.tolerance().unwrap();
+    let (sheet, _) = crate::offset::offset_surface(&cut, &order, &slopes, 0.0, tolerance).unwrap();
+    let rec = sheet.to_record().unwrap().0;
+    let chain = rim_loops(&rec, &edges_where(&rec, on_rim)).unwrap().rim;
+    (sheet, chain)
+}
+
+/// A window across the edge between two faces: at the edge the rim passes from one face to the other,
+/// and its turn there is what the two leave of a whole turn, 180° at any slope, a straight point.
+/// Fill refused it, not measuring it. A slope of 1° (panels that do not quite run on into each other),
+/// 10° and 45°, at two sizes, at every order: one chart with the window's own four corners, its
+/// sides on the rim, joined to the sheet, its upper side up everywhere.
+#[test]
+fn a_window_across_an_edge_between_two_faces_fills() {
+    crate::test_corpus::rig_fixes();
+    for fall in [1.0, 10.0, 45.0] {
+        for k in [1.0, 0.1] {
+            let (sheet, chain) = roof_window(fall, k);
+            assert_eq!(chain.len(), 6);
+            for order in 0..=2 {
+                let name = format!("{fall}°, size {k}, G{order}");
+                let asked = FillRim {
+                    order,
+                    ..rim(&sheet, &chain)
+                };
+                let made = fill(&asked, true).unwrap_or_else(|e| panic!("{name}: {e:?}"));
+                let layout = made.filled.start.layout();
+                assert_eq!(layout.family, Family::OneChart, "{name}");
+                assert_eq!(layout.corners.len(), 4, "{name}");
+                let turns = layout.vertices.iter().filter(|v| v.turn == 180.0).count();
+                assert_eq!(turns, 2, "{name}: the two on the ridge");
+                assert!(made.join && !made.glued.is_empty(), "{name}");
+                for seam in &made.filled.sheet.seams {
+                    assert!(seam.gap < 1e-9, "{name}: gap {}", seam.gap);
+                }
+                for (n, f) in made.filled.sheet.faces.iter().enumerate() {
+                    let [[a0, a1], [b0, b1]] = f.rect;
+                    let mut ways = [0usize; 2];
+                    for i in 1..12 {
+                        for j in 1..12 {
+                            let (_, su, sv) =
+                                f.surface.derivs([at(a0, a1, i), at(b0, b1, j)]).unwrap();
+                            let up = Vec3::from(su).cross(Vec3::from(sv)).z > 0.0;
+                            ways[usize::from(up)] += 1;
+                        }
+                    }
+                    assert!(ways.contains(&0), "{name}: face {n} turns over: {ways:?}");
+                }
+            }
+        }
+    }
+}
+
 /// The profile `profile` of a bar across x, `k` times as large.
 fn scaled_profile(profile: &[Profile], k: f64) -> Vec<Profile> {
     let by = |p: [f64; 3]| p.map(|x| x * k);
