@@ -9,8 +9,13 @@
 //! rim's edges are found on every rebuild by their persistent names, as an attached side's chain
 //! is; `edge_orders` is written only where an edge has its own order. A fill saves no `attached`
 //! sides: its sides follow the rim. Written only when used, so other designs save exactly as before
-//! and are not rewritten. The last release does not know these fields: it warns about the newer
-//! format number, cannot build the feature and keeps it when saving.
+//! and are not rewritten. Releases 0.69.0 to 0.69.2 (format 97, `v97/surface-tspline.rs`) know T-spline
+//! Surface but not these fields: they warn about the newer format number and name them, build a cage
+//! of one chart as a plain sheet of its own, as last fitted and not sewn (the opening stays open in its
+//! body), and keep the fields when saving. A cage of several charts they can't read at all
+//! (`surface-tspline-star-points.rs`). A point moved there does not reach `offsets`, so it goes back
+//! when a build that knows the fields opens the design; a square split or merged there leaves
+//! `offsets` with another count than the free points, which that build refuses as malformed.
 //!
 //! A `SurfaceTspline` may instead save `start` with `"kind": "replace"` (a face replaced by the
 //! sheet): no `rim`; `order` (`"g0"|"g1"|"g2"`, left out for as the old face met its neighbours)
@@ -18,7 +23,8 @@
 //! point rebuilt as the start the feature fits to the face plus its offset. Its `sewn` then saves
 //! `face` (`{"name": name, "at": [x, y, z]}`): the face replaced, found by its persistent name and
 //! looked for first at the point, removed and the sheet sewn into `body` in its place. Written
-//! only for a replacement; the last release keeps it as above.
+//! only for a replacement; 0.69.0 to 0.69.2 show and keep it as they do a fill, the old face still in
+//! its body.
 //!
 //! A fill's `rim` may save `corners` (`[{"edge_name": name, "at": [x, y, z], "as": "corner" |
 //! "straight"}, ...]`): marks on the opening's edges, each found on every rebuild by its edge's

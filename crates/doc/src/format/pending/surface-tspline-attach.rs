@@ -11,6 +11,8 @@
 //! edges to be picked again. The kernel makes each side meet its chain at its order and fits the
 //! cage again on every rebuild; the definition keeps the last fitted cage. Written only when a side
 //! is attached, so a sheet without one saves exactly as before, and older designs, which have none,
-//! are not rewritten. The last release does not know T-spline Surface at all: it warns about the
-//! newer format number, cannot build the feature (it reports the unknown feature type) and keeps
-//! it, `attached` included, when saving.
+//! are not rewritten. Releases 0.69.0 to 0.69.2 (format 97, `v97/surface-tspline.rs`) know T-spline
+//! Surface but not `attached`: they warn about the newer format number, name the field, build the
+//! saved definition as a plain sheet (the last fit, which no longer follows its edges) and keep
+//! `attached` when saving. The next build that knows it fits the cage, edits made there included, to
+//! the edges again.

@@ -9,6 +9,8 @@
 //! the sheet, through the points where two charts meet on it), saved named by the run's lowest
 //! chart (its lowest side on a tie), so each side of the sheet has one name. Written only when a
 //! cage has more than one chart or an attachment is not on chart 0, so a design without star
-//! points saves exactly as before, and older designs are not rewritten. The last release does not
-//! know T-spline Surface (see `surface-tspline.rs`): it warns about the newer format number, cannot
-//! build the feature and keeps it when saving.
+//! points saves exactly as before, and older designs are not rewritten. Releases 0.69.0 to 0.69.2
+//! (format 97, `v97/surface-tspline.rs`) know T-spline Surface but read no definition with a key they
+//! don't know, so they can't read one with `charts`: they warn about the newer format number, name
+//! the feature, keep its place on the timeline with an error in place of its sheet, and keep it as it
+//! was when saving.

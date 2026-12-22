@@ -5,6 +5,6 @@
 //! about one cage square. Each edge is found on every rebuild by its persistent name, as the
 //! chain's edges and the pins' are; the point, in the feature's frame, is where the name is looked
 //! for first. Written only for a side with such an edge, so every other design saves exactly as
-//! before, and older designs, which have none, are not rewritten. The last release does not know
-//! T-spline Surface: it warns about the newer format number, cannot build the feature and keeps it
-//! when saving (`crates/doc/src/newer_file.rs`).
+//! before, and older designs, which have none, are not rewritten. Releases 0.69.0 to 0.69.2 do not know
+//! attached sides: they build the last fit as a plain sheet and keep the side, `edge_orders`
+//! included, when saving, as `surface-tspline-attach.rs` says (`crates/doc/src/newer_file.rs`).

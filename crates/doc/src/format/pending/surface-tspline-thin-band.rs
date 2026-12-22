@@ -4,6 +4,7 @@
 //! band's lines are derived on every rebuild and never saved in the cage: the change of tangent (and
 //! curvature) stays within the band, and outside it the sheet keeps the saved cage's shape. Where the
 //! grid has no room for it beside a star point, the side is built Spread and keeps its `band`. Written
-//! only for a side given a band, so every other design saves exactly as before. The last release does
-//! not know T-spline Surface: it warns about the newer format number, cannot build the feature and
-//! keeps it, `band` included, when saving.
+//! only for a side given a band, so every other design saves exactly as before. A fill or a replacement
+//! saves none: its sides are Spread. Releases 0.69.0 to 0.69.2 do not know attached sides: they build
+//! the last fit as a plain sheet, without the band's lines, and keep the side, `band` included, when
+//! saving, as `surface-tspline-attach.rs` says.
