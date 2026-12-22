@@ -34,8 +34,6 @@ pub const MAX_WEIGHT: f64 = solidcore_nurbs::tspline::MAX_WEIGHT;
 pub const BAND_LEAST: f64 = solidcore_nurbs::tspline::attach::BAND_LEAST;
 /// The most thin band's fraction of the first cell, as [`BAND_LEAST`].
 pub const BAND_MOST: f64 = solidcore_nurbs::tspline::attach::BAND_MOST;
-/// A thin band's fraction when none is given, as [`BAND_LEAST`].
-pub const BAND_DEFAULT: f64 = solidcore_nurbs::tspline::attach::BAND_DEFAULT;
 
 /// How far an attached side's change of tangent (and curvature) reaches into the sheet
 /// ([`TTie::band`]).
@@ -44,18 +42,9 @@ pub enum TBand {
     /// The cage's own reach: about two cells in from the side at G1, three at G2.
     Spread,
     /// A thin band of this fraction of the first cell, [`BAND_LEAST`] to [`BAND_MOST`]: outside it
-    /// the sheet is the saved cage's shape.
+    /// the sheet is the saved cage's shape. Its lines must pass outside every star point's rings;
+    /// where the grid leaves them no room the side is built Spread ([`TSeam::band`] is then none).
     Thin(f64),
-}
-
-impl TBand {
-    /// The band a side at `order` takes when none is given: thin,
-    /// half the first cell, at Tangent (G1); Spread at Curvature (G2), thin being a per-side choice;
-    /// none applies at Touch (G0).
-    #[must_use]
-    pub fn by_order(order: Continuity) -> TBand {
-        if order == Continuity::G1 { TBand::Thin(BAND_DEFAULT) } else { TBand::Spread }
-    }
 }
 
 /// A side's thin band as built ([`TSeam::band`]): measured, never judged.
@@ -223,9 +212,8 @@ pub struct TTie<'a, F> {
     pub order: Continuity,
     /// What the side runs along.
     pub chain: TChain<'a, F>,
-    /// How far its change of tangent reaches ([`TBand`]); `None` for the band its order takes
-    /// ([`TBand::by_order`], the order the tie's highest). A thin band at Touch is none.
-    pub band: Option<TBand>,
+    /// How far its change of tangent reaches ([`TBand`]). A thin band at Touch is none.
+    pub band: TBand,
 }
 
 /// What a tied side runs along ([`TTie::chain`]): a chain of a body's edges, or sketch curves.
@@ -336,7 +324,7 @@ pub struct TSeam {
     /// join.
     pub join_mismatch: f64,
     /// The side's thin band as built: its width and tightest radius, and its inner edge. `None` for
-    /// a Spread side and one at Touch.
+    /// a Spread side, one at Touch, and one whose thin band does not fit the grid (built Spread).
     pub band: Option<TBandSeam>,
 }
 
@@ -833,7 +821,7 @@ pub trait TSplines: Backend {
     /// a square, with the tip to pick those on one side of it.
     fn tspline_split_in_two(&self, ts: &TSplineDef, squares: &[(usize, [f64; 2])], cut: TRowCut) -> Result<TSplit, TSplineError>;
     /// [`TSplines::tspline_merge`], then the attachment rule for `sides` on its result, as
-    /// [`TSplines::tspline_attach_rule`] takes them with their `bands` (with no side, the merge
+    /// [`TSplines::tspline_attach_rule`] takes them (with no side, the merge
     /// alone). A merge whose line
     /// the rule would put straight back (part of a line that runs on through an attached side's
     /// band) changes nothing, so it is refused with a tip instead.
@@ -847,26 +835,20 @@ pub trait TSplines: Backend {
         ts: &TSplineDef,
         squares: &[(usize, [f64; 2])],
         sides: &[(usize, TSide, Continuity)],
-        bands: &[TBand],
     ) -> Result<TRuled, TSplineError>;
     /// `ts` refined, without changing its surface, so each side in `sides` can be attached at its
     /// order: the rows next to it a tensor, the locked rows of different sides apart. Each side is
     /// `(chart, side, order)`; on a cage of several charts it is the whole side of the sheet that
     /// chart side lies on ([`TSplines::tspline_sheet_run`]). A cage that is not analysis-suitable
     /// is closed to suitability first, which moves the sheet slightly where it adds lines, and may
-    /// split the rings round a star point first ([`TRuled`]). `bands` are the sides' bands as
-    /// [`TTie::band`] gives them, one per side, or none: each side's [`TBand::by_order`]. A thin
-    /// side's band lines, added at each build, pass outside every star point's rings, so the rings
-    /// they would cross are split here, on the cage that is saved (the attachment refuses a cage
-    /// that lacks them).
+    /// split the rings round a star point first ([`TRuled`]).
     ///
     /// # Errors
     ///
     /// As [`TSplines::tspline_check`]; an order the cage cannot take (G1 and up on a linear cage), a
     /// side [`TSplines::tspline_sheet_run`] refuses, and a cage of several charts that would need
-    /// refining next to the side across its joins (not yet built), a band count other than the
-    /// sides', and a thin band's fraction outside [`BAND_LEAST`] to [`BAND_MOST`].
-    fn tspline_attach_rule(&self, ts: &TSplineDef, sides: &[(usize, TSide, Continuity)], bands: &[TBand]) -> Result<TRuled, TSplineError>;
+    /// refining next to the side across its joins (not yet built).
+    fn tspline_attach_rule(&self, ts: &TSplineDef, sides: &[(usize, TSide, Continuity)]) -> Result<TRuled, TSplineError>;
     /// Whether each control point of `ts` is locked by attaching `sides`, each `(chart, side,
     /// order)` as [`TSplines::tspline_attach_rule`] takes them.
     ///

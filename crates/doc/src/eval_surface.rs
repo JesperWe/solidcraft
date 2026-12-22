@@ -730,9 +730,10 @@ pub(super) fn eval(doc: &Document, vals: &BTreeMap<String, Value>, f: &Feature, 
             } else {
                 // Attached sides meet their chains, found where their bodies are shown from this
                 // feature's component; the locked rows are fitted again, so the sheet follows a
-                // chain that moved. A side met only as measured says so in the feature's note.
+                // chain that moved. A side met only as measured, or whose thin
+                // band has no room, says so in the feature's note.
                 let made = crate::tspline_surface::build_attached(doc, st, f.component, definition, attached)?;
-                if let Some(note) = crate::tspline_surface::seam_note(&made.seams) {
+                if let Some(note) = crate::tspline_surface::attached_note(attached, &made.seams) {
                     *warning = Some(note);
                 }
                 push_sheet(st, f, numbered(made.form));

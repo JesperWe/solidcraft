@@ -85,9 +85,7 @@ pub(crate) fn run(app: &mut SolveApp, item: &Item, p: &Value, _bodies: &[String]
         }
         "ui.tsplineAllG0" | "ui.tsplineAllG1" | "ui.tsplineAllG2" | "ui.tsplineAllAsFace" => crate::tspline_edit::set_all_sides(app, p),
         "ui.tsplineDetach" => crate::tspline_edit::detach(app),
-        "ui.tsplineBandOrder" | "ui.tsplineBandThin50" | "ui.tsplineBandThin25" | "ui.tsplineBandThin10" | "ui.tsplineBandSpread" => {
-            crate::tspline_edit::set_band(app, p)
-        }
+        "ui.tsplineBandThin50" | "ui.tsplineBandThin25" | "ui.tsplineBandThin10" | "ui.tsplineBandSpread" => crate::tspline_edit::set_band(app, p),
         "ui.tsplineAutomatic" => crate::tspline_edit::automatic(app),
         "ui.tsplineEdgeG0" | "ui.tsplineEdgeG1" | "ui.tsplineEdgeG2" | "ui.tsplineEdgeAsFace" => crate::tspline_edit::set_edge_order(app, p),
         "ui.tsplineRimCorner" | "ui.tsplineRimStraight" | "ui.tsplineRimRemove" => crate::tspline_rim::menu_act(app, item.id.as_str()),

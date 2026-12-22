@@ -194,7 +194,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         .contract(&BAND)
         .output(output_schema_for::<TsplineEdited>)
         .params(
-            "feature: id|name of a T-spline Surface; side: s0|s1|t0|t1, a side attached to a body's edges at g1 or g2; chart?: its chart (default 0; any chart side of the side of the sheet, as for attach); band: a fraction of the first cell from 0.1 to 0.5 (a thin band: the side's change of tangent, and curvature, stays within it, and outside it the sheet keeps the cage's shape), \"spread\" (the cage's own reach, about two cells at g1, three at g2), or null for the band the side's order takes (thin, half the first cell, at g1; spread at g2). At g2 a thin side's first inner row is free: its tangent handle. The band's lines are derived on every rebuild, never saved in the cage; the net lists each side's band (bands) with its width in mm, its tightest radius and its inner edge. Measured, never refused: a thin band can bend tightly.",
+            "feature: id|name of a T-spline Surface; side: s0|s1|t0|t1, a side attached to a body's edges at g1 or g2; chart?: its chart (default 0; any chart side of the side of the sheet, as for attach); band: a fraction of the first cell from 0.1 to 0.5 (a thin band: the side's change of tangent, and curvature, stays within it, and outside it the sheet keeps the cage's shape), or \"spread\" (the cage's own reach, about two cells at g1, three at g2), which a side takes unless a thin band is asked for. A thin band that has no room on the grid, because a star point stands too near the side, is refused and changes nothing: split the squares beside the edge or round the star point first, or use spread. Where a later edit takes the room away, the side is built spread, says so in the feature's note, and takes its thin band again once it fits. At g2 a thin side's first inner row is free: its tangent handle. The band's lines are derived on every rebuild, never saved in the cage; the net lists each side's band (bands) with its width in mm, its tightest radius and its inner edge. A thin band can bend tightly: its radius is measured, never refused.",
         ),
     CommandSpec::new("surface.tspline.weight", "Weight T-spline Points", crate::checked!("surface.tspline.weight", weight))
         .icon("surface_tspline")
@@ -714,15 +714,13 @@ pub fn net(s: &Session, id: u64) -> Result<TsplineNet> {
             .map(|a| {
                 // The band as built (the seam names its side by the run, as the attachment does).
                 let built = seams.iter().find(|m| m.chart == a.chart && Side::from_kernel(m.side) == a.side).and_then(|m| m.band.as_ref());
-                let band = a.band.unwrap_or_else(|| ts::Band::by_order(a.top_order()));
                 TsplineBand {
                     chart: a.chart,
                     side: a.side.as_str().into(),
-                    fraction: match band {
-                        ts::Band::Thin(f) => Some(f),
-                        ts::Band::Spread(_) => None,
+                    fraction: match a.band {
+                        Some(ts::Band::Thin(f)) => Some(f),
+                        Some(ts::Band::Spread(_)) | None => None,
                     },
-                    own: a.band.is_some(),
                     width_mm: built.map(|b| b.width),
                     radius_mm: built.and_then(|b| b.radius),
                     inner: built.map(|b| b.inner.iter().map(|p| world(*p)).collect()).unwrap_or_default(),
@@ -1369,10 +1367,8 @@ pub fn feature_after(s: &Session, feature: u64, other: u64) -> Option<String> {
 }
 
 /// `surface.tspline.band`: give an attached side its own continuity band (a thin band's fraction of
-/// the first cell, or Spread), or with null take it away, so the side takes its order's own. The
-/// band's lines are derived on every rebuild, so the saved cage is fitted again and nothing else,
-/// but for the star points' rings a thin band's lines would cross, which the attach rule splits on
-/// the saved cage (`ts::bands`).
+/// the first cell, or Spread). The band's lines are derived on every rebuild, so the saved cage is
+/// fitted again and nothing else. A thin band with no room on the grid is refused.
 fn band(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "surface.tspline.band";
     let q: BandParams = serde_json::from_value(p.clone()).map_err(|e| bad(cmd, e.to_string()))?;
@@ -1380,13 +1376,12 @@ fn band(s: &mut Session, p: &Value) -> Result<Value> {
     not_for_fill(&f, cmd, FILL_SIDES)?;
     let (chart, side) = chart_param(&f, q.chart, side_param(&q.side, cmd)?, cmd)?;
     let wanted = match &q.band {
-        Value::Null => None,
-        Value::String(w) if w.trim().eq_ignore_ascii_case("spread") => Some(ts::Band::SPREAD),
+        Value::String(w) if w.trim().eq_ignore_ascii_case("spread") => ts::Band::SPREAD,
         Value::Number(n) => match n.as_f64().filter(|f| f.is_finite() && (BAND_LEAST..=BAND_MOST).contains(f)) {
-            Some(f) => Some(ts::Band::Thin(f)),
-            None => return Err(bad(cmd, format!("`band` is a fraction of the first cell from {BAND_LEAST} to {BAND_MOST}, \"spread\" or null"))),
+            Some(f) => ts::Band::Thin(f),
+            None => return Err(bad(cmd, format!("`band` is a fraction of the first cell from {BAND_LEAST} to {BAND_MOST}, or \"spread\""))),
         },
-        _ => return Err(bad(cmd, format!("`band` is a fraction of the first cell from {BAND_LEAST} to {BAND_MOST}, \"spread\" or null"))),
+        _ => return Err(bad(cmd, format!("`band` is a fraction of the first cell from {BAND_LEAST} to {BAND_MOST}, or \"spread\""))),
     };
     let Some(a) = f.attached.iter().find(|a| a.side == side && a.chart == chart) else {
         return Err(bad(cmd, format!("{} is not attached", ts::side_name(chart, side))));
@@ -1400,14 +1395,25 @@ fn band(s: &mut Session, p: &Value) -> Result<Value> {
             ),
         ));
     }
-    if a.band == wanted {
+    if a.band.unwrap_or(ts::Band::SPREAD) == wanted {
         return reply(cmd, &f, &f.definition, &Besides::default().on(chart, side));
     }
-    let attached: Vec<Attachment> =
-        f.attached.iter().map(|x| if x.side == side && x.chart == chart { Attachment { band: wanted, ..x.clone() } } else { x.clone() }).collect();
+    let attached: Vec<Attachment> = f
+        .attached
+        .iter()
+        .map(|x| if x.side == side && x.chart == chart { Attachment { band: Some(wanted), ..x.clone() } } else { x.clone() })
+        .collect();
     let ruled = f.definition.attach_rule_closed(&attached).map_err(|e| bad(cmd, e.to_string()))?;
     let besides = Besides::of(&[&ruled]).on(chart, side);
-    write_fitted(s, cmd, &f, ruled.definition, &attached, true, &besides)
+    let made = build(s, cmd, &f, &ruled.definition, &attached)?;
+    if matches!(wanted, ts::Band::Thin(_)) && ts::unfit_bands(&attached, &made.seams).iter().any(|x| x.side == side && x.chart == chart) {
+        return Err(bad(
+            cmd,
+            format!("a thin band has no room beside {}: a star point stands too near it. {}", ts::side_name(chart, side), ts::BAND_ROOM),
+        ));
+    }
+    let definition = ruled.definition.fitted(made.cage).map_err(|e| bad(cmd, e.to_string()))?;
+    write(s, cmd, &f, &definition, Some(&attached), &besides)
 }
 
 /// `surface.tspline.detach`: untie an attached side. The cage keeps its points as the sheet shown

@@ -457,43 +457,46 @@ fn a_side_attached_at_g0_runs_along_the_edge_and_keeps_its_fit_when_detached() {
     assert_eq!(after[0].order, solidcraft_kernel::Continuity::G1, "{after:?}");
     assert_eq!((&after[0].to, &after[0].pins), (&before[0].to, &before[0].pins), "{after:?}");
 
-    // The continuity band: at Tangent the side's own is thin, half the first
-    // cell (30 mm here, so the band is at most 15 mm wide, the cells being even), listed in the net
-    // with its width, its tightest radius where it bends, and its inner edge. A quarter cell is
-    // narrower; Spread has no strip; null gives the order's own back. At Tangent a thin side and a
-    // spread one lock the same rows, the frame and the edge; at Curvature a thin side frees its
-    // first inner row, its tangent handle, which a spread side locks.
+    // The continuity band: a side is Spread, with no strip, unless a thin band is asked for. Half
+    // the first cell (30 mm here, so the band is at most 15 mm wide, the cells being even) is listed
+    // in the net with its width, its tightest radius where it bends, and its inner edge; a quarter
+    // cell is narrower. At Tangent a thin side and a spread one lock the same rows, the frame and
+    // the edge; at Curvature a thin side frees its first inner row, its tangent handle, which a
+    // spread side locks.
     let net_band = |s: &mut Session| run(s, "surface.tspline.net", json!({"feature": "Sheet"}))["bands"][0].clone();
     let locks = |s: &mut Session| {
         let n = run(s, "surface.tspline.net", json!({"feature": "Sheet"}));
         n["locked"].as_array().map_or(0, |l| l.iter().filter(|x| **x == Value::Bool(true)).count())
     };
+    let is_spread = |b: &Value| b["fraction"].is_null() && b["width_mm"].is_null() && b["inner"].as_array().is_some_and(Vec::is_empty);
+    let set = |s: &mut Session, band: Value| run(s, "surface.tspline.band", json!({"feature": "Sheet", "side": "t0", "band": band}));
     let b = net_band(&mut s);
-    assert_eq!((&b["chart"], &b["side"], &b["fraction"], &b["own"]), (&json!(0), &json!("t0"), &json!(0.5), &json!(false)), "{b}");
+    assert!(is_spread(&b) && b["chart"] == json!(0) && b["side"] == json!("t0"), "none asked for at Tangent: {b}");
+    let spread_g1 = locks(&mut s);
+    set(&mut s, json!(0.5));
+    let b = net_band(&mut s);
+    assert_eq!(b["fraction"], json!(0.5), "{b}");
     let half = f(&b["width_mm"][1]);
     assert!(f(&b["width_mm"][0]) > 0.0 && half <= 15.0 + 1e-6, "{b}");
     assert!(b["radius_mm"].is_null() || f(&b["radius_mm"]) > 0.0, "{b}");
     assert!(b["inner"].as_array().is_some_and(|p| p.len() >= 2), "{b}");
-    let thin_g1 = locks(&mut s);
-    run(&mut s, "surface.tspline.band", json!({"feature": "Sheet", "side": "t0", "band": 0.25}));
+    assert_eq!(locks(&mut s), spread_g1, "at Tangent thin and spread lock the frame and edge rows alike");
+    set(&mut s, json!(0.25));
     let b = net_band(&mut s);
-    assert_eq!((&b["fraction"], &b["own"]), (&json!(0.25), &json!(true)), "{b}");
-    assert!(f(&b["width_mm"][1]) < half, "a quarter cell is narrower than half: {b}");
+    assert!(b["fraction"] == json!(0.25) && f(&b["width_mm"][1]) < half, "a quarter cell is narrower than half: {b}");
     assert_eq!(saved(&s)[0].band, Some(solidcraft_doc::tspline_surface::Band::Thin(0.25)), "saved on the side");
-    run(&mut s, "surface.tspline.band", json!({"feature": "Sheet", "side": "t0", "band": "spread"}));
+    set(&mut s, json!("spread"));
     let b = net_band(&mut s);
-    assert!(b["fraction"].is_null() && b["width_mm"].is_null() && b["inner"].as_array().is_some_and(Vec::is_empty), "{b}");
-    assert_eq!(locks(&mut s), thin_g1, "at Tangent thin and spread lock the frame and edge rows alike");
-    run(&mut s, "surface.tspline.band", json!({"feature": "Sheet", "side": "t0", "band": null}));
-    assert_eq!((saved(&s)[0].band, net_band(&mut s)["fraction"].clone()), (None, json!(0.5)), "null gives the order's own back");
+    assert!(is_spread(&b), "{b}");
     run(&mut s, "surface.tspline.attach", json!({"feature": "Sheet", "side": "t0", "order": "g2"}));
-    assert!(net_band(&mut s)["fraction"].is_null(), "Spread is Curvature's own");
+    let b = net_band(&mut s);
+    assert!(is_spread(&b), "none asked for at Curvature: {b}");
     let spread_g2 = locks(&mut s);
-    run(&mut s, "surface.tspline.band", json!({"feature": "Sheet", "side": "t0", "band": 0.5}));
+    set(&mut s, json!(0.5));
     assert!(locks(&mut s) < spread_g2, "a thin side at Curvature frees its first inner row");
-    run(&mut s, "surface.tspline.band", json!({"feature": "Sheet", "side": "t0", "band": null}));
+    set(&mut s, json!("spread"));
     let design = s.doc.clone();
-    for bad in [json!(0.05), json!(0.6), json!("thin"), json!(true)] {
+    for bad in [json!(0.05), json!(0.6), json!("thin"), json!(true), Value::Null] {
         assert!(s.execute("surface.tspline.band", &json!({"feature": "Sheet", "side": "t0", "band": bad.clone()})).is_err(), "{bad}");
     }
     assert!(s.execute("surface.tspline.band", &json!({"feature": "Sheet", "side": "s0", "band": 0.5})).is_err(), "s0 is not attached");
@@ -838,6 +841,25 @@ fn a_pentagons_side_attaches_by_either_of_its_kites() {
     assert_eq!(r["side"], json!({"chart": 1, "side": "t1"}), "{r}");
     let n = run(&mut s, "surface.tspline.net", json!({"feature": "Pentagon"}));
     assert_eq!(n["attached"], json!([]), "{n}");
+
+    // A thin band has no room beside a star point 2 squares from the side: refused with the way
+    // out, nothing changed. Once the star point's rings are split it fits, and when they are merged
+    // back the sheet still builds: spread there, the choice kept.
+    run(&mut s, "surface.tspline.attach", json!({"feature": "Pentagon", "side": "t1", "chart": 1, "edges": [[0.0, y, 0.0]], "order": "g1"}));
+    let points = |s: &mut Session| run(s, "surface.tspline.net", json!({"feature": "Pentagon"}))["points"].as_array().map_or(0, Vec::len);
+    let (design, count) = (s.doc.clone(), points(&mut s));
+    let thin = json!({"feature": "Pentagon", "side": "t1", "chart": 1, "band": 0.5});
+    let refused = s.execute("surface.tspline.band", &thin);
+    assert!(refused.as_ref().is_err_and(|e| e.to_string().contains("no room") && e.to_string().contains("Tip:")), "{refused:?}");
+    assert_eq!(s.doc, design, "a refused band changes nothing");
+    run(&mut s, "surface.tspline.split", json!({"feature": "Pentagon", "squares": [[0.5, 0.5]]}));
+    run(&mut s, "surface.tspline.band", thin);
+    let n = run(&mut s, "surface.tspline.net", json!({"feature": "Pentagon"}));
+    assert!(f(&n["bands"][0]["width_mm"][0]) > 0.0, "{}", n["bands"]);
+    run(&mut s, "surface.tspline.merge", json!({"feature": "Pentagon", "squares": [[0.25, 0.25]]}));
+    assert_eq!(points(&mut s), count, "the rings merged back");
+    let n = run(&mut s, "surface.tspline.net", json!({"feature": "Pentagon"}));
+    assert!(n["bands"][0]["fraction"] == json!(0.5) && n["bands"][0]["width_mm"].is_null(), "spread, the choice kept: {}", n["bands"]);
 
     // A joined side and a chart the cage lacks are refused and change nothing.
     let before = s.doc.clone();

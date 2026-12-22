@@ -78,7 +78,6 @@ mod split_two;
 
 pub use split_two::RowCut;
 
-use super::attach::RunBand;
 use super::{
     frame_of, grid_domain, invalid, weighted_points, AddedLine, ChartDef, Cut, Dir, Join, Segment,
     Side, SplineError, SplineResult, TMesh, TSpline, MAX_POINTS,
@@ -584,32 +583,25 @@ impl TSpline {
         edits.into_spline()
     }
 
-    /// [`TSpline::merge_squares_in`] on a sheet with attached sides, then their attach rule made
-    /// for their thin bands ([`TSpline::attach_rule_banded`], `sides` and `bands` as it takes them:
-    /// one pass, so the report's `closed` and `round_star` are numbered for the result), as an edit
+    /// [`TSpline::merge_squares_in`] on a sheet with attached sides, then their attach rule
+    /// ([`TSpline::attach_rule_report`], `sides` as it takes them), as an edit
     /// of an attached sheet is kept; with no side, the merge alone. The rule carries a line that stops inside a side's
     /// band out to the frame, so a merge that takes out only part of a line running across the band
     /// (two squares side by side in the middle of a full grid) gets that part back from it: such a
     /// merge, whose result has this cage's grid (or the grid the rule gives this cage), is refused
-    /// with a tip, naming the line, rather than kept as a change that changes nothing; the rule it is
-    /// compared with is the banded one, the rule the sheet is kept by.
+    /// with a tip, naming the line, rather than kept as a change that changes nothing.
     pub fn merge_squares_ruled(
         &self,
         squares: &[(usize, [f64; 2])],
         sides: &[(usize, Side, usize)],
-        bands: &[RunBand],
     ) -> SplineResult<(TSpline, SplitReport)> {
         let merged = self.merge_squares_in(squares)?;
         if sides.is_empty() {
             return Ok((merged, SplitReport::default()));
         }
-        let (ruled, report) = merged.attach_rule_banded(sides, bands)?;
+        let (ruled, report) = merged.attach_rule_report(sides)?;
         let same = |t: &TSpline| t.chart_defs() == ruled.chart_defs() && t.joins() == ruled.joins();
-        if same(self)
-            || self
-                .attach_rule_banded(sides, bands)
-                .is_ok_and(|(r, _)| same(&r))
-        {
+        if same(self) || self.attach_rule_report(sides).is_ok_and(|(r, _)| same(&r)) {
             return Err(self.unbalanced(squares));
         }
         Ok((ruled, report))

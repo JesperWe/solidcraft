@@ -273,7 +273,7 @@ fn g1_and_g2_fits_meet_their_jets_at_the_stations() {
 }
 
 /// Thin bands (the `attach` module notes): G1 and G2 on each side of a rational
-/// cage, the band at its least and at its default fraction `f` of the first cell (1 here). The
+/// cage, the band at its least and at its most fraction `f` of the first cell (1 here). The
 /// band adds `k + 1` lines at `j f / (k + 1)` from the side and no other; adding them keeps the
 /// surface; the fit on the banded cage meets the jets at every station; and from `B = f` on the
 /// surface is the banded cage's before the fit, since every function of a row the fit sets ends
@@ -299,10 +299,11 @@ fn a_thin_band_keeps_the_surface_and_its_fit_stays_inside_it() {
                 .to_vec()
         };
         for order in [1, 2] {
-            for fraction in [BAND_LEAST, BAND_DEFAULT] {
+            for fraction in [BAND_LEAST, BAND_MOST] {
                 let sides = [(0, side, order)];
                 let banded = start
                     .banded_on(&sides, &[(0, side, order, fraction)])
+                    .unwrap()
                     .unwrap();
                 let moved = max_deviation(&start, &banded);
                 assert!(
@@ -910,18 +911,23 @@ fn a_g2_side_near_a_star_point_keeps_the_band_and_feeds_the_star_faces() {
                 );
             }
 
-            // a thin band of half the first cell: its lines lie 1½ to 2 squares from the
-            // star point at 2 squares (2½ to 3 at 3), inside its rings' reach of 3 squares, so the
-            // rule splits the rings on the saved cage, reported; the lines then keep the
-            // surface, and the fit, whose rows lie in the band, more than one (halved) ring square
-            // from the star point, meets its jets and no longer feeds the star faces.
-            let bands = [(1, Side::T1, 2, BAND_DEFAULT)];
-            let (saved, report) = ts.attach_rule_banded(&sides, &bands).unwrap();
+            // A thin band of half the first cell: its lines lie 1½ to 2 squares from the star point
+            // at 2 squares (2½ to 3 at 3), inside its rings' reach of 3 squares, so it does not fit
+            // the grid. With the star point's rings split, as the user rounds it, it does: the lines
+            // keep the surface, and the fit, whose rows lie in the band, more than one (halved) ring
+            // square from the star point, meets its jets and does not feed the star faces.
+            let bands = [(1, Side::T1, 2, BAND_MOST)];
+            assert_eq!(ruled.banded_on(&sides, &bands).unwrap(), None);
+            assert_eq!(ruled.bands_fitting(&sides, &bands).unwrap(), []);
+            let (round, split) = ts.split_squares_report(&[(0, [0.5, 0.5])]).unwrap();
+            assert_eq!(split.round_star.len(), 1, "n {n}, {spans} spans");
+            let (saved, report) = round.attach_rule_report(&sides).unwrap();
             assert!(
-                !report.round_star.is_empty(),
-                "n {n}, {spans} spans: no ring split"
+                report.round_star.is_empty() && report.closed.is_empty(),
+                "n {n}, {spans} spans: {report:?}"
             );
-            let banded = saved.banded_on(&sides, &bands).unwrap();
+            assert_eq!(saved.bands_fitting(&sides, &bands).unwrap(), bands);
+            let banded = saved.banded_on(&sides, &bands).unwrap().unwrap();
             same_surface(&saved, &banded);
             let run = banded.sheet_run(1, Side::T1).unwrap();
             let stations = banded.side_stations_on(1, Side::T1).unwrap();

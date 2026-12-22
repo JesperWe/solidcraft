@@ -123,32 +123,6 @@ impl TSpline {
         cuts: &[(usize, Cut)],
         work: &mut usize,
     ) -> SplineResult<(Closed, Trace)> {
-        self.refine_rounds(cuts, work)
-            .map(|(closed, _, trace)| (closed, trace))
-    }
-
-    /// The ring splits refining `cuts` in would make first, made on this cage
-    /// without the cuts: the cage the refinement's last round was made on, and the star points of
-    /// those splits by their first chart corners (none where no cut comes near a cluster, and on a
-    /// T-spline of one chart). The thin band's lines are derived at each build and never saved,
-    /// so the attachment rule clears their way on the saved cage with these (the `attach` module
-    /// notes, Thin bands).
-    pub(in crate::tspline) fn rings_cleared(
-        &self,
-        cuts: &[(usize, Cut)],
-        work: &mut usize,
-    ) -> SplineResult<(TSpline, Vec<(usize, usize)>)> {
-        self.refine_rounds(cuts, work)
-            .map(|((_, _, refs), base, _)| (base, refs))
-    }
-
-    /// [`TSpline::refine_traced`] with the cage its last round was made on (this one, ring-split
-    /// where a cut had to clear a cluster).
-    fn refine_rounds(
-        &self,
-        cuts: &[(usize, Cut)],
-        work: &mut usize,
-    ) -> SplineResult<(Closed, TSpline, Trace)> {
         if self.atlas.is_none() {
             let mut plain = Vec::with_capacity(cuts.len());
             for &(c, cut) in cuts {
@@ -158,11 +132,7 @@ impl TSpline {
                 plain.push(cut);
             }
             let out = self.refine(&plain)?;
-            return Ok((
-                (out, Vec::new(), Vec::new()),
-                self.clone(),
-                Trace::default(),
-            ));
+            return Ok(((out, Vec::new(), Vec::new()), Trace::default()));
         }
         for &(c, cut) in cuts {
             self.check_cut(c, &cut)?;
@@ -188,7 +158,7 @@ impl TSpline {
             match base.points_after(&grid, &mut trace.spread)? {
                 Ok(out) => {
                     out.within_points(refs.first().copied())?;
-                    return Ok(((out, closed, refs), base, trace));
+                    return Ok(((out, closed, refs), trace));
                 }
                 Err(needed) => {
                     if let Some(&(c, cut)) = needed

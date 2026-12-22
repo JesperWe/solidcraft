@@ -2,7 +2,6 @@
   "en": {
     "cmd.surface.tspline.band": "Set T-spline Continuity Band",
     "ui.tspline.band": "Continuity Band",
-    "ui.tspline.band_order": "As Its Continuity",
     "ui.tspline.band_report": "Band: {width}, tightest bend {radius}",
     "ui.tspline.band_report_flat": "Band: {width}, flat",
     "ui.tspline.band_spread": "Spread",
@@ -13,7 +12,6 @@
   "ja": {
     "cmd.surface.tspline.band": "Tスプラインの連続性バンドを設定",
     "ui.tspline.band": "連続性バンド",
-    "ui.tspline.band_order": "連続性に合わせる",
     "ui.tspline.band_report": "バンド: {width}、最小曲げ半径 {radius}",
     "ui.tspline.band_report_flat": "バンド: {width}、平ら",
     "ui.tspline.band_spread": "広げる",
@@ -24,7 +22,6 @@
   "zh": {
     "cmd.surface.tspline.band": "设置 T 样条连续性带",
     "ui.tspline.band": "连续性带",
-    "ui.tspline.band_order": "随连续性",
     "ui.tspline.band_report": "带：{width}，最紧弯曲 {radius}",
     "ui.tspline.band_report_flat": "带：{width}，平直",
     "ui.tspline.band_spread": "展开",
@@ -35,7 +32,6 @@
   "de": {
     "cmd.surface.tspline.band": "T-Spline-Stetigkeitsband festlegen",
     "ui.tspline.band": "Stetigkeitsband",
-    "ui.tspline.band_order": "Wie die Stetigkeit",
     "ui.tspline.band_report": "Band: {width}, engste Biegung {radius}",
     "ui.tspline.band_report_flat": "Band: {width}, eben",
     "ui.tspline.band_spread": "Verteilt",
@@ -46,7 +42,6 @@
   "ko": {
     "cmd.surface.tspline.band": "T-스플라인 연속성 띠 설정",
     "ui.tspline.band": "연속성 띠",
-    "ui.tspline.band_order": "연속성에 따름",
     "ui.tspline.band_report": "띠: {width}, 가장 급한 굽힘 {radius}",
     "ui.tspline.band_report_flat": "띠: {width}, 평평함",
     "ui.tspline.band_spread": "넓게",
@@ -57,7 +52,6 @@
   "ar": {
     "cmd.surface.tspline.band": "تعيين نطاق استمرارية T-spline",
     "ui.tspline.band": "نطاق الاستمرارية",
-    "ui.tspline.band_order": "حسب الاستمرارية",
     "ui.tspline.band_report": "النطاق: {width}، أضيق انحناء {radius}",
     "ui.tspline.band_report_flat": "النطاق: {width}، مستوٍ",
     "ui.tspline.band_spread": "منتشر",
@@ -68,7 +62,6 @@
   "he": {
     "cmd.surface.tspline.band": "הגדרת רצועת רציפות של T-spline",
     "ui.tspline.band": "רצועת רציפות",
-    "ui.tspline.band_order": "לפי הרציפות",
     "ui.tspline.band_report": "רצועה: {width}, הכיפוף ההדוק ביותר {radius}",
     "ui.tspline.band_report_flat": "רצועה: {width}, שטוחה",
     "ui.tspline.band_spread": "מפוזר",
@@ -79,7 +72,6 @@
   "vi": {
     "cmd.surface.tspline.band": "Đặt dải liên tục T-spline",
     "ui.tspline.band": "Dải liên tục",
-    "ui.tspline.band_order": "Theo độ liên tục",
     "ui.tspline.band_report": "Dải: {width}, chỗ uốn gắt nhất {radius}",
     "ui.tspline.band_report_flat": "Dải: {width}, phẳng",
     "ui.tspline.band_spread": "Trải rộng",

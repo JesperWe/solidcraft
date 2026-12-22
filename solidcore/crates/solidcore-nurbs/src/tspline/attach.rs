@@ -169,9 +169,10 @@
 //!
 //! Star points: inside a star point's rings the surface is Fan and Peters' construction, which no
 //! knot insertion keeps, and a band line within three ring squares of one would need its rings
-//! split first. That is an edit of the saved cage, so the rule makes it there
-//! ([`TSpline::attach_rule_banded`], reported in `round_star`), and the lines then pass outside the
-//! rings; [`TSpline::banded_on`] refuses, as a defect, a band whose lines would still need one.
+//! split first. Splitting them edits the sheet and puts new points at midpoints on the user's cage,
+//! so a band never asks for it: a band whose lines would need it does not fit the grid
+//! ([`TSpline::banded_on`] gives none, [`TSpline::bands_fitting`] says which of several fit), and
+//! its side keeps the cage's own reach.
 //!
 //! Choices: the Cartesian fit is written on the homogeneous numerator with the
 //! weights fixed (the same fit for weights 1; for others it still meets the jets at the stations);
@@ -204,10 +205,6 @@ pub type PieceOrder = ([f64; 2], usize);
 pub const BAND_LEAST: f64 = 0.1;
 /// The most fraction of the first cell a thin band takes: the band ends inside the first cell.
 pub const BAND_MOST: f64 = 0.5;
-/// The fraction of the first cell a thin band takes unless a side gives its own : half of the first
-/// cell.
-pub const BAND_DEFAULT: f64 = 0.5;
-
 /// A thin band on a run (module notes, Thin bands): the chart and side of the run's name (any of
 /// its parts), the side's highest order (a G0 side has no band) and the band's fraction of the
 /// first cell, from [`BAND_LEAST`] to [`BAND_MOST`].
