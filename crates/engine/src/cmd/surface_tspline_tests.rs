@@ -459,8 +459,10 @@ fn a_side_attached_at_g0_runs_along_the_edge_and_keeps_its_fit_when_detached() {
     assert_eq!((&after[0].to, &after[0].pins), (&before[0].to, &before[0].pins), "{after:?}");
 
     // The continuity band: a side is Spread, with no strip, unless a thin band is asked for. Half
-    // the first cell (30 mm here, so the band is at most 15 mm wide, the cells being even) is listed
-    // in the net with its width, its tightest radius where it bends, and its inner edge; a quarter
+    // the first cell (30 mm here, the cells being even, so its inner edge lies 15 mm in, at y = 15)
+    // is listed in the net with its width, its tightest radius where it bends, and its inner edge.
+    // The width is the straight distance from the side to that edge, and the sheet falls from z = 20
+    // at the side towards z = 0, so it is from 15 to hypot(15, 20) = 25 mm; a quarter
     // cell is narrower. At Tangent a thin side and a spread one lock the same rows, the frame and
     // the edge; at Curvature a thin side frees its first inner row, its tangent handle, which a
     // spread side locks.
@@ -478,7 +480,8 @@ fn a_side_attached_at_g0_runs_along_the_edge_and_keeps_its_fit_when_detached() {
     let b = net_band(&mut s);
     assert_eq!(b["fraction"], json!(0.5), "{b}");
     let half = f(&b["width_mm"][1]);
-    assert!(f(&b["width_mm"][0]) > 0.0 && half <= 15.0 + 1e-6, "{b}");
+    assert!(b["inner"].as_array().is_some_and(|p| p.iter().all(|q| (f(&q[1]) - 15.0).abs() < 1e-6)), "half the first cell in: {b}");
+    assert!(f(&b["width_mm"][0]) >= 15.0 - 1e-6 && half <= 25.0 + 1e-6, "{b}");
     assert!(b["radius_mm"].is_null() || f(&b["radius_mm"]) > 0.0, "{b}");
     assert!(b["inner"].as_array().is_some_and(|p| p.len() >= 2), "{b}");
     assert_eq!(locks(&mut s), spread_g1, "at Tangent thin and spread lock the frame and edge rows alike");
@@ -875,22 +878,24 @@ fn a_pentagons_side_attaches_by_either_of_its_kites() {
 
 /// Per-edge orders, on the block [0, 10] × [−5, 0] × [−10, 0] of solidcore's
 /// own case: side t0 of a flat 15 × 5 sheet attached at Touch to the top's short left edge, from
-/// (0, −5, 0) to (0, 0, 0), and on to its front edge, to (10, 0, 0). The front edge set to Tangent
+/// (0, −5, 0) to (0, 0, 0), and on to its front edge, to (10, 0, 0). The front edge set to Curvature
 /// alone (continuing the top face, the one the sheet points away from, as solidcore's case pins the
 /// front face only to fold the sheet), the net lists both edges of the chain at their middles,
 /// only the front one with its own order, and the side is saved with that edge by name. The order
-/// reaches the build: it locks a second row along the front edge only, so more points than at Touch
-/// throughout and fewer than at Tangent throughout, and a point the whole side's Tangent rows
-/// would lock moves. Set back to the side's Touch, the edge's own order goes, fewer points are
+/// reaches the build: Touch and Tangent lock the same two rows (the frame and the edge), and Curvature
+/// the first inner row too, here along the front edge only, so more points than at Touch
+/// throughout and fewer than at Curvature throughout, and a point the whole side's Curvature rows
+/// would lock moves. Eight spans of 15/8 mm along the side: the first two functions end by 3.75 mm,
+/// before the front edge begins at 5 mm, so their inner points stay free. Set back to the side's Touch, the edge's own order goes, fewer points are
 /// locked, and a side of one order has no ease. An edge off the chain is refused and changes
 /// nothing.
 #[test]
 fn an_edge_of_a_chain_takes_its_own_order_and_the_side_eases_between() {
     let mut s = Session::default();
     run(&mut s, "solid.box", json!({"corner": [0, -5, -10], "length": 10, "width": 5, "height": 10, "body_name": "Block"}));
-    run(&mut s, "surface.tspline", json!({"size": [15, 5], "spans": [4, 2], "centred": false, "name": "Sheet"}));
+    run(&mut s, "surface.tspline", json!({"size": [15, 5], "spans": [8, 2], "centred": false, "name": "Sheet"}));
     run(&mut s, "surface.tspline.attach", json!({"feature": "Sheet", "side": "t0", "edges": [[0, -2.5, 0], [5, 0, 0]], "order": "g0"}));
-    let r = run(&mut s, "surface.tspline.edge_order", json!({"feature": "Sheet", "side": "t0", "edge": [5, 0, 0], "order": "g1"}));
+    let r = run(&mut s, "surface.tspline.edge_order", json!({"feature": "Sheet", "side": "t0", "edge": [5, 0, 0], "order": "g2"}));
     assert_eq!(r["side"], json!({"chart": 0, "side": "t0"}), "{r}");
 
     let n = run(&mut s, "surface.tspline.net", json!({"feature": "Sheet"}));
@@ -899,7 +904,7 @@ fn an_edge_of_a_chain_takes_its_own_order_and_the_side_eases_between() {
     let near = |e: &Value, p: [f64; 3]| (0..3).all(|i| (f(&e["at"][i]) - p[i]).abs() < 1e-6);
     let front = edges.iter().find(|e| near(e, [5.0, 0.0, 0.0])).cloned().unwrap_or_default();
     let left = edges.iter().find(|e| near(e, [0.0, -2.5, 0.0])).cloned().unwrap_or_default();
-    assert_eq!((&front["order"], &front["own"], &front["side"]), (&json!("g1"), &json!(true), &json!("t0")), "{n}");
+    assert_eq!((&front["order"], &front["own"], &front["side"]), (&json!("g2"), &json!(true), &json!("t0")), "{n}");
     assert_eq!((&left["order"], &left["own"]), (&json!("g0"), &json!(false)), "{n}");
     assert_eq!(n["attached"], json!([{"chart": 0, "side": "t0", "order": "g0", "to": "edges"}]), "the side keeps its own order: {n}");
 
@@ -911,20 +916,20 @@ fn an_edge_of_a_chain_takes_its_own_order_and_the_side_eases_between() {
     };
     let Some((_, _, definition, attached)) = sheet(&s) else { panic!("no sheet") };
     let own = &attached[0].edge_orders;
-    assert!(own.len() == 1 && own[0].order == solidcraft_kernel::Continuity::G1 && !own[0].edge_name.is_empty(), "{own:?}");
+    assert!(own.len() == 1 && own[0].order == solidcraft_kernel::Continuity::G2 && !own[0].edge_name.is_empty(), "{own:?}");
     let locked = |n: &Value| n["locked"].as_array().map(|l| l.iter().map(|x| *x == Value::Bool(true)).collect::<Vec<bool>>()).unwrap_or_default();
     let count = |l: &Vec<bool>| l.iter().filter(|x| **x).count();
     let per_edge = locked(&n);
-    // The whole side at Tangent locks its first two rows; the build locks the second only along
-    // the front edge, so a point of the left edge's second row is free, and moves.
+    // The whole side at Curvature locks its first inner row; the build locks that row only along
+    // the front edge, so a point of it beside the left edge is free, and moves.
     let whole =
-        solidcraft_doc::tspline_surface::Attachment { order: solidcraft_kernel::Continuity::G1, edge_orders: Vec::new(), ..attached[0].clone() };
+        solidcraft_doc::tspline_surface::Attachment { order: solidcraft_kernel::Continuity::G2, edge_orders: Vec::new(), ..attached[0].clone() };
     let side_wide = definition.locked(std::slice::from_ref(&whole)).unwrap_or_default();
-    assert!(count(&per_edge) < count(&side_wide), "fewer than the whole side at Tangent: {per_edge:?} {side_wide:?}");
+    assert!(count(&per_edge) < count(&side_wide), "fewer than the whole side at Curvature: {per_edge:?} {side_wide:?}");
     let hidden: Vec<u64> = n["frame"].as_array().into_iter().flatten().filter_map(Value::as_u64).collect();
     let k = (0..per_edge.len())
         .find(|&k| side_wide.get(k) == Some(&true) && !per_edge[k] && !hidden.contains(&(k as u64)))
-        .unwrap_or_else(|| panic!("a point the side's Tangent rows would lock, free beside the Touch edge: {n}"));
+        .unwrap_or_else(|| panic!("a point the side's Curvature rows would lock, free beside the Touch edge: {n}"));
     run(&mut s, "surface.tspline.move_points", json!({"feature": "Sheet", "points": [n["points"][k].clone()], "by": [0, 0, 1]}));
     // How the side meets its chain, as the sheet is built.
     let seam = |s: &Session| {
@@ -949,7 +954,7 @@ fn an_edge_of_a_chain_takes_its_own_order_and_the_side_eases_between() {
     let n = run(&mut s, "surface.tspline.net", json!({"feature": "Sheet"}));
     assert!(n["chain_edges"].as_array().is_some_and(|e| e.len() == 2 && e.iter().all(|e| e["own"] == json!(false))), "{n}");
     let touch = locked(&n);
-    assert!(count(&touch) < count(&per_edge), "Tangent along the front edge locked a second row there: {touch:?} {per_edge:?}");
+    assert!(count(&touch) < count(&per_edge), "Curvature along the front edge locked the first inner row there: {touch:?} {per_edge:?}");
     let one = seam(&s);
     assert_eq!((one.ease_angle, one.ease_curvature), (0.0, 0.0), "a side of one order has no ease: {one:?}");
 }
@@ -963,14 +968,15 @@ fn an_edge_of_a_chain_takes_its_own_order_and_the_side_eases_between() {
 /// (one the start leaves free) moved up 1 mm is saved as that offset and stays there when the fill is built again, the lid still
 /// sewn in: one closed body, larger than 32000 mm³. Every point the net draws free moves and every
 /// point it draws held is refused (the net and the move share one rule). A split of a middle
-/// square (four spans, so it touches no side) rebases: the cage built again from the start on the new
+/// square rebases: the cage built again from the start on the new
 /// grid and the rebased offsets is the cage the split saved, point for point, and at every free point
-/// the split worked out on its own, so the shape does not move at the edit. Join off gives the block its pocket back
+/// the split and its sides' rule (which adds lines beside the sides) worked out on their own, so the
+/// rebase moves nothing. Join off gives the block its pocket back
 /// and Join on sews the shaped lid in again. Saved offsets that are not one per free point are
 /// refused as malformed, naming the fill. A pocket round an island, its rim and the island's top
 /// edges picked together, fills as a ring round the island, joined into a closed block of
-/// 32000 mm³. A square pocket's corners marked straight fill as an O-grid, and two marks taken away
-/// lay it out again. A block's top face replaced stays closed at its volume, fitted to rounding, the
+/// 32000 mm³. A square pocket's corners marked straight fill as an O-grid, two of them as a lens,
+/// and a mark moved or taken away lays it out again. A block's top face replaced stays closed at its volume, fitted to rounding, the
 /// old face gone and the saved form read back as written. Two openings picked together are
 /// refused; each refusal
 /// leaves the design as it was. How a fill and a replacement meet their edges changes after
@@ -1001,7 +1007,6 @@ fn a_fill_lids_a_pocket_keeps_its_offsets_through_a_split_and_refuses_two_openin
     assert_eq!((outer.len(), pocket.len()), (6, 5), "{before:?}");
 
     let rim = json!([[20, 10, 20], [30, 20, 20], [20, 30, 20], [10, 20, 20]]);
-    // Four spans: a square in the middle of the cage touches no side, so its split adds no rim point.
     let r = run(&mut s, "surface.tspline.fill", json!({"edges": rim, "order": "g0", "spans": 4, "name": "Lid"}));
     assert_eq!(r["changed_bodies"], json!(["Block"]), "joined, the block takes the fill: {r}");
     assert!(r["created_bodies"].as_array().is_some_and(Vec::is_empty), "{r}");
@@ -1089,8 +1094,8 @@ fn a_fill_lids_a_pocket_keeps_its_offsets_through_a_split_and_refuses_two_openin
     assert!(shaped > 32000.0 + 1e-3, "the shaped lid bulges out of the block, closed: {m}");
 
     // A split rebases: the shape does not move at the edit. The split asked of the cage as shown,
-    // worked out here on its own, is what the rebuild must reproduce at every free point (the rim's
-    // rows are fitted to the rim again).
+    // then refined as four sides attached at Touch ask, worked out here on its own, is what the
+    // rebuild must reproduce at every free point (the rim's rows are fitted to the rim again).
     let middle = |q: &Value| (f(&q["point"][0]) - 20.0).det_hypot(f(&q["point"][1]) - 20.0);
     let square = n["squares"]
         .as_array()
@@ -1108,7 +1113,22 @@ fn a_fill_lids_a_pocket_keeps_its_offsets_through_a_split_and_refuses_two_openin
         }
         _ => panic!("a T-spline Surface"),
     };
-    let expected = shown.split_report(&[pick]).unwrap().definition.placed_points();
+    let sides: Vec<_> = {
+        use solidcraft_doc::tspline_surface::{AttachTo, Attachment, Side};
+        let edge = |x: f64, y: f64| vec![solidcraft_doc::Position(solidcraft_kernel::api::Vec3::new(x, y, 20.0))];
+        [(Side::S0, edge(30.0, 20.0)), (Side::S1, edge(10.0, 20.0)), (Side::T0, edge(20.0, 30.0)), (Side::T1, edge(20.0, 10.0))]
+            .map(|(side, edges)| Attachment {
+                side,
+                chart: 0,
+                to: AttachTo::Edges { body: "Block".to_string().into(), edges, edge_names: Vec::new() },
+                order: solidcraft_kernel::Continuity::G0,
+                pins: Vec::new(),
+                edge_orders: Vec::new(),
+                band: None,
+            })
+            .to_vec()
+    };
+    let expected = shown.split_report(&[pick]).unwrap().definition.attach_rule_closed(&sides).unwrap().definition.placed_points();
     run(&mut s, "surface.tspline.split", json!({"feature": "Lid", "squares": [{"chart": square["chart"], "at": square["at"]}]}));
     let split = run(&mut s, "surface.tspline.net", json!({"feature": "Lid"}));
     let saved_points = match lid(&s) {
@@ -1120,9 +1140,8 @@ fn a_fill_lids_a_pocket_keeps_its_offsets_through_a_split_and_refuses_two_openin
     for (b, w) in built.iter().zip(&saved_points) {
         assert!((b[0] - w.x).abs() < 1e-9 && (b[1] - w.y).abs() < 1e-9 && (b[2] - w.z).abs() < 1e-9, "built {b:?}, saved {w:?}");
     }
-    // A middle square touches no side, so the fill's rule refines nothing more: the cage built
-    // again is the split's own at every free point (the shape did not move at the edit).
-    assert_eq!(expected.len(), built.len(), "the rule added no line: {split}");
+    // The cage built again is the split's and the rule's own at every free point.
+    assert_eq!(expected.len(), built.len(), "the split and the sides' rule, no line more: {split}");
     let free_after = free_points(&s);
     assert!(free_after.iter().filter(|x| **x).count() > free_now.iter().filter(|x| **x).count(), "the split adds free points");
     for k in (0..built.len()).filter(|&k| free_after.get(k).copied().unwrap_or(false)) {
@@ -1167,14 +1186,26 @@ fn a_fill_lids_a_pocket_keeps_its_offsets_through_a_split_and_refuses_two_openin
     // did is Touch (g0) on all four, and a plane with G0 edges is fitted to rounding:
     // the cage is the flat start in z = 20, so each fit distance is the rounding of points of size
     // at most 360 mm through some thousand operations, under 360 · 1e3 · 2.2e-16 ≈ 8e-11 mm, so
-    // 1e-9 mm holds it. The block stays closed at 40 · 40 · 20 = 32000 mm³, and the top face's name
-    // is gone from it.
+    // 1e-9 mm holds it. The block stays closed at 40 · 40 · 20 = 32000 mm³, and the top face,
+    // 40 · 40 = 1600 mm², is gone from it. The new faces have no history on the block, so while they
+    // lie flat in the old face's plane they are named from geometry, after it
+    // (docs/design/kernel-layer.md).
     run(&mut s, "solid.box", json!({"corner": [300, 0, 0], "length": 40, "width": 40, "height": 20, "body_name": "Slab"}));
-    let slab_faces = |s: &mut Session| -> Vec<(String, f64)> {
+    // The faces in the slab's top plane: their names and areas.
+    let top_faces = |s: &mut Session| -> Vec<(String, f64)> {
         let r = run(s, "model.faces", json!({"body": "Slab"}));
-        r["faces"].as_array().into_iter().flatten().map(|x| (x["name"].as_str().unwrap_or_default().to_string(), f(&x["centroid"][2]))).collect()
+        let at_top = |x: &&Value| (f(&x["centroid"][2]) - 20.0).abs() < 1e-6;
+        r["faces"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(at_top)
+            .map(|x| (x["name"].as_str().unwrap_or_default().to_string(), f(&x["area"])))
+            .collect()
     };
-    let top = slab_faces(&mut s).into_iter().find(|(_, z)| (z - 20.0).abs() < 1e-9).map(|(n, _)| n).unwrap_or_else(|| panic!("the slab's top"));
+    let old = top_faces(&mut s);
+    assert!(old.len() == 1 && (old[0].1 - 1600.0).abs() < 1e-6, "the slab's top: {old:?}");
+    let top = old[0].0.clone();
     let r = run(&mut s, "surface.tspline.replace", json!({"face": [320, 20, 20], "name": "New top"}));
     assert_eq!(r["changed_bodies"], json!(["Slab"]), "{r}");
     assert!(f(&r["fit"]["worst"]) < 1e-9 && r["fit"]["stations"].as_u64().is_some_and(|n| n > 0), "{r}");
@@ -1186,7 +1217,9 @@ fn a_fill_lids_a_pocket_keeps_its_offsets_through_a_split_and_refuses_two_openin
     let b = slab(&mut s);
     assert_eq!(b["closed"], json!(true), "{b}");
     assert!((f(&b["volume_mm3"]) - 32000.0).abs() < 32e-3, "the volume is unchanged: {b}");
-    assert!(!slab_faces(&mut s).iter().any(|(n, _)| *n == top), "the old top face is gone");
+    let new = top_faces(&mut s);
+    assert!(new.iter().all(|(_, area)| *area < 1599.0), "the old top face is gone: {new:?}");
+    assert!((new.iter().map(|(_, area)| area).sum::<f64>() - 1600.0).abs() < 1e-3, "the new faces cover its place: {new:?}");
     let kind = s.doc.features.iter().find(|x| x.name == "New top").map(|x| x.kind.clone()).unwrap_or_else(|| panic!("no replacement"));
     let saved = serde_json::to_value(&kind).unwrap();
     assert_eq!(
@@ -1296,9 +1329,10 @@ fn a_fill_lids_a_pocket_keeps_its_offsets_through_a_split_and_refuses_two_openin
 
     // Marks on the rim: a square pocket's four corners marked straight
     // leave a rim with no corner, so the layout is an O-grid, joined over the pocket as before
-    // (40 · 40 · 20 = 32000 mm³); the marks are saved by their edges' names. Two opposite marks
-    // taken away (surface.tspline.mark) give back two corners: the fill is laid out again, with
-    // two marks saved, and still fills the pocket.
+    // (40 · 40 · 20 = 32000 mm³); the marks are saved by their edges' names. One mark taken
+    // away (surface.tspline.mark) would leave a rim with one corner, which no layout takes: refused
+    // with what to do, nothing changed. Filled again with two opposite corners marked, the rim has
+    // two corners, and still fills the pocket.
     run(&mut s, "solid.box", json!({"corner": [400, 0, 0], "length": 40, "width": 40, "height": 20, "body_name": "Marked"}));
     run(&mut s, "solid.box", json!({"corner": [410, 10, 10], "length": 20, "width": 20, "height": 10, "operation": "cut", "targets": ["Marked"]}));
     let square = json!([[420, 10, 20], [430, 20, 20], [420, 30, 20], [410, 20, 20]]);
@@ -1326,11 +1360,19 @@ fn a_fill_lids_a_pocket_keeps_its_offsets_through_a_split_and_refuses_two_openin
         saved_marks.len() == 4 && saved_marks.iter().all(|c| c["as"] == json!("straight") && c["edge_name"].as_str().is_some_and(|n| !n.is_empty())),
         "{saved_marks:?}"
     );
-    for (x, y) in [(410, 10), (430, 30)] {
-        run(&mut s, "surface.tspline.mark", json!({"feature": "Marked lid", "at": [x, y, 20], "as": "none"}));
-    }
-    assert_eq!(corners(&s).len(), 2, "two marks left");
-    assert!((f(&marked(&mut s)["volume_mm3"]) - 32000.0).abs() < 32e-3, "laid out again, the pocket still filled");
+    let design = s.doc.clone();
+    let e = s.execute("surface.tspline.mark", &json!({"feature": "Marked lid", "at": [410, 10, 20], "as": "none"}));
+    assert!(e.as_ref().is_err_and(|e| e.to_string().contains("make a second corner")), "one corner: {e:?}");
+    assert_eq!(s.doc, design, "a refused mark changes nothing");
+    run(&mut s, "edit.undo", json!({}));
+    let r = run(
+        &mut s,
+        "surface.tspline.fill",
+        json!({"edges": square, "order": "g0", "name": "Marked lid", "corners": [straight(430, 10), straight(410, 30)]}),
+    );
+    assert_eq!(r["layout"]["family"], json!("lens"), "{r}");
+    assert_eq!(corners(&s).len(), 2, "two marks saved");
+    assert!((f(&marked(&mut s)["volume_mm3"]) - 32000.0).abs() < 32e-3, "two corners, the pocket still filled");
     // The net gives the rim's four edges for the editor's markers, and its two marks.
     let net = run(&mut s, "surface.tspline.net", json!({"feature": "Marked lid"}));
     assert_eq!(net["fill_rim"].as_array().map(Vec::len), Some(4), "{}", net["fill_rim"]);
@@ -1353,6 +1395,12 @@ fn a_fill_lids_a_pocket_keeps_its_offsets_through_a_split_and_refuses_two_openin
     let e = s.execute("surface.tspline.mark", &json!({"feature": "Marked lid", "at": [420, 20, 20], "as": "none"}));
     assert!(e.is_err(), "no mark there: {e:?}");
     assert_eq!(s.doc, design, "a refused mark changes nothing");
+    // A mark taken away gives its corner back: three corners, a fan, the pocket still filled.
+    run(&mut s, "surface.tspline.mark", json!({"feature": "Marked lid", "at": [410, 10, 20], "as": "none"}));
+    assert_eq!(corners(&s).len(), 1, "one mark left");
+    let layout = run(&mut s, "surface.tspline.net", json!({"feature": "Marked lid"}))["fill_layout"].clone();
+    assert_eq!((layout["family"].as_str(), layout["corners"].as_array().map(Vec::len)), (Some("fan"), Some(3)), "{layout}");
+    assert!((f(&marked(&mut s)["volume_mm3"]) - 32000.0).abs() < 32e-3, "laid out again, the pocket still filled");
 
     // Two openings picked together.
     run(&mut s, "solid.box", json!({"corner": [100, 0, 0], "length": 60, "width": 30, "height": 20, "body_name": "Plate"}));
