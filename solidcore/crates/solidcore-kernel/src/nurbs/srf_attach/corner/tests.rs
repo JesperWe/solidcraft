@@ -8,12 +8,14 @@
 //! edge along the other is the degenerate band, where each side fades by its own values; a corner
 //! of two vertices
 //! apart, or of a piece scaled to a constant weight, keeps one corner point and both edges
-//! unbent; a sampled field at a corner builds, is not exact, and holds G0.
+//! unbent; a sampled field at a corner builds, is not exact, and holds G0; and a lean at a corner runs
+//! on through the joints of a curve beside it.
 
 use super::*;
 use crate::math::Vec3;
-use crate::nurbs::math::CPoint;
-use crate::nurbs::srf_attach::field::{iso, plane, sample_sites, sampled, Sense, Station};
+use crate::nurbs::knots::Side;
+use crate::nurbs::math::{CPoint, NOW};
+use crate::nurbs::srf_attach::field::{iso, map_pts, plane, sample_sites, sampled, Sense, Station};
 use crate::nurbs::srf_attach::targets::{
     euclidean_jet, regrouped, side_plan, side_rows, Piece, SideInput, Vertex,
 };
@@ -604,6 +606,145 @@ fn a_vertex_a_hair_before_the_corner_face_keeps_the_run() {
                     );
                 }
             }
+        }
+    }
+}
+
+/// A corner's lean runs on through the joints of the curve beside it (`targets`' module notes, A lean
+/// runs on through the cuts). The plane z = 0, side `b` leaving the corner at the slant `(1, 2)`, so
+/// `a`, along x there, leans; `a` follows its free row, its corner at its start or its end.
+/// - A line with a joint (a knot held three times, which changes no point) a length `h` from the
+///   corner has the rows of the line without one. The bound is rounding's: a stretch's `T_2` holds
+///   second differences over `h`, so `1e-12 / h²`. Brought to 0 at the joint, the lean was 0 there.
+/// - Two cubics with one derivative at their joint and other second derivatives (by `(0, -3)`): the
+///   lean at the joint is not 0, `T_1` has one slope on both sides and `T_2` one value, to `1e-10` of
+///   sizes of order 1 to 10. The jump
+///   of `-α N_us + β E''` alone would make the slopes differ by 3 or more.
+#[test]
+fn a_corners_lean_runs_on_through_a_joint() {
+    let slant = line(Vec3::ZERO, Vec3::new(1.0, 2.0, 0.0));
+    // a side along `e`, whose parameter runs away from the corner, on `[0, 1]`
+    let rows = |e: &Curve, order: usize, at_end: bool| {
+        let (lo, hi) = e.param_bounds();
+        let fa = plane(e, Vec3::Z, Sense::Reversed, 2).unwrap();
+        let fb = plane(&slant, Vec3::Z, Sense::Natural, 2).unwrap();
+        let pieces = [Piece {
+            field: &fa,
+            range: [lo, hi],
+            reversed: at_end,
+            side_range: [0.0, 1.0],
+            joints: &[],
+        }];
+        let free = Vec3::new(0.2, 1.0, 0.0);
+        let v = Vertex {
+            d_free: free,
+            fade: 0.25,
+            bisect: None,
+        };
+        let side = SideInput {
+            pieces: &pieces,
+            order,
+            vertices: &[v, v],
+            corners: [!at_end, at_end],
+            lines: &[],
+        };
+        let mut pa = side_plan(&side, None).unwrap();
+        pa.follow(&[], &mut |_| Ok(free)).unwrap();
+        let pb = plan_of(&fb, order, Vec3::X, false);
+        let [ca, _] = corner_solve(
+            CornerSide { plan: &pa, at_end },
+            CornerSide {
+                plan: &pb,
+                at_end: false,
+            },
+            None,
+        )
+        .unwrap();
+        assert!(ca.hold.full(), "G{order}, end {at_end}: {:?}", ca.hold);
+        let ends = if at_end {
+            [None, Some(&ca)]
+        } else {
+            [Some(&ca), None]
+        };
+        let made = side_rows(&pa, ends, None).unwrap();
+        assert!(!made.faded, "G{order}, end {at_end}");
+        made.pieces[0].rows.clone()
+    };
+    let from = |x: f64, at_end: bool| if at_end { 1.0 - x } else { x };
+    let jointed = |h: f64| {
+        let at = [0.0, h / 3.0, 2.0 * h / 3.0, h];
+        let rest = [1.0, 2.0, 3.0].map(|i| h + (1.0 - h) * i / 3.0);
+        let pts = at
+            .iter()
+            .chain(&rest)
+            .map(|&x| CPoint::from_point(Vec3::X * x))
+            .collect();
+        let knots = vec![0.0, 0.0, 0.0, 0.0, h, h, h, 1.0, 1.0, 1.0, 1.0];
+        Curve::new(pts, 3, knots).unwrap()
+    };
+    let bent = {
+        let pts = [
+            [0.0, 0.0],
+            [1.0, 0.0],
+            [2.0, 0.2],
+            [3.0, 0.6],
+            [4.0, 1.0],
+            [5.0, 1.1],
+            [6.0, 1.0],
+        ]
+        .iter()
+        .map(|&[x, y]| CPoint::from_point(Vec3::new(x, y, 0.0)))
+        .collect();
+        let knots = vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 2.0, 2.0, 2.0, 2.0];
+        Curve::new(pts, 3, knots).unwrap()
+    };
+    for (order, at_end) in [(1, false), (1, true), (2, false), (2, true)] {
+        let plain = rows(&line(Vec3::ZERO, Vec3::X), order, at_end);
+        for h in [0.3, 0.05] {
+            let made = rows(&jointed(h), order, at_end);
+            for i in 0..=40 {
+                for x in [f64::from(i) / 40.0, h * f64::from(i) / 20.0] {
+                    let u = from(x, at_end);
+                    let (got, want) = (
+                        euclidean_jet(&made, u).unwrap(),
+                        euclidean_jet(&plain, u).unwrap(),
+                    );
+                    for j in 0..=order {
+                        assert!(
+                            (got[j] - want[j]).length() <= 1e-12 / (h * h),
+                            "G{order}, end {at_end}, h = {h}, x = {x}: row {j} {:?}, not {:?}",
+                            got[j],
+                            want[j]
+                        );
+                    }
+                }
+            }
+        }
+        let made = rows(&bent, order, at_end);
+        // each row a vector spline: read as a polynomial curve
+        let jet = |row: &Curve, side: Side| {
+            let poly = map_pts(row, |p| CPoint::new(p.x, p.y, p.z, NOW)).unwrap();
+            let d = poly.derivs(0.5, side, 1).unwrap();
+            [d[0], d[1]]
+        };
+        let [l, r] = [Side::Left, Side::Right].map(|s| jet(&made[1], s));
+        let along = jet(&made[0], Side::Left)[1];
+        let lean = l[0].dot(along) / along.length();
+        assert!(lean.abs() > 0.1, "G{order}, end {at_end}: leans by {lean}");
+        for j in 0..2 {
+            assert!(
+                (l[j] - r[j]).length() < 1e-10,
+                "G{order}, end {at_end}: derivative {j} of T_1 is {:?} and {:?}",
+                l[j],
+                r[j]
+            );
+        }
+        if order == 2 {
+            let [l, r] = [Side::Left, Side::Right].map(|s| jet(&made[2], s)[0]);
+            assert!(
+                (l - r).length() < 1e-10,
+                "end {at_end}: T_2 {l:?} and {r:?}"
+            );
         }
     }
 }

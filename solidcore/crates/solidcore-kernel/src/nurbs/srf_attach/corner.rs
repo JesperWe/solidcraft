@@ -91,7 +91,9 @@
 //! Hermite basis on the corner piece, `φ_l^(i)(0) = δ_il` (`i <= 2`) and flat to second order at
 //! its far end: Bernstein coefficients `(1,1,1,0,0,0)`, `(0, h/5, 2h/5, 0,0,0)`,
 //! `(0, 0, h^2/20, 0,0,0)`. No knot is inserted; the change stays in the corner face. Where the
-//! corner is compatible the fade is the size of rounding. The bound: `max t (1-t)^3 (1+3t) =
+//! corner is compatible the fade is the size of rounding. Here and above, on a side that follows its
+//! free row the corner piece is its whole corner face, the curve's joints inside it passed
+//! ([`super::targets`], A lean runs on through the cuts): `h` is that length. The bound: `max t (1-t)^3 (1+3t) =
 //! 16/81` at `t = 1/3`, so with half a residual `R_n` on a side, `S_v` leaves that side's
 //! tangent plane on `(0, h)` by `sin θ <= (8h/81) |R_n| / (min w ω^a_0 min |S_v|)`.
 //!
@@ -140,7 +142,7 @@ use crate::nurbs::math::{gamma, CPoint};
 
 use super::field::{deriv, lin4, ops};
 use super::targets::{
-    base2, l1, l4, mag, piece_rows, span, End, EndValues, Frame, Rows, SidePlan, D3_OPS,
+    base2, l1, l4, mag, piece_rows, span, End, EndValues, Frame, Reach, Rows, SidePlan, D3_OPS,
     RESIDUAL1_OPS, WRAP_END, WRAP_START,
 };
 
@@ -233,7 +235,8 @@ struct Work<'p> {
     near: EndValues,
     far: EndValues,
     fades: [f64; 2],
-    /// The corner stretch's length.
+    /// Where the corner's values run out, and its length.
+    reach: Reach,
     h: f64,
     /// The rows at the corner end, and their frame (G1 and up).
     end: End,
@@ -278,7 +281,7 @@ impl<'p> Work<'p> {
         .copied()
         .ok_or_else(missing)?;
         let fades = plan.fades.get(index).copied().ok_or_else(missing)?;
-        let (lo, hi) = rows.bounds();
+        let reach = Reach::of(plan, side.at_end)?;
         let end = rows.end(side.at_end)?;
         Ok(Self {
             plan,
@@ -293,7 +296,8 @@ impl<'p> Work<'p> {
             },
             far,
             fades,
-            h: hi - lo,
+            h: reach.length(),
+            reach,
             end,
             frame: None,
             omega: [1.0, 0.0, 0.0],
@@ -322,10 +326,16 @@ impl<'p> Work<'p> {
 
     /// The corner stretch's rows from the values found so far.
     fn build(&mut self) -> Result<()> {
-        let (s, t) = if self.at_end {
-            (self.far, self.near)
+        let mut parts = if self.reach.passes() {
+            self.reach.parts(self.plan, &self.rows, &self.near, 1)?
         } else {
-            (self.near, self.far)
+            Vec::new()
+        };
+        // on a reach past a cut, this stretch's part of its functions and fades
+        let (s, t, fades) = match parts.pop() {
+            Some((_, p)) => (p.s, p.t, Some(p.fades)),
+            None if self.at_end => (self.far, self.near, None),
+            None => (self.near, self.far, None),
         };
         let (rows, _) = piece_rows(
             &self.rows,
@@ -334,7 +344,9 @@ impl<'p> Work<'p> {
             None,
             (self.fades, &self.plan.places),
             self.order,
-            [None, None],
+            fades
+                .as_ref()
+                .map_or([None, None], |[a, b]| [Some(a), Some(b)]),
         )?;
         self.built = rows;
         Ok(())

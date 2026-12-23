@@ -1531,26 +1531,24 @@ fn a_fill_that_bends_tighter_than_a_rounded_corner_tells_it() {
     }
 }
 
-/// A fill that turns over tells it: the [`cornered_window`] at Tangent with 4 spans
-/// a side, at two sizes. With 3 spans it does not turn over, and neither has a rounded corner.
+/// A fill that turns over tells it: an arrowhead ([`side_window`]), whose reflex corner at (0, 55) the
+/// sheet of 3 spans a side at Tangent does not get round, at two sizes. At Curvature it does, and
+/// neither has a rounded corner.
 #[test]
 fn a_fill_that_turns_over_tells_it() {
     crate::test_corpus::rig_fixes();
-    for r in [25.0, 200.0] {
-        let (sheet, chain) = cornered_window(r);
-        for (spans, over) in [(3, false), (4, true)] {
+    let arrowhead = [[-18.0, 30.0], [0.0, 55.0], [18.0, 30.0], [0.0, 90.0]];
+    for k in [1.0, 8.0] {
+        let (sheet, chain) = side_window(&arrowhead, 0.02, k);
+        for (order, over) in [(1, true), (2, false)] {
             let made = filled_sheet(&FillRim {
-                order: 1,
-                spans,
+                order,
+                spans: 3,
                 ..rim(&sheet, &chain)
             })
             .unwrap();
-            assert_eq!(
-                made.sheet.turned_over.is_some(),
-                over,
-                "radius {r}, {spans} spans"
-            );
-            assert_eq!(told_corners(&made).0, 0, "radius {r}, {spans} spans");
+            assert_eq!(made.sheet.turned_over.is_some(), over, "size {k}, G{order}");
+            assert_eq!(told_corners(&made).0, 0, "size {k}, G{order}");
         }
     }
 }
@@ -1611,6 +1609,123 @@ fn a_fill_of_a_scaled_part_is_the_scaled_fill() {
                     "{name}, {spans} spans: {a} from the tube as drawn, {b} eight times as large"
                 );
             }
+        }
+    }
+}
+
+/// The window that a bar along y with the closed profile through `points` (x, z) cuts in the side
+/// y > 0 of a tube of radius 25 about z, 120 high, the whole `k` times as large: a real corner at
+/// each point. Each side of the profile is one cubic, bowed by `bow` of its length to its right.
+fn side_window(points: &[[f64; 2]], bow: f64, k: f64) -> (Body, Vec<(usize, bool)>) {
+    let n = points.len();
+    let profile: Vec<Profile> = (0..n)
+        .map(|i| {
+            let (a, b) = (points[i], points[(i + 1) % n]);
+            let d = [b[0] - a[0], b[1] - a[1]];
+            let on = |f: f64, w: f64| {
+                let [x, z] = [a[0] + d[0] * f + d[1] * w, a[1] + d[1] * f - d[0] * w];
+                [x * k, 0.0, z * k, 1.0]
+            };
+            Profile::Nurbs {
+                degree: 3,
+                points: vec![on(0.0, 0.0), on(0.3, bow), on(0.7, bow), on(1.0, 0.0)],
+                knots: vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
+            }
+        })
+        .collect();
+    let bar = extrude(
+        &profile,
+        [0.0, 1.0, 0.0],
+        60.0 * k,
+        0.0,
+        DraftCorner::Round,
+        true,
+    )
+    .unwrap();
+    window_sheet(
+        make_cylinder([0.0; 3], 25.0 * k, 120.0 * k).unwrap(),
+        bar,
+        &|s: &Surface| matches!(s, Surface::Cylinder { .. }),
+        &|p: [f64; 3]| p[1] > 0.0 && p[2] > 5.0 * k && p[2] < 115.0 * k,
+    )
+}
+
+/// An opening at a size, by name, with the orders and spans it is filled at.
+type CorneredOpening<'a> = (
+    &'a str,
+    Box<dyn Fn(f64) -> (Body, Vec<(usize, bool)>) + 'a>,
+    &'a [(usize, usize)],
+);
+
+/// A fill of an opening with real corners does not turn over, and a part and its scaled copy get
+/// the same one: three, four and five corners of unequal angles ([`side_window`]), their sides bowed
+/// outwards or inwards, and the [`cornered_window`], as drawn and eight times as large. Their rims are
+/// traced, in some thirty pieces a side as drawn and fifty in the copies. The bends are compared as in
+/// [`a_fill_of_a_scaled_part_is_the_scaled_fill`], within the two rims' own.
+///
+/// Before, what a corner brings was taken to 0 over the first of those pieces: every case here turned
+/// over at one size or both, and its tightest bend was 0.1 or less there.
+#[test]
+fn a_fill_with_real_corners_does_not_turn_over_at_any_size() {
+    crate::test_corpus::rig_fixes();
+    let three = [[-17.0, 35.0], [18.0, 48.0], [-4.0, 88.0]];
+    let four = [[-18.0, 40.0], [15.0, 30.0], [19.0, 85.0], [-10.0, 70.0]];
+    let five = [
+        [-16.0, 40.0],
+        [8.0, 28.0],
+        [20.0, 55.0],
+        [6.0, 92.0],
+        [-19.0, 74.0],
+    ];
+    let openings: [CorneredOpening<'_>; 5] = [
+        (
+            "four corners through the top",
+            Box::new(|k| cornered_window(25.0 * k)),
+            &[(1, 4), (1, 6), (2, 5)],
+        ),
+        (
+            "three corners",
+            Box::new(|k| side_window(&three, 0.12, k)),
+            &[(2, 3), (2, 6)],
+        ),
+        (
+            "four corners",
+            Box::new(|k| side_window(&four, 0.1, k)),
+            &[(1, 7), (2, 5)],
+        ),
+        (
+            "four corners, sides bowed inwards",
+            Box::new(|k| side_window(&four, -0.06, k)),
+            &[(1, 4), (2, 8)],
+        ),
+        (
+            "five corners",
+            Box::new(|k| side_window(&five, 0.1, k)),
+            &[(2, 4), (2, 7)],
+        ),
+    ];
+    for (name, made, cases) in openings {
+        let sizes = [1.0, 8.0].map(|k| (k, made(k)));
+        let error: f64 = sizes
+            .iter()
+            .map(|(k, (sheet, chain))| rim_bend_error(sheet, chain, *k))
+            .sum();
+        for &(order, spans) in cases {
+            let [drawn, large] = sizes.each_ref().map(|(k, (sheet, chain))| {
+                let made = filled_sheet(&FillRim {
+                    order,
+                    spans,
+                    ..rim(sheet, chain)
+                })
+                .unwrap();
+                let over = made.sheet.turned_over;
+                assert_eq!(over, None, "{name}, G{order}, {spans} spans, size {k}");
+                bend_and_heights(&made, *k)[0]
+            });
+            assert!(
+                (1.0 / drawn - 1.0 / large).abs() <= error,
+                "{name}, G{order}, {spans} spans: bends to {drawn} as drawn, {large} eight times as large (curvatures within {error})"
+            );
         }
     }
 }
