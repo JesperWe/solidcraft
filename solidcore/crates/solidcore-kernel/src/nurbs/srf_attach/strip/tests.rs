@@ -712,3 +712,26 @@ fn tensor_and_nurbs_copies_are_exact() {
     assert_eq!(n.homogeneous(), &ctrl[..]);
     assert_eq!(surface_from_nurbs(&n).unwrap(), s);
 }
+
+/// A flat sheet whose parameter runs out along x, back over itself and on again (the cubic with control
+/// points at x = 0, 3, -2, 1), swept along y: its normal is turned over where it runs back, at any
+/// size. The same with its points in order is not.
+#[test]
+fn a_sheet_that_runs_back_over_itself_is_turned_over() {
+    for k in [1.0, 100.0] {
+        for (xs, over) in [([0.0, 3.0, -2.0, 1.0], true), ([0.0, 0.2, 0.7, 1.0], false)] {
+            let net = xs
+                .iter()
+                .map(|x| {
+                    [0.0, 1.0]
+                        .map(|y| CPoint::from_point(Vec3::new(x * k, y * k, 0.0)))
+                        .to_vec()
+                })
+                .collect();
+            let knots = vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0];
+            let s = Surface::new(net, 3, 1, knots, BEZ1.to_vec()).unwrap();
+            let found = turned_over(&s, [[0.0, 1.0], [0.0, 1.0]], [17, 3]).unwrap();
+            assert_eq!(found.is_some(), over, "size {k}, {xs:?}: {found:?}");
+        }
+    }
+}

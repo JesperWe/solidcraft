@@ -704,7 +704,7 @@ pub(super) fn eval(doc: &Document, vals: &BTreeMap<String, Value>, f: &Feature, 
             // The start worked out again from the rim, each free point moved by its saved offset,
             // the locked points fitted to the rim; with Join, sewn into the rim's body.
             let made = crate::tspline_surface::build_fill(doc, st, f.component, &f.name, definition, start, sewn.as_ref())?;
-            if let Some(note) = crate::tspline_surface::seam_note(&made.seams) {
+            if let Some(note) = crate::tspline_surface::fill_note(&made, start) {
                 *warning = Some(note);
             }
             if !made.joined {

@@ -97,7 +97,9 @@ use crate::eval::query::bezier_spans;
 use crate::geom::tol::ANG_TOL_DEG;
 use crate::math::Vec3;
 use crate::nurbs::crv_basic::Curve;
+use crate::nurbs::crv_geom::ToleranceKind;
 use crate::nurbs::knots::Side;
+use crate::nurbs::srf_attach::chain::ARC_TOL;
 use crate::nurbs::srf_attach::loops::{kink_bisector, runs_on};
 use crate::query::edge_turn::angle_between_deg;
 use crate::query::loop_nesting::hom;
@@ -399,6 +401,46 @@ pub fn along_loop(d: Vec3, along: bool) -> Vec3 {
     }
 }
 
+/// A rounded corner of a rim ([`rounded_corner`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RoundedCorner {
+    /// Its radius: its length over the angle it turns by, so an arc's own.
+    pub radius: f64,
+    /// Its point halfway along its parameter.
+    pub at: Vec3,
+}
+
+/// A rim edge's curve as a rounded corner: one that turns, from its start to its end, by as much as
+/// a vertex Fill reads as a corner ([`CORNER_BAND_DEG`]). `None` for a curve that turns by less, a
+/// straight one among them. Its radius is the mean over the curve, not its tightest: a traced
+/// curve's own second derivative is only as good as the trace.
+///
+/// # Errors
+/// The curve's evaluation and arc length errors.
+pub fn rounded_corner(curve: &Curve) -> Result<Option<RoundedCorner>> {
+    let (lo, hi) = curve.param_bounds();
+    let tangent = |u: f64, side: Side| -> Result<Vec3> {
+        let d = curve.derivs(u, side, 1)?;
+        d.get(1)
+            .copied()
+            .ok_or_else(|| invalid("a curve with no derivative"))
+    };
+    let turn = angle_between_deg(tangent(lo, Side::Right)?, tangent(hi, Side::Left)?);
+    if turn.is_nan() || turn < 180.0 - CORNER_BAND_DEG {
+        return Ok(None);
+    }
+    let length = curve.arc_length(lo, hi, ARC_TOL, ToleranceKind::Relative)?;
+    let at = curve
+        .derivs(0.5 * (lo + hi), Side::Left, 0)?
+        .first()
+        .copied()
+        .ok_or_else(|| invalid("a curve with no point"))?;
+    Ok(Some(RoundedCorner {
+        radius: length / turn.to_radians(),
+        at,
+    }))
+}
+
 /// The vector area `½ ∮ x × dx` of a closed chain of curves (module notes), each with whether the
 /// loop runs along it (from its parameter's start to its end).
 ///
@@ -481,6 +523,42 @@ mod tests {
             assert!((risen - 4.0 * tan * 4.0 * k / (2.0 * sin)).abs() < 1e-12 * k);
             assert!(speed(Vec3::new(1.0, 0.0, 0.0)).is_none());
         }
+    }
+
+    /// A rounded corner: a quarter circle of radius 3 is one of radius 3 (and its copy 8 times as
+    /// large, 24), its middle at 45°; an eighth less a little is none, nor is a line.
+    #[test]
+    fn an_edge_that_turns_like_a_corner_is_a_rounded_corner() {
+        let arc = |r: f64, turn: f64| {
+            let (s, c) = det::sin_cos(turn);
+            let (hs, hc) = det::sin_cos(turn / 2.0);
+            let pts = [
+                CPoint::new(r, 0.0, 0.0, 1.0),
+                CPoint::new(r, r * hs / hc, 0.0, 1.0),
+                CPoint::new(r * c, r * s, 0.0, 1.0),
+            ];
+            let mid = CPoint::new(pts[1].x * hc, pts[1].y * hc, 0.0, hc);
+            Curve::new(
+                vec![pts[0], mid, pts[2]],
+                2,
+                vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+            )
+            .unwrap()
+        };
+        let right = std::f64::consts::FRAC_PI_2;
+        for r in [3.0, 24.0] {
+            let c = rounded_corner(&arc(r, right)).unwrap().unwrap();
+            assert!((c.radius - r).abs() < 1e-8 * r, "{c:?}");
+            let h = r * 0.5f64.sqrt();
+            assert!((c.at - Vec3::new(h, h, 0.0)).length() < 1e-12 * r, "{c:?}");
+        }
+        assert_eq!(rounded_corner(&arc(3.0, 0.49 * right)).unwrap(), None);
+        let line = vec![
+            CPoint::new(0.0, 0.0, 0.0, 1.0),
+            CPoint::new(5.0, 1.0, 0.0, 1.0),
+        ];
+        let line = Curve::new(line, 1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        assert_eq!(rounded_corner(&line).unwrap(), None);
     }
 
     /// A fold: the rim's tangents at a right angle, as at a box's corner, but

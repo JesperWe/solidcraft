@@ -62,6 +62,19 @@ pub struct TBandSeam {
     pub inner: Vec<Vec3>,
 }
 
+/// The rounded corners a fill bends tighter than along one side ([`TSeam::tight_corners`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TTightCorners {
+    /// How many there are.
+    pub count: usize,
+    /// The middle of the one the sheet bends tightest beside.
+    pub at: Vec3,
+    /// That corner's own radius.
+    pub radius: f64,
+    /// The sheet's least principal radius beside it, measured at stations.
+    pub bend: f64,
+}
+
 /// A run of grid edges on one grid line, by line indices ([`TSplineDef::runs`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum TRun {
@@ -327,6 +340,10 @@ pub struct TSeam {
     /// attached to, and at how many it was read: there the sheet leaves the faces as its order asks and
     /// turns back sharply, so it folds or nearly does. `[0, _]` where it leaves them everywhere.
     pub turned_back: [usize; 2],
+    /// A fill's rounded corners along the side that lie inside one square of its grid and beside which
+    /// the sheet bends tighter than the corner itself; `None` where there is none, and on an attached
+    /// or replacing sheet, where it is not asked.
+    pub tight_corners: Option<TTightCorners>,
     /// The side's thin band as built: its width and tightest radius, and its inner edge. `None` for
     /// a Spread side, one at Touch, and one whose thin band does not fit the grid (built Spread).
     pub band: Option<TBandSeam>,
@@ -608,6 +625,9 @@ pub struct TFilled<F> {
     pub locked: Vec<bool>,
     /// How each side of the sheet meets the rim, one per run of the layout.
     pub seams: Vec<TSeam>,
+    /// A place where a fill's sheet turns over on itself; `None` where it does nowhere, and on a
+    /// replacing sheet, where it is not asked.
+    pub turned_over: Option<Vec3>,
     /// With [`TFill::join`], each rim edge the fill split (the target's edge index) with its pieces'
     /// edge indices in `form`, in increasing parameter along the edge.
     pub pieces: Vec<(usize, Vec<usize>)>,

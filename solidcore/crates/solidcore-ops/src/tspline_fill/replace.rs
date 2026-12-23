@@ -470,11 +470,11 @@ pub fn replace_on(rf: &ReplaceFace<'_>, cage: Option<&TSpline>) -> Result<Replac
     let (used, sheet) = {
         if let Some(given) = cage {
             same_atlas(&laid.cage, &laid.sides, given)?;
-            let sheet = side_sheet(given, &laid.record, &laid.sides)?;
+            let sheet = side_sheet(given, &laid.record, &laid.sides, false)?;
             (given.clone(), sheet)
         } else {
             let (fit, _) = fitted(&laid, (start.clone(), roles.clone()), &psi, &query, rf.face)?;
-            let sheet = side_sheet(&fit, &laid.record, &laid.sides)?;
+            let sheet = side_sheet(&fit, &laid.record, &laid.sides, false)?;
             (fit, sheet)
         }
     };

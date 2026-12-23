@@ -1476,11 +1476,18 @@ fn pass_one(cage: &TSpline, laid: &Laid) -> Result<(TSpline, Vec<Role>)> {
 }
 
 /// The attachment of `cage` to `record` as a fill makes it (module notes, step 7): each of `sides`
-/// at its order, Spread, its pull following the cage's free row all along it.
-fn side_sheet(cage: &TSpline, record: &Brep, sides: &[FillSide]) -> Result<AttachedSheet> {
+/// at its order, Spread, its pull following the cage's free row all along it. `tell` for the fill's own
+/// sheet, whose seams say where it bends tighter than a corner of the rim and where it turns over
+/// (`tspline_attach`'s notes, What a fill tells).
+fn side_sheet(
+    cage: &TSpline,
+    record: &Brep,
+    sides: &[FillSide],
+    tell: bool,
+) -> Result<AttachedSheet> {
     let layouts: Vec<TieLayout> = sides.iter().map(|s| s.layout.clone()).collect();
     let orders: Vec<EdgeOrders> = sides.iter().map(|s| s.orders.clone()).collect();
-    attached_sheet_following(cage, &ties_of(record, sides), &layouts, &orders)
+    attached_sheet_following(cage, &ties_of(record, sides), &layouts, &orders, tell)
 }
 
 /// Pass 2 of the start (module notes, step 7) from pass 1's `start`: the attachment at the asked
@@ -1491,7 +1498,7 @@ fn pass_two(
     record: &Brep,
     sides: &[FillSide],
 ) -> Result<(TSpline, Vec<Role>, AttachedSheet)> {
-    let first = side_sheet(start, record, sides)?;
+    let first = side_sheet(start, record, sides, false)?;
     cancelled()?;
     let roles = first
         .cage
@@ -1544,7 +1551,7 @@ fn start_pass_two(
             // the G2 rows' start, then the attachment at the asked orders on it: its locks are
             // the roles (a G2 row's first inner row is a G1 side's free row)
             let seeded = pass_two(start, record, &raised).and_then(|(cage, _, _)| {
-                let sheet = side_sheet(&cage, record, sides)?;
+                let sheet = side_sheet(&cage, record, sides, true)?;
                 let roles = cage.locked_roles(&sheet.locked).map_err(|e| cage_err(&e))?;
                 Ok((cage, roles, sheet))
             });
@@ -1654,11 +1661,11 @@ fn sheet_of(rim: &FillRim<'_>) -> Result<Filled> {
         let (cage, _, made) = start_pass_two(&start.cage, &start.record, &start.sides)?;
         let sheet = match made {
             Some(sheet) => sheet,
-            None => side_sheet(&cage, &start.record, &start.sides)?,
+            None => side_sheet(&cage, &start.record, &start.sides, true)?,
         };
         (cage, sheet)
     } else {
-        let sheet = side_sheet(&start.cage, &start.record, &start.sides)?;
+        let sheet = side_sheet(&start.cage, &start.record, &start.sides, true)?;
         (start.cage.clone(), sheet)
     };
     Ok(Filled { start, cage, sheet })
@@ -1677,7 +1684,7 @@ fn sheet_of(rim: &FillRim<'_>) -> Result<Filled> {
 fn filled_sheet_on(rim: &FillRim<'_>, cage: &TSpline) -> Result<Filled> {
     let start = start_of(rim, Some(cage))?;
     same_atlas(&start.cage, &start.sides, cage)?;
-    let sheet = side_sheet(cage, &start.record, &start.sides)?;
+    let sheet = side_sheet(cage, &start.record, &start.sides, true)?;
     Ok(Filled {
         start,
         cage: cage.clone(),

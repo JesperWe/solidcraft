@@ -49,7 +49,7 @@ use solidcraft_kernel_api::tspline::{
     TJoin, TNet, TReweighted, TRowCut, TRuled, TRun, TSeam, TSheetSide, TSide, TSplineDef, TSplineError, TSplit, TStar, TTie, TWeightChange,
     TWeightRange, sentence,
 };
-use solidcraft_kernel_api::tspline::{TBand, TBandSeam, TFillSide, TMarkClass, TReplace, TReplaceFit, TReplaced};
+use solidcraft_kernel_api::tspline::{TBand, TBandSeam, TFillSide, TMarkClass, TReplace, TReplaceFit, TReplaced, TTightCorners};
 use solidcraft_kernel_api::{Construction, Continuity, TSplines, Vec3};
 
 use super::Solidcore;
@@ -329,6 +329,12 @@ fn seam(m: SideSeam) -> TSeam {
         curvature: m.curvature,
         join_mismatch: if parted { m.join_mismatch } else { 0.0 },
         turned_back: m.turned_back,
+        tight_corners: m.tight_corners.map(|c| TTightCorners {
+            count: c.count,
+            at: Vec3::new(c.at[0], c.at[1], c.at[2]),
+            radius: c.radius,
+            bend: c.bend,
+        }),
         ease_angle: m.ease_angle,
         ease_curvature: m.ease_curvature,
         band: m.band.map(|b| TBandSeam {
@@ -875,6 +881,7 @@ impl TSplines for Solidcore {
             offsets,
             locked: sheet.locked.clone(),
             seams: sheet.seams.iter().cloned().map(seam).collect(),
+            turned_over: sheet.turned_over.map(|p| Vec3::new(p[0], p[1], p[2])),
             pieces,
             layout: fill_layout(&filled.start, &filled.start.links, sheet),
         })
@@ -949,6 +956,7 @@ impl TSplines for Solidcore {
                 offsets,
                 locked: sheet.locked.clone(),
                 seams: sheet.seams.iter().cloned().map(seam).collect(),
+                turned_over: sheet.turned_over.map(|p| Vec3::new(p[0], p[1], p[2])),
                 pieces,
                 layout: fill_layout(&filled.start, &filled.start.links, sheet),
             },

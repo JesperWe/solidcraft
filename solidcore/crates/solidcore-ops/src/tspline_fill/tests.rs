@@ -35,6 +35,7 @@ use crate::boolean::{boolean, BooleanOp};
 use crate::eval_curve::ExactCurve;
 use crate::history::{Change, FaceOrigin, History};
 use crate::sweep::{extrude, Curve as Profile, DraftCorner};
+use crate::tspline_attach::TightCorners;
 use crate::tspline_sheet::sheet_record;
 use solidcore::math::{det, Vec3};
 use solidcore::nurbs::math::CPoint;
@@ -1152,6 +1153,8 @@ fn fills_of_windows_in_curved_faces_continue_the_faces() {
                 );
                 assert!(seam.band.is_none(), "{name} G{order}: band {:?}", seam.band);
             }
+            let told = (told_corners(&made.filled), made.filled.sheet.turned_over);
+            assert_eq!(told, ((0, None), None), "{name} G{order}: nothing to tell");
             let mut farthest = 0.0f64;
             for f in &made.filled.sheet.faces {
                 // the face's rectangle, within its surface's own domain: an end of the rectangle
@@ -1227,6 +1230,10 @@ fn a_long_slot_in_a_tube_fills_without_folding() {
                 ..rim(&sheet, &chain)
             })
             .unwrap();
+            assert_eq!(made.sheet.turned_over, None, "size {k}, G{order}");
+            if order == 1 {
+                assert_eq!(told_corners(&made), (0, None), "size {k}");
+            }
             for (n, f) in made.sheet.faces.iter().enumerate() {
                 let [[a0, a1], [b0, b1]] = f.rect;
                 let [[du0, du1], [dv0, dv1]] = f.surface.domain();
@@ -1471,6 +1478,81 @@ fn rim_bend_error(sheet: &Body, chain: &[(usize, bool)], k: f64) -> f64 {
         }
     }
     32.0 * sheet.tolerance().unwrap() / k / (shortest * shortest)
+}
+
+/// The rounded corners a fill tells of, over all its sides: how many, and the bend and the corner's
+/// radius where it bends tightest.
+fn told_corners(made: &Filled) -> (usize, Option<TightCorners>) {
+    let told: Vec<TightCorners> = made
+        .sheet
+        .seams
+        .iter()
+        .filter_map(|s| s.tight_corners)
+        .collect();
+    let worst = told
+        .iter()
+        .copied()
+        .min_by(|a, b| a.bend.total_cmp(&b.bend));
+    (told.iter().map(|c| c.count).sum(), worst)
+}
+
+/// A fill that bends tighter than a rounded corner of its rim tells it: the [`rounded_rectangle`] at
+/// Tangent and at Curvature with 3 spans, as drawn and eight times as large, a cell of whose grid
+/// holds each corner whole. The corners are four (the bar's two round edges, each through the tube's
+/// wall at x < 0 and at x > 0), the place told is on one of them, and its radius the bar's 3 to the
+/// little the tube's side turns there: at y = 5 to 8 of a radius of 25 a length along the rim is
+/// that across x times `1 / cos`, at most `25 / √(25² - 8²)` = 1.056. The fill still builds.
+#[test]
+fn a_fill_that_bends_tighter_than_a_rounded_corner_tells_it() {
+    crate::test_corpus::rig_fixes();
+    for k in [1.0, 8.0] {
+        let (sheet, chain) = window_in_tube(&rounded_rectangle(), 220.0, k);
+        for order in [1, 2] {
+            let made = filled_sheet(&FillRim {
+                order,
+                spans: 3,
+                ..rim(&sheet, &chain)
+            })
+            .unwrap();
+            let name = format!("size {k}, G{order}");
+            let (count, worst) = told_corners(&made);
+            let c = worst.unwrap();
+            assert_eq!(count, 4, "{name}: {c:?}");
+            assert!(c.bend < c.radius, "{name}: {c:?}");
+            let r = c.radius / k;
+            assert!((3.0 / 1.056..3.0 * 1.056).contains(&r), "{name}: {c:?}");
+            let [_, y, z] = c.at.map(|x| x / k);
+            assert!((5.0..8.0).contains(&y), "{name}: {c:?}");
+            assert!(
+                (60.0..63.0).contains(&z) || (157.0..160.0).contains(&z),
+                "{name}: {c:?}"
+            );
+        }
+    }
+}
+
+/// A fill that turns over tells it: the [`cornered_window`] at Tangent with 4 spans
+/// a side, at two sizes. With 3 spans it does not turn over, and neither has a rounded corner.
+#[test]
+fn a_fill_that_turns_over_tells_it() {
+    crate::test_corpus::rig_fixes();
+    for r in [25.0, 200.0] {
+        let (sheet, chain) = cornered_window(r);
+        for (spans, over) in [(3, false), (4, true)] {
+            let made = filled_sheet(&FillRim {
+                order: 1,
+                spans,
+                ..rim(&sheet, &chain)
+            })
+            .unwrap();
+            assert_eq!(
+                made.sheet.turned_over.is_some(),
+                over,
+                "radius {r}, {spans} spans"
+            );
+            assert_eq!(told_corners(&made).0, 0, "radius {r}, {spans} spans");
+        }
+    }
 }
 
 /// A part and its scaled copy get the same fill: the [`stadium`] window in a tube at Curvature at 3

@@ -196,6 +196,21 @@
 //! radius tells how far the sheet may be thickened there. A sheet whose sides are all Spread is
 //! built call for call as before. Fill and Replace attach every side Spread, at every order.
 //!
+//! **What a fill tells** ([`attached_sheet_following`] with `tell`). Two things a seam's gap and angle
+//! do not show, read off the finished sheet; neither refuses it or changes it.
+//! - *A tight corner* ([`SideSeam::tight_corners`]): an edge that turns like a corner (the kernel's
+//!   `rounded_corner`), lies between two neighbouring lines of the grid with none inside it, and
+//!   beside which, over that cell, the sheet bends tighter than the corner itself. The grid cannot
+//!   follow such a corner. Rounded rectangles in a tube of radius 25 bent to 0.02 with corners of 3
+//!   at Tangent, and no tighter than about the corner once a line fell inside it. Both tests compare
+//!   lengths of the same part, so a scaled copy reads the same: a chain's vertex beside a line is on
+//!   it here ([`SideWork::splits`]). It also tells mild cases, so the note gives both radii. How the
+//!   rim is cut into edges matters: a corner in two edges that each turn by less than a corner is
+//!   not told.
+//! - *A sheet that turns over* ([`AttachedSheet::turned_over`]): somewhere in it two neighbouring
+//!   stations' normals point against each other (the kernel's `turned_over`): it turns by more than a
+//!   right angle within a 16th of a square of the grid. A sign, with no size in it.
+//!
 //! Not upstream. Deviations: none (no upstream counterpart). A rational pcurve is not read as
 //! an iso line (its edge is then classified by its surface kind). A converted conic's spline
 //! parameter is its angle only at its knots, so a sampled field reads the pcurve at the angle
@@ -220,7 +235,8 @@ use solidcore::nurbs::srf_attach::loops::{
 };
 use solidcore::nurbs::srf_attach::strip::{
     corner_block, exact_side, exact_side_orders, least_radius, nurbs_from_surface, share_column,
-    share_column_scaled, surface_from_tensor, version_scale, OrderDrop, KNOT_REACH, WEIGHT_BOUND,
+    share_column_scaled, surface_from_nurbs, surface_from_tensor, turned_over, version_scale,
+    OrderDrop, KNOT_REACH, WEIGHT_BOUND,
 };
 use solidcore::nurbs::srf_attach::targets::{
     curve_knots, jet_across, joints, meet_at_vertices, regrouped, side_plan, side_plan_orders,
@@ -233,6 +249,7 @@ use solidcore::nurbs::srf_tool::p1::extract_patch;
 use solidcore::nurbs::srf_tool::p3::join;
 use solidcore::query::continuity::{continuity_over_surfaces, gap_over_surface};
 use solidcore::query::edge_turn::{angle_between_deg, directions_aligned};
+use solidcore::query::rim_turn::rounded_corner;
 use solidcore::SolidError;
 use solidcore::Vec3;
 use solidcore_nurbs::tspline::attach::{
@@ -424,9 +441,28 @@ pub struct SideSeam {
     /// rows are their own start's, which crosses an opening square to its faces or a little past it, and
     /// their pull follows it.
     pub turned_back: [usize; 2],
+    /// The rounded corners of the edges beside which the sheet bends tighter than the corner itself
+    /// (module notes, What a fill tells); `None` where there is none, and for an attachment and a
+    /// replacement, which are not asked.
+    pub tight_corners: Option<TightCorners>,
     /// The side's thin band as built; `None` for a Spread side, a side at G0 and one whose thin
     /// band does not fit the grid.
     pub band: Option<BandSeam>,
+}
+
+/// The rounded corners a side's sheet bends tighter than ([`SideSeam::tight_corners`]): how many, and
+/// the one it bends tightest beside.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TightCorners {
+    /// How many of the side's edges are such corners.
+    pub count: usize,
+    /// The middle of the corner's edge.
+    pub at: [f64; 3],
+    /// The corner's own radius (the kernel's `rounded_corner`).
+    pub radius: f64,
+    /// The sheet's least principal radius beside the corner, over the grid cell it lies in, measured at
+    /// stations.
+    pub bend: f64,
 }
 
 /// The neighbour face an attached edge with two faces continues, for the flip widget.
@@ -472,6 +508,9 @@ pub struct AttachedSheet {
     /// Each face side that lies along a tied edge, with that edge (Fill splits the edge at the
     /// side's breaks). A corner face has one per tied side.
     pub on_edges: Vec<OnEdge>,
+    /// A place where the sheet turns over on itself (module notes, What a fill tells); `None` where it
+    /// does nowhere, and for an attachment and a replacement, which are not asked.
+    pub turned_over: Option<[f64; 3]>,
 }
 
 /// A side of a sheet face that lies along an edge of a tie's chain ([`AttachedSheet::on_edges`]).
@@ -508,6 +547,11 @@ const CORNER_STATIONS: usize = 13;
 /// The stations a thin band's least radius is measured at on each face inside it, along the side
 /// and across, their ends included (module notes, Thin bands).
 const BAND_STATIONS: [usize; 2] = [MEASURE_STATIONS, 5];
+/// The stations along and across a cell's faces that the bend beside a rounded corner is measured at:
+/// the tight bends lie close to the edge, so they are dense across.
+const CORNER_BEND_STATIONS: [usize; 2] = [17, 65];
+/// The stations each way over a square of the grid that the sheet's normals are compared at.
+const TURNED_STATIONS: [usize; 2] = [17, 17];
 
 /// `ts` with `ties`, each a side of chart 0: [`attached_sheet_on`] with every chart 0. Runs within
 /// the current cancel token ([`crate::cancel`]).
@@ -623,7 +667,8 @@ pub fn attached_sheet_banded(
 
 /// [`attached_sheet_ordered`] as Fill and Replace attach their cages: every side's pull follows the
 /// cage's own free row all along it (the kernel's `targets` notes, The pull between vertices), not
-/// only at the chain's vertices.
+/// only at the chain's vertices. With `tell`, the result says where the sheet bends tighter than a
+/// rounded corner of its edges and where it turns over (module notes, What a fill tells).
 ///
 /// # Errors
 /// As [`attached_sheet_ordered`], and a free row that runs along the edge at a line of the grid
@@ -633,8 +678,9 @@ pub(crate) fn attached_sheet_following(
     ties: &[(usize, Tied<'_>)],
     layouts: &[TieLayout],
     orders: &[EdgeOrders],
+    tell: bool,
 ) -> Result<AttachedSheet> {
-    attached(ts, ties, layouts, orders, &[], Pull::Along)
+    attached(ts, ties, layouts, orders, &[], Pull::Along { tell })
 }
 
 /// Where a side reads its cage's free row for its pull.
@@ -642,8 +688,8 @@ pub(crate) fn attached_sheet_following(
 enum Pull {
     /// At the chain's vertices, the pull a cubic between them.
     AtVertices,
-    /// All along the side.
-    Along,
+    /// All along the side; `tell` for a sheet that says what a fill tells.
+    Along { tell: bool },
 }
 
 /// The attachment ([`attached_sheet_banded`], [`attached_sheet_following`]).
@@ -795,7 +841,8 @@ fn attached(
     }
     let (faces, nets, along, in_corner, charts) = assemble(&fitted, &sides, &work, &made)?;
 
-    // 7. the seams, the bands and the flips
+    // 7. the seams, the bands and the flips, and what a fill tells
+    let tell = pull == (Pull::Along { tell: true }) && ts.degree().iter().all(|&p| p > 1);
     let mut seams = Vec::new();
     let mut flips = Vec::new();
     for ((((((_, tie), w), on), t), m), back) in ties
@@ -811,6 +858,9 @@ fn attached(
             .map_err(|e| explained_err(w, e))?;
         seam.join_mismatch = m.join_mismatch;
         seam.turned_back = back;
+        if tell {
+            seam.tight_corners = tight_corners(w, &faces, &nets, on)?;
+        }
         seam.band = band_seam(&ruled, &fitted, w, &nets, &charts)?;
         seams.push(seam);
         flips.append(&mut f);
@@ -838,6 +888,11 @@ fn attached(
         saved.try_locked_on(&lock_sides)
     };
     let on_edges = on_edges_of(&work, &along)?;
+    let turned_over = if tell {
+        sheet_turned_over(&fitted, &faces, &nets, &charts)?
+    } else {
+        None
+    };
     Ok(AttachedSheet {
         locked: locked.map_err(|e| cage(&e))?,
         cage: saved,
@@ -846,6 +901,7 @@ fn attached(
         seams,
         flips,
         on_edges,
+        turned_over,
     })
 }
 
@@ -926,6 +982,136 @@ fn band_seam(
         radius,
         inner: trace.inner.iter().map(|p| [p.x, p.y, p.z]).collect(),
     }))
+}
+
+/// A net, a rectangle of its parameters, and whether the side runs along `u`.
+type OverPart<'a> = (&'a Net, [[f64; 2]; 2], bool);
+
+/// The faces along a side (`on`) as they lie over the part `[lo, hi]` of its run, each its net with
+/// that part's rectangle in the net's parameters and whether the side runs along `u`.
+fn over_part<'a>(
+    w: &SideWork,
+    faces: &[SheetFace],
+    nets: &'a [Net],
+    on: &[Along],
+    [lo, hi]: [f64; 2],
+) -> Result<Vec<OverPart<'a>>> {
+    let mut out = Vec::new();
+    for &(face, part, [r0, r1]) in on {
+        let (a, b) = (r0.min(r1).max(lo), r0.max(r1).min(hi));
+        if a >= b {
+            continue;
+        }
+        let (Some(f), Some(net), Some(p)) =
+            (faces.get(face), nets.get(face), w.run.parts.get(part))
+        else {
+            return Err(Error::Argument);
+        };
+        let (x, y) = (p.in_chart(a), p.in_chart(b));
+        let along = [x.min(y), x.max(y)];
+        let along_u = matches!(p.side, Side::T0 | Side::T1);
+        let [s, t] = f.rect;
+        let rect = if along_u { [along, t] } else { [s, along] };
+        out.push((net, rect, along_u));
+    }
+    Ok(out)
+}
+
+/// `[along, across]` stations as a net's own, its side along `u` or `v`.
+fn stations_of([along, across]: [usize; 2], along_u: bool) -> [usize; 2] {
+    if along_u {
+        [along, across]
+    } else {
+        [across, along]
+    }
+}
+
+/// The side's rounded corners that lie inside one cell of the grid and beside which the sheet bends
+/// tighter than they do (module notes, What a fill tells).
+fn tight_corners(
+    w: &SideWork,
+    faces: &[SheetFace],
+    nets: &[Net],
+    on: &[Along],
+) -> Result<Option<TightCorners>> {
+    let mut found: Option<TightCorners> = None;
+    for (e, s) in w.edges.iter().zip(w.splits.windows(2)) {
+        let [a, b] = [s.first(), s.get(1)].map(|x| x.copied().unwrap_or(f64::NAN));
+        // the cell that holds the edge: two neighbouring lines, neither inside it
+        let Some([lo, hi]) = w.lines.windows(2).find_map(|l| match l {
+            [x, y] if x.at <= a && b <= y.at => Some([x.at, y.at]),
+            _ => None,
+        }) else {
+            continue;
+        };
+        let Some(corner) = rounded_corner(&e.curve).map_err(status)? else {
+            continue;
+        };
+        cancelled()?;
+        let mut bend: Option<f64> = None;
+        for (net, rect, along_u) in over_part(w, faces, nets, on, [lo, hi])? {
+            let stations = stations_of(CORNER_BEND_STATIONS, along_u);
+            if let Some(r) = least_radius(net, rect, stations).map_err(status)? {
+                bend = Some(bend.map_or(r, |x| x.min(r)));
+            }
+        }
+        let Some(bend) = bend.filter(|&r| r < corner.radius) else {
+            continue;
+        };
+        let count = found.map_or(0, |f| f.count).saturating_add(1);
+        found = Some(match found {
+            Some(f) if f.bend <= bend => TightCorners { count, ..f },
+            _ => TightCorners {
+                count,
+                at: [corner.at.x, corner.at.y, corner.at.z],
+                radius: corner.radius,
+                bend,
+            },
+        });
+    }
+    Ok(found)
+}
+
+/// The first place where the sheet turns over (the kernel's `turned_over`), its faces read square by
+/// square of their charts' grids (`charts` a chart per face; a star face, which has no net in its
+/// chart, whole).
+fn sheet_turned_over(
+    sheet: &TSpline,
+    faces: &[SheetFace],
+    nets: &[Net],
+    charts: &[usize],
+) -> Result<Option<[f64; 3]>> {
+    let within = |lines: &[f64], [lo, hi]: [f64; 2]| -> Vec<f64> {
+        let inside = lines.iter().copied().filter(|&x| lo < x && x < hi);
+        std::iter::once(lo)
+            .chain(inside)
+            .chain(std::iter::once(hi))
+            .collect()
+    };
+    for (k, f) in faces.iter().enumerate() {
+        cancelled()?;
+        let star;
+        let (net, [across, up]) = if let (Some(net), Some(&c)) = (nets.get(k), charts.get(k)) {
+            let mesh = sheet.chart_mesh(c).ok_or(Error::Argument)?;
+            let [s, t] = f.rect;
+            (net, [within(mesh.s_knots(), s), within(mesh.t_knots(), t)])
+        } else {
+            star = surface_from_nurbs(&f.surface).map_err(|e| assembling(e, None))?;
+            (&star, f.rect.map(|r| r.to_vec()))
+        };
+        for s in across.windows(2) {
+            for t in up.windows(2) {
+                let (&[s0, s1], &[t0, t1]) = (s, t) else {
+                    continue;
+                };
+                let rect = [[s0, s1], [t0, t1]];
+                if let Some(p) = turned_over(net, rect, TURNED_STATIONS).map_err(status)? {
+                    return Ok(Some([p.x, p.y, p.z]));
+                }
+            }
+        }
+    }
+    Ok(None)
 }
 
 /// Each face side along a side tied to edges, with its edge ([`AttachedSheet::on_edges`]): the
@@ -4001,6 +4187,7 @@ fn measure_side(
             corners,
             join_mismatch: 0.0,
             turned_back: [0, 0],
+            tight_corners: None,
             ease_angle: 0.0,
             ease_curvature: 0.0,
             band: None,
@@ -4157,6 +4344,7 @@ fn measure_curves(
             corners,
             join_mismatch: 0.0,
             turned_back: [0, 0],
+            tight_corners: None,
             ease_angle: 0.0,
             ease_curvature: 0.0,
             band: None,

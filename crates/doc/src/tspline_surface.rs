@@ -1552,6 +1552,58 @@ pub fn seam_note(seams: &[kt::TSeam]) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join("; "))
 }
 
+/// The least spans at which Curvature was measured to help a corner inside one grid square.
+const CORNER_SPANS: usize = 6;
+
+/// The note a fill's result carries: [`seam_note`], then where its sheet bends tighter than a rounded
+/// corner of its rim, with both radii, and where it turns over on itself. The tips name only what
+/// was measured to help and `start` (the fill as asked) does not have yet. None when there is
+/// nothing to say.
+pub fn fill_note(made: &kt::TFilled<Body>, start: &Start) -> Option<String> {
+    told_note(&made.seams, made.turned_over, start)
+}
+
+/// [`fill_note`] of the fill's `seams` and the place it turns over.
+fn told_note(seams: &[kt::TSeam], turned_over: Option<Vec3>, start: &Start) -> Option<String> {
+    let point = |p: Vec3| {
+        let mm = |v: f64| (v * 100.0).round() / 100.0 + 0.0;
+        format!("({}, {}, {})", mm(p.x), mm(p.y), mm(p.z))
+    };
+    let corners = || seams.iter().filter_map(|s| s.tight_corners);
+    let count: usize = corners().map(|c| c.count).sum();
+    let tight = corners().min_by(|a, b| a.bend.total_cmp(&b.bend)).map(|c| {
+        let bend = if c.bend < 0.001 { "less than 0.001".to_string() } else { format!("about {}", (c.bend * 1000.0).round() / 1000.0) };
+        let curved = start.rim.as_ref().is_some_and(|r| r.order == Continuity::G2 && r.edge_orders.iter().all(|e| e.order == Continuity::G2));
+        let also = match (curved, start.spans >= CORNER_SPANS) {
+            (true, true) => String::new(),
+            (true, false) => format!("; {CORNER_SPANS} or more spans can help too"),
+            (false, true) => "; Curvature can help too".to_string(),
+            (false, false) => format!("; Curvature with {CORNER_SPANS} or more spans can help too"),
+        };
+        let more = match count {
+            0 | 1 => String::new(),
+            n => format!(" This is the tightest of {n} such corners."),
+        };
+        format!(
+            "beside the rounded corner at {} the fill bends to a radius of {bend} mm, tighter than the corner itself (about {} mm): the whole corner lies inside one grid square.{more} Tip: use a larger corner radius{also}",
+            point(c.at),
+            (c.radius * 100.0).round() / 100.0
+        )
+    });
+    // Another number of spans was measured to help only where no rounded corner is the cause.
+    let over = turned_over.map(|p| {
+        let touch = start.rim.as_ref().is_some_and(|r| r.order == Continuity::G0);
+        let tip = match (count, touch) {
+            (0, false) => ". Tip: try another number of spans",
+            (0, true) => ". Tip: try Tangent with more spans",
+            _ => "",
+        };
+        format!("the fill turns over on itself near {}{tip}", point(p))
+    });
+    let parts: Vec<String> = seam_note(seams).into_iter().chain(tight).chain(over).collect();
+    (!parts.is_empty()).then(|| parts.join("; "))
+}
+
 /// `attached` with chart `chart`'s side `side`'s pin (the side as saved, named by its run,
 /// [`Definition::sheet_run`]) for the chain edge whose flip widget (`flips`, from the last build)
 /// sits nearest `edge` set to continue the face of that edge nearest `face`, or cleared with
@@ -2722,6 +2774,7 @@ mod tests {
             curvature: 0.0,
             join_mismatch: 0.0,
             turned_back: [0, 5],
+            tight_corners: None,
             ease_angle: 0.0,
             ease_curvature: 0.0,
             band: None,
@@ -2735,6 +2788,41 @@ mod tests {
         assert_eq!(seam_note(&[kt::TSeam { exact: true, ..seam(1) }]), None, "an exact seam has no note");
         let back = seam_note(&[kt::TSeam { exact: true, turned_back: [2, 5], ..seam(1) }]).unwrap_or_default();
         assert!(back.contains("beside side t1 of chart 1") && back.contains("at 2 of 5 grid lines"), "{back}");
+        // A fill says the tightest of its corners with both radii, and tips only what it lacks.
+        let corner = |bend, x| kt::TTightCorners { count: 2, at: Vec3::new(x, 5.0, 60.0), radius: 3.0, bend };
+        let clean = kt::TSeam { exact: true, ..seam(0) };
+        let told = [
+            kt::TSeam { tight_corners: Some(corner(1.5, 1.0)), ..clean.clone() },
+            kt::TSeam { tight_corners: Some(corner(0.0219, -2.0)), ..clean.clone() },
+        ];
+        let fill = |order, spans| Start {
+            kind: StartKind::Fill,
+            rim: Some(Rim { body: "Body1".into(), edges: Vec::new(), edge_names: Vec::new(), order, edge_orders: Vec::new(), corners: Vec::new() }),
+            order: None,
+            edge_orders: Vec::new(),
+            spans,
+            offsets: Vec::new(),
+        };
+        assert_eq!(told_note(std::slice::from_ref(&clean), None, &fill(Continuity::G1, 3)), None);
+        let note = told_note(&told, None, &fill(Continuity::G1, 3)).unwrap_or_default();
+        assert!(
+            note.contains("(-2, 5, 60)") && note.contains("about 0.022 mm") && note.contains("about 3 mm") && note.contains("of 4 such corners"),
+            "{note}"
+        );
+        for (order, spans, tip) in [
+            (Continuity::G1, 3, "Tip: use a larger corner radius; Curvature with 6 or more spans can help too"),
+            (Continuity::G1, 8, "Tip: use a larger corner radius; Curvature can help too"),
+            (Continuity::G2, 3, "Tip: use a larger corner radius; 6 or more spans can help too"),
+            (Continuity::G2, 6, "Tip: use a larger corner radius"),
+        ] {
+            let note = told_note(&told, None, &fill(order, spans)).unwrap_or_default();
+            assert!(note.ends_with(tip), "{note}");
+        }
+        let at = Some(Vec3::new(1.0, 2.0, 3.0));
+        let note = told_note(&[clean], at, &fill(Continuity::G1, 4)).unwrap_or_default();
+        assert!(note.contains("turns over on itself near (1, 2, 3)") && note.ends_with("Tip: try another number of spans"), "{note}");
+        let note = told_note(&told, at, &fill(Continuity::G1, 3)).unwrap_or_default();
+        assert_eq!(note.matches("Tip:").count(), 1, "the corner's tip alone: {note}");
         // A saved thin band the build had no room for (a seam with no band) is told with the way out;
         // a side with none asked for has nothing to say.
         let exact = [kt::TSeam { exact: true, ..seam(1) }];

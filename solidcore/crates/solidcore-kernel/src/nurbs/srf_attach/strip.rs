@@ -189,6 +189,7 @@ use crate::nurbs::srf_attach::{PieceTargets, MAX_ORDER};
 use crate::nurbs::srf_basic::{Direction, Surface};
 use crate::nurbs::srf_tool::p1::{insert_knot, insert_knots};
 use crate::nurbs::srf_tool::p2::elevate_degree;
+use crate::query::face_chart::natural_normal;
 use solidcore_nurbs::spline::{HPoint, NurbsSurface};
 use solidcore_nurbs::tspline::Tensor;
 
@@ -2107,6 +2108,63 @@ pub fn least_radius(
         }
     }
     Ok((most > 0.0).then(|| 1.0 / most))
+}
+
+/// Where `face` turns over inside `rect` (in the face's own parameters): the first of
+/// `stations[0] × stations[1]` evenly spaced places of that part, its edges included, whose normal
+/// points against the one a station before it (`n · n' < 0`), along either parameter. `None` where
+/// no two do. A sign, with no size in it. A place with no normal (a fold's own line, a pole) is
+/// passed over, its neighbours compared with each other. A fold that turns over and back between two
+/// stations is not seen.
+///
+/// # Errors
+/// `InvalidInput` for fewer than two stations either way; the evaluation's errors.
+pub fn turned_over(
+    face: &Surface,
+    rect: [[f64; 2]; 2],
+    stations: [usize; 2],
+) -> Result<Option<crate::math::Vec3>> {
+    const OP_OVER: &str = "nurbs::srf_attach::strip::turned_over";
+    let [nu, nv] = stations;
+    if nu < 2 || nv < 2 {
+        return Err(invalid(OP_OVER, "fewer than two stations"));
+    }
+    let r = face.parameter_bounds();
+    let [[a0, a1], [b0, b1]] = rect;
+    let (u0, u1, v0, v1) = (r.ul.max(a0), r.ur.min(a1), r.vb.max(b0), r.vt.min(b1));
+    if !(u0 < u1 && v0 < v1) {
+        return Ok(None);
+    }
+    let at = |lo: f64, hi: f64, i: usize, n: usize| {
+        if i + 1 == n {
+            (hi, Side::Left)
+        } else {
+            (lo + (hi - lo) * (i as f64 / (n - 1) as f64), Side::Right)
+        }
+    };
+    // the last normal met on each line across, and on the line walked
+    let mut below: Vec<Option<crate::math::Vec3>> = vec![None; nv];
+    for i in 0..nu {
+        let (u, su) = at(u0, u1, i, nu);
+        let mut before: Option<crate::math::Vec3> = None;
+        for (j, last) in below.iter_mut().enumerate() {
+            let (v, sv) = at(v0, v1, j, nv);
+            let d = face.derivs(u, v, su, sv, true, 1, 1)?;
+            let get = |k: usize, l: usize| d.get(k).and_then(|row| row.get(l)).copied();
+            let (Some(p), Some(du), Some(dv)) = (get(0, 0), get(1, 0), get(0, 1)) else {
+                return Err(invalid(OP_OVER, "a surface with no derivatives"));
+            };
+            let Some(n) = natural_normal(du, dv) else {
+                continue;
+            };
+            if [before, *last].iter().flatten().any(|m| m.dot(n) < 0.0) {
+                return Ok(Some(p));
+            }
+            before = Some(n);
+            *last = Some(n);
+        }
+    }
+    Ok(None)
 }
 
 #[cfg(test)]
