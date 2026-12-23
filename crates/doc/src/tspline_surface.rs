@@ -2528,6 +2528,29 @@ mod tests {
         assert!(serde_json::from_value::<Definition>(unknown).is_err(), "a chart's unknown key is refused");
     }
 
+    /// A plain sheet as 0.69 wrote it (that release's own fixture, with every key it always saved):
+    /// it reads as a sheet with nothing attached and no start, builds its cage, and saves again to
+    /// the same keys and values, so a design from 0.69 needs no migration.
+    #[test]
+    fn a_plain_sheet_saved_by_0_69_opens_and_saves_the_same() {
+        let saved: serde_json::Value = serde_json::from_str(
+            r#"{"type":"surface_tspline","definition":{
+                "placement":{"origin":[2.0,3.0,4.0],"axes":[[1.0,0.0,0.0],[0.0,1.0,0.0],[0.0,0.0,1.0]]},
+                "degree":[1,1],"s":[0.0,1.0],"t":[0.0,1.0],
+                "runs":[{"column":[0,0,1]},{"column":[1,0,1]},{"row":[0,0,1]},{"row":[1,0,1]}],
+                "points":[[0.0,0.0,0.0],[10.0,0.0,0.0],[0.0,10.0,0.0],[10.0,10.0,0.0]],
+                "weights":[1.0,1.0,1.0,1.0]}}"#,
+        )
+        .unwrap();
+        let read: crate::FeatureKind = serde_json::from_value(saved.clone()).unwrap();
+        let crate::FeatureKind::SurfaceTspline { definition, attached, sewn: None, start: None } = &read else {
+            panic!("not a plain sheet: {read:?}");
+        };
+        assert!(attached.is_empty() && definition.charts.is_empty() && definition.joins.is_empty());
+        definition.local_spline().unwrap();
+        assert_eq!(serde_json::to_value(&read).unwrap(), saved);
+    }
+
     /// An attachment saves its side and order as words and reads back the same, with no
     /// `edge_orders` key where no edge has its own order; a sheet with no attachment saves no
     /// `attached` key, as before attachments; one with an attachment reads
