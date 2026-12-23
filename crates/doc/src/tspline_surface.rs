@@ -1526,15 +1526,23 @@ fn back_note(s: &kt::TSeam) -> Option<String> {
     })
 }
 
+/// Whether [`seam_note`]'s figures for `s` show anything but zeros: half of the last digit of its
+/// angle (0.001°) or of its lengths (0.0001 mm), or more. A figure that is not a number shows.
+fn seam_shows(s: &kt::TSeam) -> bool {
+    let nil = s.angle.to_degrees() < 0.0005 && s.gap < 0.000_05 && s.join_mismatch < 0.000_05;
+    !nil
+}
+
 /// The note for the attached sides that the kernel met only as measured (`seams` not exact): each
 /// side's worst angle between the normals across its chain, in degrees, and its worst gap; and,
 /// where the side runs across a join of two charts whose strips differed there past the sheet's
 /// tolerance before they were made one, by how much (`join_mismatch`); then each side's
-/// [`back_note`]. None when every side is met exactly and leaves its faces.
+/// [`back_note`]. None when every side is met exactly, or so closely that the note's own digits
+/// would all read 0 ([`seam_shows`]), and leaves its faces.
 pub fn seam_note(seams: &[kt::TSeam]) -> Option<String> {
     let parts: Vec<String> = seams
         .iter()
-        .filter(|s| !s.exact)
+        .filter(|s| !s.exact && seam_shows(s))
         .map(|s| {
             let mut note = format!(
                 "{} meets the faces beside its edges to within {:.3}° and {:.4} mm, as measured at stations along the chain",
@@ -2809,6 +2817,11 @@ mod tests {
         let parted = seam_note(&[kt::TSeam { join_mismatch: 2e-4, ..seam(1) }]).unwrap_or_default();
         assert!(parted.contains("0.0002 mm where its charts' strips meet"), "{parted}");
         assert_eq!(seam_note(&[kt::TSeam { exact: true, ..seam(1) }]), None, "an exact seam has no note");
+        // A round tube's fill: measured, not exact, and 3e-11 mm off. A warning of zeros says nothing.
+        let nil = kt::TSeam { gap: 3e-11, angle: 0.0, ..seam(1) };
+        assert_eq!(seam_note(std::slice::from_ref(&nil)), None);
+        assert!(seam_note(&[kt::TSeam { gap: 1e-4, ..nil.clone() }]).unwrap_or_default().contains("0.0001 mm"));
+        assert!(seam_note(&[kt::TSeam { gap: f64::NAN, ..nil }]).is_some(), "a gap that was not measured is told");
         let back = seam_note(&[kt::TSeam { exact: true, turned_back: [2, 5], ..seam(1) }]).unwrap_or_default();
         assert!(back.contains("beside side t1 of chart 1") && back.contains("at 2 of 5 grid lines"), "{back}");
         // A fill says the tightest of its corners with both radii, and tips only what it lacks.
