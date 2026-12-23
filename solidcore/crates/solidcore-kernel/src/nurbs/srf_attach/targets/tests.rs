@@ -415,7 +415,7 @@ fn a_free_row_turns_about_the_edge_at_a_smooth_vertex() {
 /// two sides' secants are equal, so their harmonic mean is theirs), and it never leaves the row's
 /// lengths, 1 to 3. A row that is twice as long at the line `u = 0.5` alone is felt there and not at
 /// the vertices, where the plan that reads only them keeps its cubic. A row along the line at a
-/// line of the grid is refused.
+/// line of the grid says nothing of the pull there: the side is the one with no such line.
 #[test]
 fn a_followed_pull_takes_the_free_row_all_along_the_side() {
     let v = Vec3::ZERO;
@@ -473,9 +473,22 @@ fn a_followed_pull_takes_the_free_row_all_along_the_side() {
                 "G{order}"
             );
         }
-        match made(&|u| if u == 1.5 { Vec3::X } else { Vec3::Z }) {
-            Err(SolidError::InvalidInput { reason, .. }) => assert_eq!(reason, ROW_ALONG),
-            other => panic!("G{order}: {other:?}"),
+        let along = made(&|u| {
+            if u == 1.5 {
+                Vec3::X
+            } else {
+                Vec3::Z * (1.0 + u)
+            }
+        })
+        .unwrap();
+        let mut plan = plain.clone();
+        plan.follow(&lines[..2], &mut |u| Ok(Vec3::Z * (1.0 + u)))
+            .unwrap();
+        let unread = side_rows(&plan, [None, None], None).unwrap();
+        for (p, q) in along.pieces.iter().zip(&unread.pieces) {
+            for (x, y) in p.rows.iter().zip(&q.rows) {
+                assert_eq!(x.cpts(), y.cpts(), "G{order}: as with no line there");
+            }
         }
     }
 }
@@ -488,6 +501,9 @@ fn a_followed_pull_takes_the_free_row_all_along_the_side() {
 /// - The second Bézier leaving at twice the speed: the plane's field `n × E'` is twice as long there,
 ///   so the row is read at the joint, and turned about the curve as at a line: `|t × D| = √(6/5)`
 ///   (`t` the unit tangent `(2, 1, 0) / √5`), not the row's whole length, `√3`.
+///
+/// The free ends of the side whose pull runs through the joint are turned about the curve the same way,
+/// with no component along it, though the row leans.
 #[test]
 fn a_followed_pull_does_not_see_the_curves_speed_at_a_joint() {
     let row = Vec3::new(1.0, 1.0, 1.0);
@@ -528,8 +544,19 @@ fn a_followed_pull_does_not_see_the_curves_speed_at_a_joint() {
                 reaches,
                 "G{order}, {second:?}, {joints:?}"
             );
-            if reaches == 2 {
-                let made = side_rows(&plan, [None, None], None).unwrap();
+            let made = side_rows(&plan, [None, None], None).unwrap();
+            if reaches == 1 {
+                let last = [second[1], second[2]].map(|[x, y]| Vec3::new(x, y, 0.0));
+                for (u, along) in [(0.0, Vec3::X), (1.0, last[1] - last[0])] {
+                    let t = along / along.length();
+                    let (pull, want) = (cross(&made.pieces[0], u), t.cross(row).length());
+                    assert!(pull.dot(t).abs() < 1e-12, "G{order} at {u}: {pull:?} leans");
+                    assert!(
+                        (pull.length() - want).abs() < 1e-12,
+                        "G{order} at {u}: {pull:?}, not {want}"
+                    );
+                }
+            } else {
                 let pull = cross(&made.pieces[0], at).length();
                 let want = 1.2f64.sqrt();
                 assert!((pull - want).abs() < 1e-12, "G{order}: {pull}, not {want}");

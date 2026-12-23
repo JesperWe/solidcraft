@@ -182,8 +182,8 @@
 //! - `D` along the curve, to rounding: nothing is square to it, so there is no pull. Refused
 //!   ([`ROW_ALONG`]), which the caller turns into a message naming the side.
 //!
-//! **The pull between vertices** ([`SidePlan::follow`]; Fill and Replace ask for it, a plain
-//! attachment does not). `α` between two vertices is otherwise the cubic Hermite function of their
+//! **The pull between vertices** ([`SidePlan::follow`]; every attached sheet asks for it, a fill's and
+//! a replacement's too). `α` between two vertices is otherwise the cubic Hermite function of their
 //! values, so the pull reads the free row at the vertices alone. Along a long side the row's own
 //! length changes between them (a slot 300 long and 30 wide: 12 at a split point and 2 to 5 along
 //! the side), and a pull several times the row it replaces throws the strip past the rows behind.
@@ -193,8 +193,13 @@
 //! α(u) = |E'(u) × D(u)| / |n(u)|
 //! ```
 //!
-//! at every line of the grid, the turn above at every place. Between them `α` is a cubic spline with
-//! its knots at those lines, each inner coefficient the values' broken line at its Greville abscissa
+//! at every line of the grid the side is planned on (a thin band's lines are not among them), the turn
+//! above at every place. A line where the row runs along the edge is not read: the row has no part
+//! square to the edge to turn there, so it says nothing of the pull, and `α` runs between the places
+//! on its two sides as if the line were not there. (A cut that ends a reach keeps the value it was
+//! planned with there; a smooth vertex, which has no other value, is refused, above.) Between the
+//! places `α` is a cubic spline with its knots at those lines, each inner coefficient the values'
+//! broken line at its Greville abscissa
 //! (Schoenberg's approximation: positive, and never outside the values it joins, the coefficients
 //! being convex combinations of them), so `T_1` and `T_2` stay `C2` at a line. It passes through the
 //! vertices' values. Where two edges meet smoothly the pull has one slope on both sides
@@ -235,16 +240,16 @@
 //! lengths, one cage span, whatever pieces lie there. `ρ` and `κ` move no point of `T_1` and `T_2`,
 //! but the strip behind them: where a rational neighbour (a tube's own net) meets a sampled one,
 //! `T_2` has a weight at the vertex, and `κ` taken to 0 over the first piece bent the strip's inside
-//! and left its edge as it was. A side that reads only its vertices (a
-//! plain attachment) keeps every cut as a vertex.
+//! and left its edge as it was. A plan that does not follow its row
+//! ([`side_targets`] alone) keeps every cut as a vertex.
 //!
 //! *A lean runs on through the cuts* where the side follows its free row. At a real corner of the rim
 //! `T_1` leans along the edge: it is the other side's edge there, or the bisector at a kink. Taken to 0
 //! at the first cut, `β` and `γ`, and at a corner of two attached sides all six functions and the
 //! corner's fades, changed over the curve's first piece, a thirtieth of a side or less: a window's fill
 //! folded at some spans and sizes and not at others, as the pieces fell. So a corner's values run out
-//! over the whole corner face ([`Reach`]), and the lean at a kink or a free end at the last cut within
-//! its fade length (the first cut, where none is).
+//! over the whole corner face ([`Reach`]), and the lean at a kink, or at a free end not turned square
+//! (next), at the last cut within its fade length (the first cut, where none is).
 //! What keeps the targets smooth at a cut on the way is not that the lean is 0. The curve and its
 //! direction are continuous there and only `E''` jumps, and with it `N_us` where the neighbour's field
 //! is made from `E'`. The curve lies in the neighbour, so `E'' · n = II(E', E')` does not jump, nor
@@ -262,6 +267,17 @@
 //! [`SideTargets::faded`] where it is above rounding. The jumps are read from the field's own
 //! derivatives and not from the built rows': such a row may hold two knots a rounding apart at its
 //! end, where its derivative is noise.
+//!
+//! *A free end leaves square.* At a side's free end no other edge asks for a lean: it is the free
+//! row's own component along the edge, a choice of parametrisation inside the neighbour's plane. There
+//! the row is projected on the plane and brought back to its length, so a row standing steeply to the
+//! neighbour and leaning a little along the edge left mostly along the edge, at its whole length. On a
+//! reach that passes a cut that lean must run out within a fade length, and it bent the strip: of 392
+//! sheets on traced edges, 92 bent tighter than 0.05 with it and 64 without, and six of the 196
+//! pairs of a part and its copy eight times as large differed by over a quarter with it, none without.
+//! So there the free end is worked as a joint is: the row turned about the edge, `β = γ = 0`
+//! ([`SidePlan::square_end`]). On a reach with no cut the lean runs out over the whole edge and
+//! stays: a flat sheet that continues a plate past a straight edge at a slant is that sheet.
 //!
 //! **A row's knot on a line.** A smooth knot of a piece's curve or field reaches the side by the
 //! piece's affine map, so where it is a line of the grid in exact arithmetic it comes out a rounding
@@ -372,8 +388,8 @@ pub const WRAP_START: &str = "the sheet would wrap around the outside of the con
 pub const WRAP_END: &str = "the sheet would wrap around the outside of the convex corner at the \
      end of the side: attach one of the two sides with Touch (G0), or fill the corner";
 /// The refusal of a free row that runs along the edge where its turn about the edge is read (module
-/// notes, The pull at a smooth vertex and The pull between vertices). The caller compares a refusal's reason with it and
-/// names the side.
+/// notes, The pull at a smooth vertex). The caller compares a refusal's reason with it and names the
+/// side.
 pub const ROW_ALONG: &str =
     "the sheet's points beside the side run along the edge at a place, so the \
      sheet has no direction away from it there";
@@ -741,13 +757,11 @@ impl Frame {
 
     /// The free row `d` turned about the curve into the tangent plane, on the leaving side, without
     /// its component along the curve: `-α N_u`, `α = |E' × d| / |n|` (module notes, The pull at a
-    /// smooth vertex). Refused where `d` runs along the curve, to rounding.
-    fn turned(&self, d: Vec3) -> Result<Vec3> {
+    /// smooth vertex). `None` where `d` runs along the curve, to rounding.
+    fn turned(&self, d: Vec3) -> Option<Vec3> {
         let across = self.t.cross(d).length();
-        if !(across > gamma(ACROSS_OPS) * l1(self.t) * l1(d)) {
-            return Err(invalid(ROW_ALONG));
-        }
-        Ok(self.nu * -(across / self.nn.sqrt()))
+        (across > gamma(ACROSS_OPS) * l1(self.t) * l1(d))
+            .then(|| self.nu * -(across / self.nn.sqrt()))
     }
 
     /// `D_free` projected onto the tangent plane, reflected across the curve if it points into
@@ -886,7 +900,7 @@ pub(super) fn solve_vertex(
     for (d, f) in dirs.iter_mut().zip(&frames) {
         let Some(f) = f else { continue };
         *d = Some(if turn {
-            f.turned(vertex.d_free)?
+            f.turned(vertex.d_free).ok_or_else(|| invalid(ROW_ALONG))?
         } else {
             let own = f.own_direction(vertex.bisect.unwrap_or(vertex.d_free));
             if cut {
@@ -2082,10 +2096,10 @@ impl SidePlan {
     /// The plan with its pull following the free row all along the side (module notes, The pull
     /// between vertices): `row` gives the free row's vector at a place of the side, asked at
     /// `lines`, the lines of the sheet's grid (increasing), and at the cuts. The vertices keep their
-    /// values. Called before the corners are solved: a corner's stretch keeps its own `α`, which
-    /// meets the rest at its far end.
+    /// values, but a free end of a reach that passes a cut, which leaves square. Called before the
+    /// corners are solved: a corner's stretch keeps its own `α`, which meets the rest at its far end.
     ///
-    /// Refused: a free row along the curve at one of those places ([`ROW_ALONG`]), `row`'s errors.
+    /// A row along the curve at one of those places is not read there. Refused: `row`'s errors.
     pub fn follow(
         &mut self,
         lines: &[f64],
@@ -2106,6 +2120,20 @@ impl SidePlan {
                     reaches.push((first, k));
                 }
                 first = k;
+            }
+        }
+        // a free end of a reach that passes a cut leaves square to the edge
+        for &(first, end) in &reaches {
+            let cut = ((first + 1)..end).any(|k| self.cuts.get(k).copied().unwrap_or(false));
+            if !cut || self.wrap.is_some() {
+                continue;
+            }
+            let [corner_start, corner_end] = self.corners;
+            if first == 0 && !corner_start {
+                self.square_end(false)?;
+            }
+            if end == count && !corner_end {
+                self.square_end(true)?;
             }
         }
         // a cut that ends a reach is a vertex whose free row is the row's own there
@@ -2147,8 +2175,14 @@ impl SidePlan {
                 let k = (first..end)
                     .find(|&k| self.rows.get(k).is_some_and(|r| u <= r.bounds().1))
                     .ok_or_else(missing)?;
-                let f = Frame::of(&self.rows.get(k).ok_or_else(missing)?.at(u)?)?;
-                places.push(PullAt::new(u, -f.split(f.turned(row(u)?)?).0, &f));
+                let d = row(u)?;
+                // a row along the edge has no pull to read, nor has a place with no tangent plane
+                let Ok(f) = Frame::of(&self.rows.get(k).ok_or_else(missing)?.at(u)?) else {
+                    continue;
+                };
+                if let Some(t) = f.turned(d) {
+                    places.push(PullAt::new(u, -f.split(t).0, &f));
+                }
             }
             places.push(own(true)?);
             known.push(places);
@@ -2216,7 +2250,7 @@ impl SidePlan {
                 }
                 let at = self.rows.get(k).ok_or_else(missing)?.bounds().0;
                 let [value, slope] = pull_at(c, at)?;
-                self.set_cut(k, |f| Ok(f.nu * -value), [slope, slope])?;
+                self.set_cut(k, |f| Some(f.nu * -value), [slope, slope])?;
             }
         }
         self.pulls = pulls;
@@ -2280,15 +2314,18 @@ impl SidePlan {
     fn set_cut(
         &mut self,
         k: usize,
-        d: impl Fn(&Frame) -> Result<Vec3>,
+        d: impl Fn(&Frame) -> Option<Vec3>,
         slope: [f64; 2],
     ) -> Result<()> {
         let missing = || invalid("a stretch without its rows");
         let before = k.checked_sub(1).ok_or_else(missing)?;
         let l = self.rows.get(before).ok_or_else(missing)?.end(true)?;
         let r = self.rows.get(k).ok_or_else(missing)?.end(false)?;
+        let Some(d_free) = d(&Frame::of(&r)?) else {
+            return Ok(());
+        };
         let vertex = Vertex {
-            d_free: d(&Frame::of(&r)?)?,
+            d_free,
             fade: 1.0,
             bisect: None,
         };
@@ -2301,6 +2338,43 @@ impl SidePlan {
         if let (Some(slot), Some(mut b)) = (self.starts.get_mut(k), b) {
             b.alpha_slope = slope[1];
             *slot = b;
+        }
+        Ok(())
+    }
+
+    /// The values at the side's start or end (`at_end`), a free end, solved again with no lean, its
+    /// free row turned about the edge as at a joint and a line (module notes, A free end leaves
+    /// square). A row along the edge has nothing to turn: the leave direction at its length, as
+    /// at every free end.
+    fn square_end(&mut self, at_end: bool) -> Result<()> {
+        let missing = || invalid("a stretch without its rows");
+        let k = if at_end {
+            self.rows.len().checked_sub(1).ok_or_else(missing)?
+        } else {
+            0
+        };
+        let e = self.rows.get(k).ok_or_else(missing)?.end(at_end)?;
+        let order = self.stretch_order(k)?;
+        let [start, finish] = self.free;
+        let d = if at_end { finish } else { start };
+        let vertex = Vertex {
+            d_free: Frame::of(&e)?.turned(d).unwrap_or(d),
+            fade: 1.0,
+            bisect: None,
+        };
+        let ends = if at_end {
+            [Some(&e), None]
+        } else {
+            [None, Some(&e)]
+        };
+        let [before, after] = solve_meeting(ends, &vertex, [order; 2], true)?;
+        let (slot, values) = if at_end {
+            (self.ends.get_mut(k), before)
+        } else {
+            (self.starts.get_mut(k), after)
+        };
+        if let (Some(slot), Some(values)) = (slot, values) {
+            *slot = values;
         }
         Ok(())
     }

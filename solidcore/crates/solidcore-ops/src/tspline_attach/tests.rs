@@ -907,6 +907,195 @@ fn a_compatible_corner_holds_both_sides_orders_up_to_and_at_the_corner() {
     }
 }
 
+/// A thin band changes no target of the side beside it: the sheet of
+/// [`a_compatible_corner_holds_both_sides_orders_up_to_and_at_the_corner`], its rows wavy along T0, with
+/// S0 spread and thin. The band's lines meet T0 inside its corner face, and its pull is read at the
+/// saved cage's lines alone, so `S_t` along T0 is one, to rounding.
+#[test]
+fn a_thin_band_leaves_the_pull_of_the_side_beside_it() {
+    crate::test_corpus::rig_fixes();
+    let rec = notched();
+    let (e1, r1) = edge_between(&rec, [20.0, 10.0, 10.0], [10.0, 10.0, 10.0]);
+    let (e2, r2) = edge_between(&rec, [10.0, 10.0, 10.0], [10.0, 20.0, 10.0]);
+    let flat = TSpline::flat_cage([10.0, 10.0], [4, 4], 3).unwrap();
+    let points: Vec<solidcore_record::Vec3> = flat
+        .points()
+        .iter()
+        .map(|p| {
+            let wave = 1.0 + 0.4 * det::sin(p.x);
+            solidcore_record::Vec3::new(10.0 + p.x, 10.0 + p.y * wave, 10.0)
+        })
+        .collect();
+    let cage = TSpline::new(flat.mesh().clone(), flat.degree(), &points, &flat.weights()).unwrap();
+    for order in [1, 2] {
+        let tied = [(Side::T0, e1, r1), (Side::S0, e2, r2)].map(|(side, e, runs)| {
+            let tie = Tie {
+                side,
+                order,
+                target: &rec,
+                chain: vec![(e, runs)],
+                pins: Vec::new(),
+            };
+            (0, Tied::Edges(tie))
+        });
+        let across = [Band::Spread, Band::Thin(BAND_LEAST)].map(|band| {
+            let out = attached_sheet_banded(&cage, &tied, &[], &[], &[Band::Spread, band]).unwrap();
+            (0..=40)
+                .map(|i| {
+                    let s = f64::from(i) / 10.0;
+                    let f = along_t0(&out)
+                        .into_iter()
+                        .find(|f| f.rect[0][0] <= s && s <= f.rect[0][1])
+                        .unwrap();
+                    Vec3::from(f.surface.derivs([s, 0.0]).unwrap().2)
+                })
+                .collect::<Vec<_>>()
+        });
+        for (i, (a, b)) in across[0].iter().zip(&across[1]).enumerate() {
+            assert!(
+                (*a - *b).length() < 1e-9,
+                "G{order}, station {i}: {a:?} beside a spread side, {b:?} beside a thin one"
+            );
+        }
+    }
+}
+
+/// The point at the fraction `f` of the length of a chain of traced edges, whose parameters run in
+/// arc length.
+fn along_traced(rec: &Brep, chain: &[(usize, bool)], f: f64) -> Vec3 {
+    let curves: Vec<_> = chain
+        .iter()
+        .map(|&(e, runs)| (edge_curve(rec, &rec.edges[e]).unwrap().0, runs))
+        .collect();
+    let length = |c: &NurbsCurve| c.param_bounds().1 - c.param_bounds().0;
+    let total: f64 = curves.iter().map(|(c, _)| length(c)).sum();
+    let mut left = f.clamp(0.0, 1.0) * total;
+    for (i, (c, runs)) in curves.iter().enumerate() {
+        if left <= length(c) || i + 1 == curves.len() {
+            let (a, b) = c.param_bounds();
+            let t = if *runs { a + left } else { b - left }.clamp(a, b);
+            let side = if t >= b { Span::Left } else { Span::Right };
+            return c.derivs(t, side, 0).unwrap()[0];
+        }
+        left -= length(c);
+    }
+    panic!("a chain with no edge");
+}
+
+/// A sheet attached to a part eight times as large is the attached sheet eight times as large: along one
+/// traced half circle of a [`stadium`] window's rim, its ends free, and along two traced sides of a
+/// window with real corners ([`side_window`], its sides nearly straight) that meet at one, at Tangent and Curvature. The sheet
+/// runs from the edge towards the window's middle, so its free row leans at its ends, up to 45°.
+///
+/// The rims are traced to one tolerance `τ`, so the copies' are cut into other pieces. The largest
+/// curvatures then differ by no more than the two rims' second derivatives may (their
+/// [`rim_bend_error`], derived at `tspline_fill`'s `a_fill_of_a_scaled_part_is_the_scaled_fill`), and
+/// a seam's curvature jump at Curvature is within its own rim's.
+///
+/// The seam holds its angle at its stations, between the rim's joints and beside them. At the real
+/// corner the sheet's edge turns as the rim does, and the strips on its two sides share their
+/// derivative across, to rounding.
+///
+/// Read at the chain's vertices alone, its lean at a free end taken to 0 over the curve's first
+/// piece, the half circle's sheet of 4 spans at Tangent bent to 0.2 as drawn and to 0.001 in the
+/// copy, now to 2.8 in both.
+#[test]
+fn a_sheet_attached_to_a_scaled_part_is_the_scaled_sheet() {
+    use crate::tspline_fill::tests::{rim_bend_error, side_window, stadium, window_in_tube};
+    crate::test_corpus::rig_fixes();
+    let four = [[-18.0, 40.0], [15.0, 30.0], [19.0, 85.0], [-10.0, 70.0]];
+    let sizes = [1.0, 8.0];
+    let half_circle = sizes.map(|k| {
+        let (sheet, rim) = window_in_tube(&stadium(), 220.0, k);
+        let rec = sheet.to_record().unwrap().0;
+        let spans =
+            |&(e, _): &(usize, bool)| edge_curve(&rec, &rec.edges[e]).unwrap().0.knots().len();
+        let arc = *rim.iter().max_by_key(|l| spans(l)).unwrap();
+        (k, sheet, vec![arc], Vec3::new(0.0, 25.0, 110.0) * k)
+    });
+    let corner = sizes.map(|k| {
+        let (sheet, rim) = side_window(&four, 0.01, k);
+        (k, sheet, rim[1..3].to_vec(), Vec3::new(0.0, 25.0, 57.0) * k)
+    });
+    for (name, parts) in [("half circle", half_circle), ("real corner", corner)] {
+        let errors = parts
+            .each_ref()
+            .map(|(k, sheet, chain, _)| rim_bend_error(sheet, chain, *k));
+        for order in [1, 2] {
+            for spans in [4, 9] {
+                let case = format!("{name}, G{order}, {spans} spans");
+                let made = [0, 1].map(|i| {
+                    let (k, sheet, chain, middle) = &parts[i];
+                    let rec = sheet.to_record().unwrap().0;
+                    let flat = TSpline::flat_cage([1.0, 1.0], [spans, 3], 3).unwrap();
+                    let points: Vec<solidcore_record::Vec3> = flat
+                        .points()
+                        .iter()
+                        .map(|p| {
+                            let e = along_traced(&rec, chain, p.x);
+                            (e + (*middle - e) * (0.6 * p.y)).into()
+                        })
+                        .collect();
+                    let cage =
+                        TSpline::new(flat.mesh().clone(), flat.degree(), &points, &flat.weights())
+                            .unwrap();
+                    let tie = Tie {
+                        side: Side::T0,
+                        order,
+                        target: &rec,
+                        chain: chain.clone(),
+                        pins: Vec::new(),
+                    };
+                    let out = attached_sheet(&cage, &[tie]).unwrap();
+                    let seam = &out.seams[0];
+                    assert!(
+                        seam.angle <= solidcore::geom::tol::ANG_TOL_RAD,
+                        "{case}, size {k}: {}",
+                        seam.angle
+                    );
+                    let jump = seam.curvature * k;
+                    assert!(order == 1 || jump <= errors[i], "{case}, size {k}: {jump}");
+                    let mut bend = f64::INFINITY;
+                    for f in &out.faces {
+                        let net = surface_from_nurbs(&f.surface).unwrap();
+                        if let Some(r) = least_radius(&net, f.rect, [65, 33]).unwrap() {
+                            bend = bend.min(r / k);
+                        }
+                    }
+                    if chain.len() == 2 {
+                        let strips = along_t0(&out);
+                        let (turn, apart) = strips
+                            .windows(2)
+                            .map(|w| edge_turn(w[0], w[1]))
+                            .max_by(|a, b| a.0.total_cmp(&b.0))
+                            .unwrap();
+                        assert!(turn > PI / 4.0, "{case}, size {k}: turns by {turn}");
+                        assert!(apart < 1e-12, "{case}, size {k}: {apart} apart");
+                    }
+                    bend
+                });
+                let [drawn, large] = made;
+                let bends = (1.0 / drawn - 1.0 / large).abs();
+                assert!(
+                    bends <= errors[0] + errors[1],
+                    "{case}: bends to {drawn} as drawn, {large} eight times as large"
+                );
+            }
+        }
+    }
+}
+
+/// The angle between the edges along T0 of two strips where the first ends and the second starts,
+/// and how far their derivatives across part there, of their size.
+fn edge_turn(before: &SheetFace, after: &SheetFace) -> (f64, f64) {
+    let u = after.rect[0][0];
+    let (_, a, p) = before.surface.derivs([u, 0.0]).unwrap();
+    let (_, b, q) = after.surface.derivs([u, 0.0]).unwrap();
+    let (p, q) = (Vec3::from(p), Vec3::from(q));
+    let turn = angle_between(Vec3::from(a), Vec3::from(b));
+    (turn, (p - q).length() / p.length())
+}
+
 // ---- sides of a sheet of several charts ----------
 
 /// The odd `n`-gon start of `spans` spans per kite inside the 20 × 20 circle, and its bottom side,

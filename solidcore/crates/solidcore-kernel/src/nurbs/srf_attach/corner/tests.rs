@@ -636,15 +636,20 @@ fn a_corners_lean_runs_on_through_a_joint() {
             joints: &[],
         }];
         let free = Vec3::new(0.2, 1.0, 0.0);
-        let v = Vertex {
-            d_free: free,
+        let v = |d_free: Vec3| Vertex {
+            d_free,
             fade: 0.25,
             bisect: None,
         };
+        // no lean at the free end, which a joint on the way would stop
+        let mut vertices = [v(free), v(Vec3::Y)];
+        if at_end {
+            vertices.reverse();
+        }
         let side = SideInput {
             pieces: &pieces,
             order,
-            vertices: &[v, v],
+            vertices: &vertices,
             corners: [!at_end, at_end],
             lines: &[],
         };

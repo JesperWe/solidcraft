@@ -1386,7 +1386,11 @@ fn scaled_profile(profile: &[Profile], k: f64) -> Vec<Profile> {
 
 /// The window a bar of the profile `profile` across x cuts in a tube of radius 25 about z, `height`
 /// high, the whole `k` times as large.
-fn window_in_tube(profile: &[Profile], height: f64, k: f64) -> (Body, Vec<(usize, bool)>) {
+pub(crate) fn window_in_tube(
+    profile: &[Profile],
+    height: f64,
+    k: f64,
+) -> (Body, Vec<(usize, bool)>) {
     let bar = extrude(
         &scaled_profile(profile, k),
         [1.0, 0.0, 0.0],
@@ -1409,7 +1413,7 @@ fn window_in_tube(profile: &[Profile], height: f64, k: f64) -> (Body, Vec<(usize
 
 /// The stadium of the long window of [`curved_windows`]: half circles of radius 25 about y = 30 at
 /// z = 60 and z = 160.
-fn stadium() -> Vec<Profile> {
+pub(crate) fn stadium() -> Vec<Profile> {
     vec![
         arc_about_x([-40.0, 30.0, 160.0], 25.0, -PI / 2.0, PI / 2.0),
         Profile::Line {
@@ -1466,7 +1470,7 @@ fn rounded_rectangle() -> Vec<Profile> {
 
 /// How far the second derivative of a traced rim may lie from the true rim's, at the size 1: `32 τ /
 /// h²`, `h` its shortest cubic piece ([`a_fill_of_a_scaled_part_is_the_scaled_fill`]).
-fn rim_bend_error(sheet: &Body, chain: &[(usize, bool)], k: f64) -> f64 {
+pub(crate) fn rim_bend_error(sheet: &Body, chain: &[(usize, bool)], k: f64) -> f64 {
     let rec = sheet.to_record().unwrap().0;
     let mut shortest = f64::INFINITY;
     for &(e, _) in chain {
@@ -1616,7 +1620,7 @@ fn a_fill_of_a_scaled_part_is_the_scaled_fill() {
 /// The window that a bar along y with the closed profile through `points` (x, z) cuts in the side
 /// y > 0 of a tube of radius 25 about z, 120 high, the whole `k` times as large: a real corner at
 /// each point. Each side of the profile is one cubic, bowed by `bow` of its length to its right.
-fn side_window(points: &[[f64; 2]], bow: f64, k: f64) -> (Body, Vec<(usize, bool)>) {
+pub(crate) fn side_window(points: &[[f64; 2]], bow: f64, k: f64) -> (Body, Vec<(usize, bool)>) {
     let n = points.len();
     let profile: Vec<Profile> = (0..n)
         .map(|i| {

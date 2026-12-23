@@ -94,9 +94,9 @@
 //!    new, rebased or built again, takes every side Spread at every order
 //!    (`tspline_attach::Band::Spread`, what an attachment takes unless a thin band is asked for), and
 //!    no thin band can be asked for: so a fill keeps its shape when it is edited. Each side's pull
-//!    follows the cage's free row all along it (`tspline_attach::attached_sheet_following`): read at
-//!    the split points alone, as a plain attachment reads it, a long side took the split points'
-//!    pull over cells a quarter as deep, and the sheet folded. The cage saved
+//!    follows the cage's free row all along it, as every attached side's does (the kernel's `targets`
+//!    notes, The pull between vertices): read at the split points alone, a long side took their pull
+//!    over cells a quarter as deep, and the sheet folded. The cage saved
 //!    and its offsets measured on are the cage the sheet is built from. Where some edge asks G1 or
 //!    G2, the attachment
 //!    (`attached_sheet_ordered`) locks and fits its rows from pass 1's free rows, the start is
@@ -186,7 +186,7 @@ use crate::eval_surface::ExactSurface;
 use crate::pcurve;
 use crate::trim::{edge_cut_lands, Lands as CutLands};
 use crate::tspline_attach::{
-    attached_sheet_following, edge_curve, edge_uses, into_face, pcurve_curve, AttachedSheet,
+    attached_sheet_of_start, edge_curve, edge_uses, into_face, pcurve_curve, AttachedSheet,
     EdgeOrders, Tie, TieLayout, Tied,
 };
 use crate::{Error, Result};
@@ -1487,7 +1487,7 @@ fn side_sheet(
 ) -> Result<AttachedSheet> {
     let layouts: Vec<TieLayout> = sides.iter().map(|s| s.layout.clone()).collect();
     let orders: Vec<EdgeOrders> = sides.iter().map(|s| s.orders.clone()).collect();
-    attached_sheet_following(cage, &ties_of(record, sides), &layouts, &orders, tell)
+    attached_sheet_of_start(cage, &ties_of(record, sides), &layouts, &orders, tell)
 }
 
 /// Pass 2 of the start (module notes, step 7) from pass 1's `start`: the attachment at the asked
@@ -1693,4 +1693,4 @@ fn filled_sheet_on(rim: &FillRim<'_>, cage: &TSpline) -> Result<Filled> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

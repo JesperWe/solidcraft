@@ -24,7 +24,8 @@
 //!    orientation.
 //! 4. Per side, its plan (`side_plan`) over the side's pieces, one per stretch between chain
 //!    vertices and the corner faces' ends, with the free row's vector and one cage span of fade
-//!    at each piece end; its ends where the adjacent side is attached too are corners. A
+//!    at each piece end, and the pull between them following the free row all along the side
+//!    (`SidePlan::follow`), read at the lines of the grid; its ends where the adjacent side is attached too are corners. A
 //!    kernel failure along a side that names no cause of its own is told in words naming the
 //!    side, with a tip, not as a bare status. Then each
 //!    corner of two attached sides solved from both plans (`corner_solve`, the T side as `a`):
@@ -438,8 +439,7 @@ pub struct SideSeam {
     /// it is attached to, and how many were read (the kernel's `SidePlan::turned_back`): there the
     /// sheet leaves the faces as its order asks and must turn back sharply, so it folds or nearly
     /// does. `[0, _]` where it leaves them everywhere; `[0, 0]` at G0, and for Fill and Replace: their
-    /// rows are their own start's, which crosses an opening square to its faces or a little past it, and
-    /// their pull follows it.
+    /// rows are their own start's, which crosses an opening square to its faces or a little past it.
     pub turned_back: [usize; 2],
     /// The rounded corners of the edges beside which the sheet bends tighter than the corner itself
     /// (module notes, What a fill tells); `None` where there is none, and for an attachment and a
@@ -662,44 +662,46 @@ pub fn attached_sheet_banded(
     orders: &[EdgeOrders],
     bands: &[Band],
 ) -> Result<AttachedSheet> {
-    attached(ts, ties, layouts, orders, bands, Pull::AtVertices)
+    attached(ts, ties, layouts, orders, bands, Told::Attach)
 }
 
-/// [`attached_sheet_ordered`] as Fill and Replace attach their cages: every side's pull follows the
-/// cage's own free row all along it (the kernel's `targets` notes, The pull between vertices), not
-/// only at the chain's vertices. With `tell`, the result says where the sheet bends tighter than a
-/// rounded corner of its edges and where it turns over (module notes, What a fill tells).
+/// [`attached_sheet_ordered`] as Fill (`tell`) and Replace attach their cages: the same sheet, and
+/// other notes with it. A fill's says where the sheet bends tighter than a rounded corner of its
+/// edges and where it turns over (module notes, What a fill tells); a replacement's says neither, and
+/// neither says where the sheet's points lie back over the faces ([`SideSeam::turned_back`]).
 ///
 /// # Errors
-/// As [`attached_sheet_ordered`], and a free row that runs along the edge at a line of the grid
-/// (naming the side).
-pub(crate) fn attached_sheet_following(
+/// As [`attached_sheet_ordered`].
+pub(crate) fn attached_sheet_of_start(
     ts: &TSpline,
     ties: &[(usize, Tied<'_>)],
     layouts: &[TieLayout],
     orders: &[EdgeOrders],
     tell: bool,
 ) -> Result<AttachedSheet> {
-    attached(ts, ties, layouts, orders, &[], Pull::Along { tell })
+    let told = if tell { Told::Fill } else { Told::Replace };
+    attached(ts, ties, layouts, orders, &[], told)
 }
 
-/// Where a side reads its cage's free row for its pull.
+/// Whose sheet it is, for what its notes tell beside its seams' measures.
 #[derive(Clone, Copy, PartialEq)]
-enum Pull {
-    /// At the chain's vertices, the pull a cubic between them.
-    AtVertices,
-    /// All along the side; `tell` for a sheet that says what a fill tells.
-    Along { tell: bool },
+enum Told {
+    /// Where the sheet's own points lie back over the faces ([`SideSeam::turned_back`]).
+    Attach,
+    /// What a fill tells (module notes).
+    Fill,
+    /// Nothing more.
+    Replace,
 }
 
-/// The attachment ([`attached_sheet_banded`], [`attached_sheet_following`]).
+/// The attachment ([`attached_sheet_banded`], [`attached_sheet_of_start`]).
 fn attached(
     ts: &TSpline,
     ties: &[(usize, Tied<'_>)],
     layouts: &[TieLayout],
     orders: &[EdgeOrders],
     bands: &[Band],
-    pull: Pull,
+    told: Told,
 ) -> Result<AttachedSheet> {
     let token = crate::cancel::current();
     let cancel = token.as_ref();
@@ -788,7 +790,7 @@ fn attached(
     let mut turned_back = Vec::new();
     for i in 0..work.len() {
         cancelled()?;
-        let made = plan_of(&ruled, &work, i, pull, cancel);
+        let made = plan_of(&ruled, &work, i, told, cancel);
         let w = work.get(i).ok_or(Error::Argument)?;
         let (plan, back) = made.map_err(|e| explained_err(w, e))?;
         plans.push(plan);
@@ -842,7 +844,7 @@ fn attached(
     let (faces, nets, along, in_corner, charts) = assemble(&fitted, &sides, &work, &made)?;
 
     // 7. the seams, the bands and the flips, and what a fill tells
-    let tell = pull == (Pull::Along { tell: true }) && ts.degree().iter().all(|&p| p > 1);
+    let tell = told == Told::Fill && ts.degree().iter().all(|&p| p > 1);
     let mut seams = Vec::new();
     let mut flips = Vec::new();
     for ((((((_, tie), w), on), t), m), back) in ties
@@ -3168,7 +3170,7 @@ fn plan_of(
     ts: &TSpline,
     work: &[SideWork],
     i: usize,
-    pull: Pull,
+    told: Told,
     cancel: Option<&CancelToken>,
 ) -> Result<(SidePlan, [usize; 2])> {
     let w = work.get(i).ok_or(Error::Argument)?;
@@ -3271,18 +3273,19 @@ fn plan_of(
             .unwrap_or(w.order);
         free_order(w.band, at.max(1))
     };
-    if pull == Pull::AtVertices {
+    let back = if told == Told::Attach {
         // what cannot be read there tells nothing, and never refuses a sheet that builds
-        let back = plan
-            .turned_back(&grid, &mut |u| {
-                ts.free_point_on(w.run.chart, w.side, order_at(u), u)
-                    .ok()
-                    .map(Vec3::from)
-            })
-            .unwrap_or([0, 0]);
-        return Ok((plan, back));
-    }
-    // the free row all along the side; the cage's own refusal is kept past the kernel's call
+        plan.turned_back(&grid, &mut |u| {
+            ts.free_point_on(w.run.chart, w.side, order_at(u), u)
+                .ok()
+                .map(Vec3::from)
+        })
+        .unwrap_or([0, 0])
+    } else {
+        [0, 0]
+    };
+    // the free row all along the side, at the lines of the grid the side is planned on (module
+    // notes, Thin bands); the cage's own refusal is kept past the kernel's call
     let mut refusal: Option<Error> = None;
     let mut row = |u: f64| {
         ts.free_direction_on(w.run.chart, w.side, order_at(u), u)
@@ -3292,12 +3295,12 @@ fn plan_of(
                 SolidError::invalid_input(OP, "no free row at a place of the side")
             })
     };
-    let followed = plan.follow(&grid, &mut row);
+    let followed = plan.follow(&lines, &mut row);
     if let Some(e) = refusal {
         return Err(e);
     }
     followed.map_err(|e| side_error(w, e))?;
-    Ok((plan, [0, 0]))
+    Ok((plan, back))
 }
 
 /// Step 4's corners: each sheet corner of two attached sides solved from the plan of the side
