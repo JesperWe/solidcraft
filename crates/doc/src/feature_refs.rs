@@ -135,11 +135,14 @@ impl FeatureKind {
                     }
                 }
             }
-            FeatureKind::SurfaceLoft { sections, rails: r, .. } => {
+            FeatureKind::SurfaceLoft { sections, rails: r, centerline, .. } => {
                 for section in sections {
                     ids(section.sketch.0, &mut section.curves);
                 }
                 rails(r);
+                if let Some(line) = centerline {
+                    entries(line.sketch, &mut line.curves);
+                }
             }
             FeatureKind::SurfaceTrim { curves: Some(t), .. } => ids(t.sketch.0, &mut t.curves),
             // A T-spline side along sketch curves keeps its whole run: the pieces take the cut

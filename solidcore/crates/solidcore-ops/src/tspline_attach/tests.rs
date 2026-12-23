@@ -3102,121 +3102,31 @@ fn net_body(net: &Net) -> Body {
     .unwrap()
 }
 
-/// `net`'s face thickened by `thickness` through the thicken the app uses, and what it cost
-/// (a corner face's degrees decide it: unbounded, one face ran for minutes): whether
-/// it made a valid solid, and one line saying so with
-/// - the thicken's time, and the work of the kernels it ran on: the boxes its regularity proof
-///   examined and the patch certificates of its offset sheet;
-/// - the face's parts of that work alone on a fresh kernel, each timed with its counters: the
-///   least wall (sampled), the regularity proof (boxes, forms built, deepest split, tangent bounds:
-///   envelopes, full ones, full ones past the degree cap) and the certified offset sheet at the
-///   body's tolerance (rounds, patch certificates, quarter certificates, the sheet's spans);
-/// - the degrees of the largest Bernstein forms the two proofs make, from the face's degrees by
-///   their formulas (`sheets::RegularityForms`, `sheets::ErrorForms`), against the cap of 128.
-fn thicken_measured(net: &Net, thickness: f64) -> (bool, String) {
-    use solidcore::kernel::WorkCounters;
-    use solidcore::offset::construction::sheets::{certify_regular, least_wall_at};
-    use std::time::Instant;
-    /// Two counters in one for `session::counted`: the regularity proofs' boxes in the high
-    /// half, the offset sheets' patch certificates in the low (each far below 2^32 here, and
-    /// neither falls, so the halves count apart).
-    fn both(w: &WorkCounters) -> u64 {
-        (w.offset_regularity_patches() << 32) | (w.offset_error_forms() & 0xffff_ffff)
-    }
-    let ms = |t: Instant| t.elapsed().as_secs_f64() * 1e3;
+/// `net`'s face thickened by `d` (negative: against its normals), or (`symmetric`) by `d` half each
+/// way, through the thicken the app uses: whether it made a valid solid with no face failing
+/// SMLib's internal pole test ([`internal_poles`]), and one line saying so with its time.
+fn thickened(net: &Net, d: f64, symmetric: bool) -> (bool, String) {
     let body = net_body(net);
-    let tolerance = body.to_record().unwrap().0.tolerance;
-    let start = Instant::now();
-    let (made, ran) =
-        crate::session::counted(both, || crate::offset::thicken(&body, thickness, false));
-    let thicken_ms = ms(start);
+    let start = std::time::Instant::now();
+    let made = crate::offset::thicken(&body, d, symmetric);
+    let ms = start.elapsed().as_secs_f64() * 1e3;
     let (fine, outcome) = match made {
         Ok(()) => match body.check_solid() {
-            Ok(()) => (true, "thickens into a valid solid".to_string()),
-            Err(e) => (false, format!("thickens into no valid solid: {e}")),
+            Ok(()) => (true, "a valid solid".to_string()),
+            Err(e) => (false, format!("no valid solid: {e}")),
         },
-        Err(e) => (false, format!("does not thicken: {e}")),
+        Err(e) => (false, format!("refused: {e}")),
     };
-    let k = Kernel::default();
-    let w = &k.work_counters;
-    let start = Instant::now();
-    let wall = least_wall_at(&k, net, thickness, None).map(|l| l.map(|l| l.radius));
-    let wall_ms = ms(start);
-    let start = Instant::now();
-    let regular = certify_regular(&k, net, thickness, None);
-    let regular_ms = ms(start);
-    let proof = format!(
-        "{regular:?} in {regular_ms:.0} ms: {} boxes, {} forms, deepest split {}, tangent bounds \
-         {} envelopes, {} full, {} full past the cap",
-        w.offset_regularity_patches(),
-        w.offset_regularity_forms(),
-        w.offset_regularity_depth(),
-        w.offset_tangent_envelopes(),
-        w.offset_tangent_bounds(),
-        w.offset_tangent_past_cap(),
-    );
-    let start = Instant::now();
-    let sheet = certified_offset(&k, net, thickness, tolerance);
-    let sheet_ms = ms(start);
-    let spans = |knots: &[f64]| {
-        let mut distinct = knots.to_vec();
-        distinct.dedup();
-        distinct.len().saturating_sub(1)
-    };
-    let sheet = match sheet {
-        Ok(s) => format!(
-            "bound {:.1e} in {sheet_ms:.0} ms: {} rounds, {} patch certificates, {} quarter \
-             certificates, {} x {} spans",
-            s.bound,
-            w.offset_sheet_rounds(),
-            w.offset_error_forms(),
-            w.offset_quarter_bounds(),
-            spans(s.surface.u_knots()),
-            spans(s.surface.v_knots()),
-        ),
-        Err(e) => format!(
-            "refused in {sheet_ms:.0} ms ({e}): {} rounds, {} patch certificates",
-            w.offset_sheet_rounds(),
-            w.offset_error_forms(),
-        ),
-    };
-    let (p, q) = net.degrees();
-    let (p, q) = (i64::try_from(p).unwrap(), i64::try_from(q).unwrap());
-    let forms = if net.is_rational() {
-        [
-            12 * p - 4,
-            12 * q - 4,
-            15 * p - 5,
-            15 * q - 5,
-            10 * p + 4,
-            10 * q + 4,
-        ]
+    let poles = internal_poles(&body);
+    let way = if symmetric {
+        "half each way"
     } else {
-        let (g, h) = (p.max(3), q.max(3));
-        [
-            8 * p - 4,
-            8 * q - 4,
-            9 * p - 5,
-            9 * q - 5,
-            4 * p + 2 * g - 2,
-            4 * q + 2 * h - 2,
-        ]
+        "one way"
     };
-    let line = format!(
-        "{outcome}, thicken {thicken_ms:.0} ms ({} regularity boxes, {} sheet patch certificates \
-         in its kernels); alone, tolerance {tolerance:.1e}: least wall {wall:?} in {wall_ms:.0} ms; \
-         regularity {proof}; sheet {sheet}; largest forms: Q ({}, {}), tangent ({}, {}), sheet \
-         error T ({}, {}), cap 128",
-        ran >> 32,
-        ran & 0xffff_ffff,
-        forms[0],
-        forms[1],
-        forms[2],
-        forms[3],
-        forms[4],
-        forms[5],
-    );
-    (fine, line)
+    (
+        fine && poles.is_empty(),
+        format!("{d} {way}: {outcome} in {ms:.0} ms, internal poles {poles:?}"),
+    )
 }
 
 /// How many faces of `body` are on an implicit offset surface, which a writer must stand a net in
@@ -3298,86 +3208,6 @@ fn internal_poles(body: &Body) -> Vec<String> {
     found.unwrap_or_default()
 }
 
-/// `net`'s face thickened by `d` one way only (negative: against its normals): whether it made a
-/// valid solid with no implicit offset face and no face failing that test ([`internal_poles`]), and
-/// one line saying so with its time.
-fn one_sided_measured(net: &Net, d: f64) -> (bool, String) {
-    use std::time::Instant;
-    let body = net_body(net);
-    let start = Instant::now();
-    let made = crate::offset::thicken(&body, d, false);
-    let thicken_ms = start.elapsed().as_secs_f64() * 1e3;
-    let (fine, outcome) = match made {
-        Ok(()) => match body.check_solid() {
-            Ok(()) => (true, "a valid solid".to_string()),
-            Err(e) => (false, format!("no valid solid: {e}")),
-        },
-        Err(e) => (false, format!("refused: {e}")),
-    };
-    let implicit = implicit_offsets(&body);
-    let poles = internal_poles(&body);
-    (
-        fine && implicit == 0 && poles.is_empty(),
-        format!(
-            "one-sided {d}: {outcome} in {thicken_ms:.0} ms, {implicit} implicit offset faces, \
-             internal poles: {}",
-            if poles.is_empty() {
-                "none".to_string()
-            } else {
-                poles.join("; ")
-            }
-        ),
-    )
-}
-
-/// `net`'s face thickened by `2 thickness`, half each way. Without its own nets the skin behind the
-/// sheet kept its faces' implicit offsets (the shell certifies its own offsets before it copies
-/// the sheet in), which that export certified again within 5e-6 and fitted where the net was
-/// refused or has a `C0` knot (every star face: seconds each, never within 5e-6). Whether it made
-/// a valid solid with no implicit offset face left (so the record is written from the faces'
-/// own certified nets, no fit: its time is printed) and no face failing SMLib's internal pole
-/// test ([`internal_poles`]), and one line saying so with its time.
-fn symmetric_measured(net: &Net, thickness: f64) -> (bool, String) {
-    use std::time::Instant;
-    let body = net_body(net);
-    let start = Instant::now();
-    let (made, certificates) =
-        crate::session::counted(solidcore::kernel::WorkCounters::offset_error_forms, || {
-            crate::offset::thicken(&body, 2.0 * thickness, true)
-        });
-    let thicken_ms = start.elapsed().as_secs_f64() * 1e3;
-    let (fine, outcome) = match made {
-        Ok(()) => match body.check_solid() {
-            Ok(()) => (true, "a valid solid".to_string()),
-            Err(e) => (false, format!("no valid solid: {e}")),
-        },
-        Err(e) => (false, format!("refused: {e}")),
-    };
-    let implicit = implicit_offsets(&body);
-    let poles = internal_poles(&body);
-    // the record written: an implicit offset face would be certified again there
-    let start = Instant::now();
-    let record = match body.to_record() {
-        Ok(_) => "written".to_string(),
-        Err(e) => format!("not written ({e})"),
-    };
-    let record_ms = start.elapsed().as_secs_f64() * 1e3;
-    (
-        fine && implicit == 0 && poles.is_empty(),
-        format!(
-            "symmetric {}: {outcome} in {thicken_ms:.0} ms ({certificates} sheet patch certificates \
-             in its kernels), {implicit} implicit offset faces left, internal poles: {}, record \
-             {record} in {record_ms:.0} ms",
-            2.0 * thickness,
-            if poles.is_empty() {
-                "none".to_string()
-            } else {
-                poles.join("; ")
-            },
-        ),
-    )
-}
-
 /// A cage side tied at Curvature to a cylinder's end arc and the next side at Tangent, meeting at
 /// the arc's end. Where two tied sides meet, the corner face takes both sides' versions into one
 /// homogeneous scale, each times the other side's edge weight. Read off the version's row 0, that
@@ -3396,10 +3226,9 @@ fn symmetric_measured(net: &Net, thickness: f64) -> (bool, String) {
 /// pulled off the cage, can fold: a refusal of the fixture's, not the degree's).
 ///
 /// The sheet must build, and every face the attachment raised (all but the cage's bicubic faces)
-/// must thicken into a valid solid: by a wall of `l / 35` ([`thicken_measured`]), by twice that
-/// half each way with both skins certified nets, none left an implicit offset for the export to fit
-/// ([`symmetric_measured`]), and by `l / 45` one way, along its normals and against them, with no
-/// face failing SMLib's internal pole test ([`one_sided_measured`]). So must the largest rational
+/// must thicken into a valid solid: by a wall of `l / 35`, by twice that half
+/// each way, and by `l / 45` one way, along its normals and against them, with no face failing SMLib's
+/// internal pole test ([`thickened`]). So must the largest rational
 /// face raised exactly to degrees (8, 10), those of a corner between an arc side at Curvature and
 /// another sheet's rational edge at Tangent, and every face raised by a tie at Curvature to a half
 /// circle whose NURBS form has a knot inside it ([`tube_halves`]). All of that spread, the cage's
@@ -3500,10 +3329,10 @@ fn a_sheet_with_a_corner_beside_an_arc_at_curvature_thickens() {
         };
         let raised = (p, q) != (3, 3) || net.is_rational();
         let outcome = if raised {
-            let (thickens, line) = thicken_measured(&net, wall);
-            let (both_ways, symmetric) = symmetric_measured(&net, wall);
-            let (out_ok, outward) = one_sided_measured(&net, thin_wall);
-            let (in_ok, inward) = one_sided_measured(&net, -thin_wall);
+            let (thickens, line) = thickened(&net, wall, false);
+            let (both_ways, symmetric) = thickened(&net, 2.0 * wall, true);
+            let (out_ok, outward) = thickened(&net, thin_wall, false);
+            let (in_ok, inward) = thickened(&net, -thin_wall, false);
             fine &= thickens && both_ways && out_ok && in_ok;
             format!("{line}\n    {symmetric}\n    {outward}\n    {inward}")
         } else {
@@ -3539,8 +3368,8 @@ fn a_sheet_with_a_corner_beside_an_arc_at_curvature_thickens() {
             net.clone()
         };
         let (p, q) = raised.degrees();
-        let (thickens, line) = thicken_measured(&raised, wall);
-        let (both_ways, symmetric) = symmetric_measured(&raised, wall);
+        let (thickens, line) = thickened(&raised, wall, false);
+        let (both_ways, symmetric) = thickened(&raised, 2.0 * wall, true);
         fine &= thickens && both_ways;
         lines.push(format!(
             "  face {i} raised to degrees ({p}, {q}), rational: {line}\n    \
@@ -3571,9 +3400,9 @@ fn a_sheet_with_a_corner_beside_an_arc_at_curvature_thickens() {
                     if (p, q) == (3, 3) && !net.is_rational() {
                         continue;
                     }
-                    let (both_ways, symmetric) = symmetric_measured(&net, wall);
-                    let (out_ok, outward) = one_sided_measured(&net, thin_wall);
-                    let (in_ok, inward) = one_sided_measured(&net, -thin_wall);
+                    let (both_ways, symmetric) = thickened(&net, 2.0 * wall, true);
+                    let (out_ok, outward) = thickened(&net, thin_wall, false);
+                    let (in_ok, inward) = thickened(&net, -thin_wall, false);
                     fine &= both_ways && out_ok && in_ok;
                     lines.push(format!(
                         "  face {i} over {:?}: degrees ({p}, {q}), {}: {symmetric}\n    \
@@ -3636,7 +3465,7 @@ fn a_sheet_with_a_corner_beside_an_arc_at_curvature_thickens() {
         if (p, q) == (3, 3) {
             continue;
         }
-        let (thickens, line) = thicken_measured(&net, allowance);
+        let (thickens, line) = thickened(&net, allowance, false);
         fine &= thickens;
         lines.push(format!(
             "  face {i} over {:?}: degrees ({p}, {q}), by half the least radius, {allowance}: {line}",

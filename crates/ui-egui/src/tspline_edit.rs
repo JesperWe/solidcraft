@@ -813,7 +813,7 @@ fn flip_arrow(proj: &Proj, f: &Flip) -> Option<(Pos2, Pos2)> {
     let foot = screen(proj, f.at)?;
     // The arrow's tip FLIP_LENGTH pixels from its foot towards the face continued, on the screen.
     let tip = screen(proj, f.at + f.into).map_or(foot, |at| {
-        let tip = cad_geom::vec_geom::toward(
+        let tip = cad_geom::vec_geom::point_toward(
             cad_values::Vec2::new(f64::from(foot.x), f64::from(foot.y)),
             cad_values::Vec2::new(f64::from(at.x), f64::from(at.y)),
             f64::from(FLIP_LENGTH),
