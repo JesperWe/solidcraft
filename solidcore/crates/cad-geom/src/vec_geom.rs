@@ -847,7 +847,10 @@ mod tests {
         let p = |x, y| Vec2::new(x, y);
         assert_eq!(point_toward(p(1.0, 1.0), p(4.0, 5.0), 10.0), p(7.0, 9.0));
         assert_eq!(point_toward(p(1.0, 1.0), p(1.0, 1.0), 10.0), p(1.0, 1.0));
-        assert_eq!(point_toward(p(1.0, 1.0), p(f64::NAN, 5.0), 10.0), p(1.0, 1.0));
+        assert_eq!(
+            point_toward(p(1.0, 1.0), p(f64::NAN, 5.0), 10.0),
+            p(1.0, 1.0)
+        );
     }
 
     #[test]

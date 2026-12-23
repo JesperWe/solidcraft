@@ -1222,7 +1222,7 @@ fn chain_edge_marks(app: &SolveApp, ui: &egui::Ui, painter: &egui::Painter, proj
         && e.locked_tip.is_none()
         && !ui.input(|i| i.pointer.any_down())
     {
-        let tip = tr!(app, "ui.tspline.edge_tip", order = &app.tr_label(continuity::label(c.order)).to_string()).to_string();
+        let tip = tr!(app, "ui.tspline.edge_tip", order = app.tr_label(continuity::label(c.order))).to_string();
         pointer_tip(ui, painter, egui::Id::unique(("tspline_edge_tip", k)), "tspline:edge_tip", tip);
     }
 }

@@ -2,6 +2,7 @@
 //! lifts the sheet by its blending function's value; refining keeps the sheet; hostile edits are
 //! refused and leave the design as it was.
 
+use cad_geom::det::DetMath;
 use serde_json::Value;
 use solidcraft_derive::json;
 
@@ -253,7 +254,7 @@ fn a_pentagon_start_has_one_star_point() {
     let faces = run(&mut s, "model.faces", json!({"body": body}));
     assert_eq!(faces["faces"].as_array().map(Vec::len), Some(15), "three faces per kite: {faces}");
     let m = run(&mut s, "inspect.measure", json!({}));
-    let area = 20.0 * 15.0 * 2.5 * 72f64.to_radians().sin();
+    let area = 20.0 * 15.0 * 2.5 * 72f64.to_radians().det_sin();
     assert!((f(&m["total"]["area_mm2"]) - area).abs() < 1e-4 * area, "the pentagon's area is {area}: {m}");
     let (lo, hi) = (&m["bodies"][0]["bbox"]["min"], &m["bodies"][0]["bbox"]["max"]);
     assert!(f(&lo[2]).abs() < 1e-9 && f(&hi[2]).abs() < 1e-9, "flat: {m}");
@@ -415,7 +416,7 @@ fn a_side_attached_at_g0_runs_along_the_edge_and_keeps_its_fit_when_detached() {
     assert_eq!(r["side"], json!({"chart": 0, "side": "t0"}), "a cage of one chart names its side by itself: {r}");
     let n = run(&mut s, "surface.tspline.net", json!({"feature": "Sheet"}));
     assert_eq!(n["attached"], json!([{"chart": 0, "side": "t0", "order": "g0", "to": "edges"}]), "{n}");
-    assert!(n["locked"].as_array().is_some_and(|l| l.iter().any(|x| *x == Value::Bool(true))), "{n}");
+    assert!(n["locked"].as_array().is_some_and(|l| l.contains(&Value::Bool(true))), "{n}");
     assert_eq!(n["flips"], Value::Array(Vec::new()), "a G0 side continues no face: {n}");
     assert!(has_edge(&mut s, &body, [0.0, 0.0, 20.0], [120.0, 0.0, 20.0], 1e-6), "the side runs along the block's top edge");
 
@@ -767,7 +768,7 @@ fn a_weight_pulls_the_sheet_towards_its_point_and_only_it_changes() {
 #[test]
 fn a_pentagons_side_attaches_by_either_of_its_kites() {
     let mut s = Session::default();
-    let (half, y) = (10.0 * 36f64.to_radians().sin(), -10.0 * 36f64.to_radians().cos());
+    let (half, y) = (10.0 * 36f64.to_radians().det_sin(), -10.0 * 36f64.to_radians().det_cos());
     run(&mut s, "solid.box", json!({"corner": [-half, y - 10.0, -10.0], "length": 2.0 * half, "width": 10, "height": 10, "body_name": "Block"}));
     let r = run(&mut s, "surface.tspline", json!({"size": [20, 20], "spans": [2, 2], "sides": 5, "name": "Pentagon"}));
     let body = r["created_bodies"][0].as_str().unwrap_or_default().to_string();
@@ -791,7 +792,7 @@ fn a_pentagons_side_attaches_by_either_of_its_kites() {
     assert_eq!(saved.iter().map(|a| (a.chart, a.side.as_str())).collect::<Vec<_>>(), vec![(1, "t1")], "{saved:?}");
     let n = run(&mut s, "surface.tspline.net", json!({"feature": "Pentagon"}));
     assert_eq!(n["attached"], json!([{"chart": 1, "side": "t1", "order": "g1", "to": "edges"}]), "{n}");
-    assert!(n["locked"].as_array().is_some_and(|l| l.iter().any(|x| *x == Value::Bool(true))), "{n}");
+    assert!(n["locked"].as_array().is_some_and(|l| l.contains(&Value::Bool(true))), "{n}");
     let flips = n["flips"].as_array().cloned().unwrap_or_default();
     assert_eq!(flips.len(), 1, "the box edge has two faces: {n}");
     assert_eq!((&flips[0]["chart"], &flips[0]["side"]), (&json!(1), &json!("t1")), "{n}");
@@ -1090,7 +1091,7 @@ fn a_fill_lids_a_pocket_keeps_its_offsets_through_a_split_and_refuses_two_openin
     // A split rebases: the shape does not move at the edit. The split asked of the cage as shown,
     // worked out here on its own, is what the rebuild must reproduce at every free point (the rim's
     // rows are fitted to the rim again).
-    let middle = |q: &Value| (f(&q["point"][0]) - 20.0).hypot(f(&q["point"][1]) - 20.0);
+    let middle = |q: &Value| (f(&q["point"][0]) - 20.0).det_hypot(f(&q["point"][1]) - 20.0);
     let square = n["squares"]
         .as_array()
         .into_iter()
@@ -1238,7 +1239,7 @@ fn a_fill_lids_a_pocket_keeps_its_offsets_through_a_split_and_refuses_two_openin
         let hidden: Vec<u64> = n["frame"].as_array().into_iter().flatten().filter_map(Value::as_u64).collect();
         let mut out: Vec<[f64; 3]> =
             flags(n).iter().enumerate().filter(|(k, held)| !**held && !hidden.contains(&(*k as u64))).map(|(k, _)| at(n, k)).collect();
-        out.sort_by(|a, b| (a[0] - 510.0).hypot(a[1] - 10.0).total_cmp(&(b[0] - 510.0).hypot(b[1] - 10.0)));
+        out.sort_by(|a, b| (a[0] - 510.0).det_hypot(a[1] - 10.0).total_cmp(&(b[0] - 510.0).det_hypot(b[1] - 10.0)));
         out
     };
     let n = cap(&mut s);
