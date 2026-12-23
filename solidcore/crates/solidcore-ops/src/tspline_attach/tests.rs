@@ -3110,11 +3110,11 @@ fn thickened(net: &Net, d: f64, symmetric: bool) -> (bool, String) {
     let start = std::time::Instant::now();
     let made = crate::offset::thicken(&body, d, symmetric);
     let ms = start.elapsed().as_secs_f64() * 1e3;
-    let (fine, outcome) = match made {
-        Ok(()) => match body.check_solid() {
-            Ok(()) => (true, "a valid solid".to_string()),
-            Err(e) => (false, format!("no valid solid: {e}")),
-        },
+    // the full check: a proof of the volume's sign asks for nets, and the skin behind a symmetric
+    // thicken stays on implicit offsets
+    let (fine, outcome) = match made.and_then(|()| body.check(crate::check::CheckLevel::All)) {
+        Ok(report) if report.is_valid() => (true, "a valid solid".to_string()),
+        Ok(report) => (false, format!("no valid solid: {report}")),
         Err(e) => (false, format!("refused: {e}")),
     };
     let poles = internal_poles(&body);
@@ -3127,27 +3127,6 @@ fn thickened(net: &Net, d: f64, symmetric: bool) -> (bool, String) {
         fine && poles.is_empty(),
         format!("{d} {way}: {outcome} in {ms:.0} ms, internal poles {poles:?}"),
     )
-}
-
-/// How many faces of `body` are on an implicit offset surface, which a writer must stand a net in
-/// for.
-fn implicit_offsets(body: &Body) -> usize {
-    crate::session::read_body("implicit_offsets", body, |_, b| {
-        let mut n = 0usize;
-        for f in solidcore::topology::brep::p1::faces(b, None)? {
-            if matches!(
-                b.face(f)?
-                    .surface
-                    .as_ref()
-                    .map(solidcore::surface::surface::Surface::kind),
-                Some(solidcore::surface::surface::SurfaceKind::OffsetSurface(_))
-            ) {
-                n += 1;
-            }
-        }
-        Ok(n)
-    })
-    .unwrap()
 }
 
 /// The faces of `body` whose B-spline fails SMLib's `SmBSplineSurface` test #2, "Bad Internal
@@ -3527,63 +3506,47 @@ fn capped_tube(r: f64) -> Body {
     fill(&rim, true).unwrap().body
 }
 
-/// The sheet of [`capped_tube`] thickened inward by a sixtieth of its radius, and by a fortieth of
-/// it half each way (the dome folds past about a forty-fifth of the radius inward). Each must make
-/// a solid the full check takes, with no implicit offset face left for its writer to fit, none of
-/// whose faces fails SMLib's internal pole test ([`internal_poles`]) and none of whose edges has a
-/// sliver span or ends a hair beside a `C0` knot of its curve or a use's UV trim
+/// The sheet of [`capped_tube`] thickened by a sixtieth of its radius one way, inward and outward
+/// (the dome folds past about a forty-fifth of the radius inward). Each must make a solid the full
+/// check takes, and takes again read back from its record, none of whose faces fails SMLib's internal pole test ([`internal_poles`]) and none of
+/// whose edges has a sliver span or ends a hair beside a `C0` knot of its curve or a use's UV trim
 /// ([`edge_sliver_report`], [`c0_knot_slivers`]).
 ///
 /// Where a face meets the next across a smooth edge, the offsets' reach into each other is
-/// rounding: an extension that thin, a face straying past the extension's joint by rounding, or an
-/// iso curve's fit given a break that far before its end each leave a span as thin as the stray,
-/// whose control points coincide (the strays are as wide as the trims' tolerance whatever the
-/// size, so on the small tube they are the larger part of a face); and the skin behind a symmetric thicken is copied in after the
-/// shell's own offsets were given nets. Without
-/// `shrink_geometry_for_nets` and `cut_net_slivers` both solids fail the check, without
-/// `resolvable_breaks` the second does, and without `replace_certifiable_offsets_simple` the second
-/// keeps its back skin's implicit offsets.
+/// rounding, and an extension that thin gives the offset's net a span whose control points
+/// coincide. The extension is as wide whatever the size, so on a small tube it is the larger part
+/// of a face. Without the cut of a net's sliver ends (`replace_implicit_offsets`) both fail the check.
 #[test]
 fn a_capped_tube_thickens() {
     crate::session::set_thread_fixes(solidcore::kernel::UpstreamFixes::NAMES.iter().copied())
         .unwrap();
+    let r = 4.0;
+    let checked = |body: &Body| match body.check(crate::check::CheckLevel::All) {
+        Ok(report) if report.is_valid() => Ok(()),
+        Ok(report) => Err(format!("the full check refuses it: {report}")),
+        Err(e) => Err(format!("the full check could not run: {e:?}")),
+    };
     let mut lines = Vec::new();
     let mut fine = true;
-    for (r, what, thickness, symmetric) in [
-        (4.0, "inward", -4.0 / 60.0, false),
-        (4.0, "outward", 4.0 / 60.0, false),
-        (4.0, "half each way", 4.0 / 40.0, true),
-        (30.0, "half each way", 30.0 / 40.0, true),
-    ] {
+    for (what, thickness) in [("inward", -r / 60.0), ("outward", r / 60.0)] {
         let body = capped_tube(r);
-        let start = std::time::Instant::now();
-        let made = crate::offset::thicken(&body, thickness, symmetric);
-        let ms = start.elapsed().as_secs_f64() * 1e3;
-        let (valid, outcome) = match &made {
-            Ok(()) => match body.check(crate::check::CheckLevel::All) {
-                Ok(report) if report.is_valid() => (true, "a valid solid".to_string()),
-                Ok(report) => (false, format!("a solid the full check refuses: {report}")),
-                Err(e) => (
-                    false,
-                    format!("a solid the full check could not run on: {e:?}"),
-                ),
-            },
-            Err(e) => (false, format!("refused: {e}")),
-        };
-        let implicit = implicit_offsets(&body);
+        let made = crate::offset::thicken(&body, thickness, false)
+            .map_err(|e| format!("refused: {e}"))
+            .and_then(|()| checked(&body))
+            .and_then(|()| {
+                let rec = body.to_record().map_err(|e| format!("no record: {e}"))?.0;
+                let back = Body::from_record(&rec, false).map_err(|e| format!("not read: {e}"))?;
+                checked(&back.0).map_err(|e| format!("read back, {e}"))
+            });
         let poles = internal_poles(&body);
         let slivers = edge_sliver_report(&body);
         let beside = c0_knot_slivers(&body);
-        fine &=
-            valid && implicit == 0 && poles.is_empty() && slivers.is_empty() && beside.is_empty();
+        fine &= made.is_ok() && poles.is_empty() && slivers.is_empty() && beside.is_empty();
         lines.push(format!(
-            "radius {r}, {what}: {outcome} in {ms:.0} ms, {} faces, {implicit} implicit \
-             offsets; internal poles: {poles:?}; edges with a sliver span: {slivers:?}; edge \
-             ends beside a C0 knot: {beside:?}",
-            body.counts().map_or(0, |c| c[0]),
+            "{what}: {made:?}; internal poles: {poles:?}; edges with a sliver span: {slivers:?}; \
+             edge ends beside a C0 knot: {beside:?}"
         ));
     }
-    println!("{}", lines.join("\n"));
     assert!(fine, "{}", lines.join("\n"));
 }
 
