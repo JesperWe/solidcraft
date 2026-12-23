@@ -480,6 +480,9 @@ fn fill_form(body: &solidcore_ops::Body, history: solidcore_ops::history::Histor
     }
 }
 
+/// How far apart, in mm, a mark and an edge are one place: the kernel's working tolerance.
+const SAME_POINT: f64 = 1e-5;
+
 /// A fill's opening as its call names it, read once: the target's kernel form, the picks' edges
 /// made the opening's loops (ops' `rim_loops`: the rim and its holes, ordered and turned by the
 /// kernel's nesting query, refusing an open chain, a branch and separate openings in its own
@@ -554,7 +557,19 @@ fn rim_picks(fill: &TFill<'_, Body>) -> Result<RimPicks> {
         }
         orders.push((place, derivatives_of(g)?));
     }
-    // Each mark on the edge nearest its point, as the picks are found.
+    // Each mark on the edge nearest its point, as the picks are found; at a vertex, where an edge
+    // off the opening (a tube's seam) is as near as the rim's, on the rim's.
+    let on_opening = |edge: usize, at: Vec3| -> Result<usize> {
+        let links = || chain.iter().chain(holes.iter().flatten()).map(|&(e, _)| e);
+        if !links().any(|e| e == edge) {
+            for e in links() {
+                if crate::curvature_comb::edge_distance(target, e, at)?.is_some_and(|d| d <= SAME_POINT) {
+                    return Ok(e);
+                }
+            }
+        }
+        Ok(edge)
+    };
     let mut marks: Vec<RimMark> = Vec::with_capacity(fill.marks.len());
     for m in &fill.marks {
         if !m.at.is_finite() {
@@ -562,6 +577,7 @@ fn rim_picks(fill: &TFill<'_, Body>) -> Result<RimPicks> {
         }
         let edge =
             crate::surfaces::edge_near(target, m.at).ok_or_else(|| KernelError::Invalid("a mark on the rim is on no edge of the body".into()))?;
+        let edge = on_opening(edge, m.at)?;
         let class = match m.class {
             TMarkClass::Corner => Class::Corner,
             TMarkClass::Straight => Class::Straight,

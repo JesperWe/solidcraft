@@ -1487,6 +1487,24 @@ pub(crate) fn open_menu(app: &mut SolveApp, at: Pos2) -> bool {
     true
 }
 
+/// A right-click on the triad or a weight ring: it takes the press before the view does, and stands
+/// on what is picked (a picked line's middle is the triad's), so the cage's menu opens on the picks.
+pub(crate) fn marks_menu(app: &mut SolveApp, ui: &egui::Ui, proj: &Proj) {
+    let Some(at) = ui.input(|i| if i.pointer.secondary_clicked() { i.pointer.interact_pos() } else { None }) else { return };
+    if !active(app) || crate::mouse_gesture::took_press(app) || crate::select_other::holding(app) {
+        return;
+    }
+    let on_mark = app.dialog.as_ref().is_some_and(|d| edit(d).is_some_and(|e| !under_marks(e, proj, triad(app, d).as_ref(), at)));
+    // Not through a menu or a window that lies over the mark.
+    if !on_mark || !ui.rect_contains_pointer(egui::Rect::from_center_size(at, egui::Vec2::splat(1.0))) {
+        return;
+    }
+    if let Some(e) = edit_mut(app) {
+        (e.menu_flip, e.menu_edge) = (None, None);
+    }
+    crate::context_menu::open_for(app, at, crate::context_menu::Target::TsplineCage);
+}
+
 /// The continuity levels `side` of this cage attaches at, from the lowest up: those the active
 /// kernel builds for an attached side (`Construction::TsplineAttach`), G0 only when the cage is
 /// linear across the side. `current`, a saved level, stays offered, never lowered.

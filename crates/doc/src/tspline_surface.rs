@@ -1069,6 +1069,9 @@ fn check_start(feature: &str, definition: &Definition, start: &Start, sewn: Opti
     Ok(())
 }
 
+/// How far apart, in mm, a mark and an edge are one place: the kernel's working tolerance.
+const SAME_POINT: f64 = 1e-5;
+
 /// `rim` with every name it lacks given, from its body as the feature's component sees it in
 /// `shown`: each pick's edge name and each own order's, the orders tied to the rim's own names for their
 /// edges (an order on no edge of the rim, or at the rim's order, is dropped), as [`named`] names an
@@ -1092,8 +1095,14 @@ fn named_rim(shown: &crate::ModelState, rim: &Rim) -> Result<Rim> {
         kept.push(EdgeOrder { edge_name: name.clone(), ..own.clone() });
     }
     out.edge_orders = kept;
-    // Each mark named by the edge at its point, as the picks are.
+    // Each mark named by the rim's edge through its point (at a vertex an edge off the rim, a tube's
+    // seam, is as near, and would carry the mark off the rim when the body changes); else by the
+    // edge at its point, as the picks are.
     for c in &mut out.corners {
+        if c.edge_name.is_empty() {
+            let through = |name: &&String| crate::naming::locate_edge(b, name, c.at.0).is_ok_and(|h| h.point.dist(c.at.0) <= SAME_POINT);
+            c.edge_name = out.edge_names.iter().find(through).cloned().unwrap_or_default();
+        }
         if c.edge_name.is_empty() {
             c.edge_name = crate::edge_names_for(shown, &Some(rim.body.clone()), &[c.at.0]).into_iter().next().unwrap_or_default();
         }

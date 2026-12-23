@@ -6,6 +6,7 @@
   {"call": "engine.execute", "params": {"command": "sketch.finish", "params": {}}},
   {"call": "engine.execute", "params": {"command": "surface.tspline", "params": {"size": [120, 120], "spans": [4, 4], "centred": false, "name": "Sheet"}}},
   {"call": "ui.view", "params": {"view": "iso"}},
+  {"call": "ui.camera", "params": {"target": [60, 20, 0], "distance": 500}},
   {"frames": 10},
   {"call": "ui.editFeature", "params": {"feature": "Sheet"}},
   {"frames": 5},

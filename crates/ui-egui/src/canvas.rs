@@ -754,6 +754,7 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui, painter: &egui::Painter, proj
     if matches!(d.kind, Kind::TsplineEdit(_)) {
         crate::tspline_edit::canvas(app, ui, painter, proj, &mut d);
         app.dialog = Some(d);
+        crate::tspline_edit::marks_menu(app, ui, proj);
         return;
     }
     if matches!(d.kind, Kind::ScanAlign(_)) {
